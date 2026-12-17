@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/berrym/pytodo-qt/actions/workflows/ci.yml/badge.svg)](https://github.com/berrym/pytodo-qt/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/berrym/pytodo-qt/graph/badge.svg)](https://codecov.io/gh/berrym/pytodo-qt)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.14+](https://img.shields.io/badge/python-3.14+-blue.svg)](https://www.python.org/downloads/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
@@ -48,7 +48,9 @@ A cross-platform to-do list manager with encrypted peer-to-peer synchronization.
 
 ## Requirements
 
-- Python 3.11 or later
+The pre-built binaries need nothing else installed. An install from PyPI or from source needs:
+
+- Python 3.14 or later
 - PyQt6
 
 ## Installation
@@ -183,13 +185,19 @@ shasum -a 256 -c pytodo-qt-VERSION-macos-x86_64.dmg.sha256
 
 ### For developers
 
-These paths assume a working Python 3.11+ environment and are not the recommended route for end users — pre-built binaries above are.
+These paths assume a working Python 3.14+ environment and are not the recommended route for end users — pre-built binaries above are.
 
 #### From PyPI
 
 ```bash
 pipx install pytodo-qt    # recommended
 pip install pytodo-qt     # alternative
+```
+
+If your system has an older Python, [uv](https://docs.astral.sh/uv/) can download 3.14 for pytodo-qt alone:
+
+```bash
+uv tool install --python 3.14 pytodo-qt
 ```
 
 #### From source

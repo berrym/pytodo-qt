@@ -6787,7 +6787,7 @@ class _AgendaView(QWidget):
         try:
             item_id_str = bytes(mime.data("application/x-pytodo-item-id")).decode()  # type: ignore[arg-type]
             item_id = UUID(item_id_str)
-        except (ValueError, UnicodeDecodeError):
+        except ValueError, UnicodeDecodeError:
             a0.ignore()
             return
         target_date = self._date_at_y(int(a0.position().y()))

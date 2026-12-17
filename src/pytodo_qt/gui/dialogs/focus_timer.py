@@ -490,7 +490,7 @@ class FocusTimerDialog(QDialog):
             start_dt = datetime.fromisoformat(session.get("start_time", ""))
             end_dt = datetime.fromisoformat(session.get("end_time", ""))
             time_range = f"  ({start_dt.strftime('%H:%M')} - {end_dt.strftime('%H:%M')})"
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             pass
 
         text = f"{item_name}: {_format_duration(duration)}{time_range}"
@@ -596,7 +596,7 @@ class FocusTimerDialog(QDialog):
             start_dt = datetime.fromisoformat(start)
             end_dt = datetime.fromisoformat(end)
             time_range = f"  ({start_dt.strftime('%H:%M')} - {end_dt.strftime('%H:%M')})"
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             pass
 
         text = self.tr(f"Session {index}: {m:02d}:{s:02d} {mark}{time_range}")

@@ -1033,7 +1033,7 @@ class DatabaseStorage:
         # Check if private column exists (for backward compatibility during migration)
         try:
             private = bool(row["private"])
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             private = False
 
         # Parse board_columns (v14+)
@@ -1048,7 +1048,7 @@ class DatabaseStorage:
                 elif isinstance(parsed, dict):
                     board_columns = parsed.get("columns", board_columns)
                     wip_limits = parsed.get("wip_limits", {})
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             pass
 
         return TodoList(
@@ -1180,21 +1180,21 @@ class DatabaseStorage:
         try:
             due_date_str = row["due_date"]
             due_date = date.fromisoformat(due_date_str) if due_date_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             due_date = None
 
         # Handle due_time column (v8+)
         try:
             due_time_str = row["due_time"]
             due_time = time.fromisoformat(due_time_str) if due_time_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             due_time = None
 
         # Handle tags column (v9+)
         try:
             tags_str = row["tags"]
             tags = json.loads(tags_str) if tags_str else []
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             tags = []
 
         # Handle recurrence columns (v7+)
@@ -1205,7 +1205,7 @@ class DatabaseStorage:
             recurrence_end_date = date.fromisoformat(end_date_str) if end_date_str else None
             recurrence_end_count = row["recurrence_end_count"]
             recurrence_count = row["recurrence_count"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             recurrence_type = None
             recurrence_interval = 1
             recurrence_end_date = None
@@ -1215,91 +1215,91 @@ class DatabaseStorage:
         # Handle missed_recurrences column (v15+)
         try:
             missed_recurrences = row["missed_recurrences"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             missed_recurrences = 0
 
         # Handle time_spent column (v10+)
         try:
             time_spent = row["time_spent"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             time_spent = 0
 
         # Handle pomodoro tracking columns (v12+)
         try:
             pomodoro_count = row["pomodoro_count"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             pomodoro_count = 0
         try:
             estimated_pomodoros = row["estimated_pomodoros"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             estimated_pomodoros = 0
 
         # Handle estimated_minutes column (v16+)
         try:
             estimated_minutes = row["estimated_minutes"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             estimated_minutes = 0
 
         # Handle per-task duration columns (v17+)
         try:
             work_duration = row["work_duration"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             work_duration = 0
         try:
             item_break_duration = row["break_duration"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             item_break_duration = 0
         try:
             item_long_break_duration = row["long_break_duration"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             item_long_break_duration = 0
 
         # Handle parent_id column (v11+)
         try:
             parent_id_str = row["parent_id"]
             parent_id = UUID(parent_id_str) if parent_id_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             parent_id = None
 
         # Handle board_column (v14+)
         try:
             board_column = row["board_column"] or ""
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             board_column = ""
 
         # Handle v18+ columns (time blocks, event_date, notifications, conditions)
         try:
             due_time_end_str = row["due_time_end"]
             due_time_end = time.fromisoformat(due_time_end_str) if due_time_end_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             due_time_end = None
         try:
             due_time_block = row["due_time_block"]
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             due_time_block = None
         try:
             event_date_str = row["event_date"]
             event_date = date.fromisoformat(event_date_str) if event_date_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             event_date = None
         try:
             remind_before_days = row["remind_before_days"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             remind_before_days = 0
         try:
             reminder_cadence = row["reminder_cadence"] or "none"
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             reminder_cadence = "none"
         try:
             conditions_str = row["conditions"]
             conditions = json.loads(conditions_str) if conditions_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             conditions = None
 
         # Handle completed_at column (v19+)
         try:
             completed_at = row["completed_at"]
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             completed_at = None
 
         return TodoItem(

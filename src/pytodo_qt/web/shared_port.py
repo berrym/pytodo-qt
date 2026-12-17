@@ -182,7 +182,7 @@ class SharedPortListener:
                 # Plain HTTP, or a peer that closed without a word, for
                 # which the redirect ends at once.
                 await self._redirect(sock)
-        except (OSError, TimeoutError, ssl.SSLError):
+        except OSError, TimeoutError, ssl.SSLError:
             # Silent past its deadline, gone, or a failed handshake.
             pass
         finally:
@@ -251,7 +251,7 @@ class SharedPortListener:
             target = parts[1] if len(parts) >= 2 else "/"
             writer.write(redirect_response(redirect_target(host, target, fallback)))
             await writer.drain()
-        except (ValueError, asyncio.LimitOverrunError):
+        except ValueError, asyncio.LimitOverrunError:
             # A line longer than the limit: no answer for it.
             pass
         finally:
