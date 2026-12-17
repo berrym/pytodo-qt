@@ -6809,9 +6809,19 @@
   // Smart add sheet
   // ====================================================================
 
+  // What was decided on the chips for words that may be a priority, by
+  // the words as typed: true reads them as the priority, false keeps
+  // them in the name. Sent with the task.
+  var priorityWords = {};
+  // The latest question put to the parser; the answer to an earlier one
+  // is not shown.
+  var parseCount = 0;
+
   function openAddSheet() {
     if (!addSheet) return;
     addInput.value = "";
+    priorityWords = {};
+    parseCount++;
     if (addEntities) addEntities.innerHTML = "";
     // Sync list selector
     if (addListSelect) {
@@ -6844,29 +6854,17 @@
   if (addInput) {
     addInput.addEventListener("input", function () {
       clearTimeout(parseDebounceTimer);
-      var text = addInput.value.trim();
-      if (!text) {
+      parseCount++;
+      // A decision holds while its words are in the text.
+      var typed = addInput.value.toLowerCase().split(/\s+/).join(" ");
+      Object.keys(priorityWords).forEach(function (words) {
+        if (typed.indexOf(words) === -1) delete priorityWords[words];
+      });
+      if (!addInput.value.trim()) {
         if (addEntities) addEntities.innerHTML = "";
         return;
       }
-      parseDebounceTimer = setTimeout(async function () {
-        try {
-          // A question, though it is put with POST: given up at the
-          // deadline of a read.
-          var result = await api(
-            "/parse",
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ text: text }),
-            },
-            READ_DEADLINE,
-          );
-          renderEntityChips(result);
-        } catch (e) {
-          // Parsing preview is best-effort
-        }
-      }, 300);
+      parseDebounceTimer = setTimeout(previewParse, 300);
     });
 
     // Single-line: Enter submits, Shift+Enter for newline
@@ -6878,17 +6876,94 @@
     });
   }
 
+  async function previewParse() {
+    var text = addInput.value.trim();
+    if (!text) return;
+    var asked = ++parseCount;
+    try {
+      // A question, though it is put with POST: given up at the
+      // deadline of a read.
+      var result = await api(
+        "/parse",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: text, priority_words: priorityWords }),
+        },
+        READ_DEADLINE,
+      );
+      if (asked === parseCount) renderEntityChips(result);
+    } catch (e) {
+      // Parsing preview is best-effort
+    }
+  }
+
+  // Read the words as the priority, or keep them in the name.
+  function decidePriority(span, isPriority) {
+    priorityWords[span.text.toLowerCase()] = isPriority;
+    clearTimeout(parseDebounceTimer);
+    previewParse();
+  }
+
+  function chipButton(className, text, label, onClick) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = text;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    // The text keeps the focus, and a phone its keyboard.
+    button.addEventListener("mousedown", function (e) {
+      e.preventDefault();
+    });
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
   function renderEntityChips(parseResult) {
     if (!addEntities) return;
+    // A chip used from the keyboard is replaced by the new one for the
+    // same words.
+    var active = document.activeElement;
+    var focused = addEntities.contains(active) ? active.dataset.start : null;
     addEntities.innerHTML = "";
-    if (!parseResult.spans || parseResult.spans.length === 0) return;
 
-    parseResult.spans.forEach(function (span) {
+    (parseResult.spans || []).forEach(function (span) {
       var chip = document.createElement("span");
       chip.className = "entity-chip " + span.kind;
       chip.textContent = span.display;
+      if (span.kind === "priority") {
+        var keep = chipButton(
+          "entity-chip-remove",
+          "\u00d7",
+          "Keep \u201c" + span.text + "\u201d in the name, with no priority",
+          function () {
+            decidePriority(span, false);
+          },
+        );
+        keep.dataset.start = span.start;
+        chip.appendChild(keep);
+      }
       addEntities.appendChild(chip);
     });
+
+    (parseResult.priority_suggestions || []).forEach(function (span) {
+      var chip = chipButton(
+        "entity-chip priority suggested",
+        span.display + "?",
+        span.display + "? Read \u201c" + span.text + "\u201d as the priority",
+        function () {
+          decidePriority(span, true);
+        },
+      );
+      chip.dataset.start = span.start;
+      addEntities.appendChild(chip);
+    });
+
+    if (focused !== null) {
+      var heir = addEntities.querySelector('[data-start="' + focused + '"]');
+      (heir || addInput).focus();
+    }
   }
 
   if (addForm) {
@@ -6900,6 +6975,8 @@
 
       var path = "/lists/" + targetList + "/items";
       var body = { id: newItemId(), reminder: text, parse_nlp: true };
+      if (Object.keys(priorityWords).length)
+        body.priority_words = priorityWords;
       var opts = {
         method: "POST",
         headers: { "Content-Type": "application/json" },

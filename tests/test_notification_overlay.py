@@ -7,6 +7,8 @@ import contextlib
 import pytest
 from PyQt6.QtCore import QSize
 
+from pytodo_qt.core.bar_palette import contrast_ratio
+from pytodo_qt.gui.styles.themes import Theme, apply_theme, remove_dropdown_configurator
 from pytodo_qt.gui.widgets.notification_overlay import (
     _MAX_HEIGHT,
     _MIN_HEIGHT,
@@ -526,6 +528,17 @@ class TestNotificationManagerDismissAllRace:
         del original_second_pos  # unused beyond capture-for-clarity
 
 
+@pytest.fixture(params=[Theme.LIGHT, Theme.DARK], ids=["light", "dark"])
+def themed(request, qapp):
+    """The application in one of its themes, and as it was afterward."""
+    sheet, palette = qapp.styleSheet(), qapp.palette()
+    apply_theme(qapp, request.param)
+    yield request.param
+    remove_dropdown_configurator(qapp)
+    qapp.setStyleSheet(sheet)
+    qapp.setPalette(palette)
+
+
 @pytest.fixture(autouse=True)
 def _clean_manager_shutdown(qtbot):
     """Make sure no overlays leak between tests — `deleteLater` runs
@@ -595,6 +608,79 @@ class TestNotificationOverlayActions:
         buttons = overlay._action_buttons
         for left, right in zip(buttons, buttons[1:], strict=False):
             assert left.geometry().right() < right.geometry().left()
+
+
+class TestLettingABannerGo:
+    """The close mark says that a person closed the banner; a timeout and
+    a withdrawal do not (#131)."""
+
+    FOUR = (("done", "Done"), ("snooze", "Snooze"), ("join", "Join"), ("dismiss", "Dismiss"))
+
+    def test_only_the_close_mark_says_closed(self, qtbot):
+        for leave, expected in (
+            (lambda o: (o._close_btn.click(), o._close_btn.click()), [True]),
+            (lambda o: o._start_dismiss("its timeout"), []),
+            (lambda o: o._action_buttons[1].click(), []),
+        ):
+            overlay = NotificationOverlay("t", "b", timeout_ms=0, actions=self.FOUR)
+            qtbot.addWidget(overlay)
+            closed: list[bool] = []
+            overlay.closed.connect(lambda closed=closed: closed.append(True))
+            leave(overlay)
+            assert closed == expected
+
+    def test_the_manager_passes_it_on(self, qtbot):
+        mgr = NotificationManager(max_visible=1)
+        closed: list[str] = []
+        first = mgr.show("1", "one", timeout_ms=0, on_close=lambda: closed.append("1"))
+        mgr.show("2", "two", timeout_ms=0, on_close=lambda: closed.append("2"))
+        assert first is not None
+        with qtbot.waitSignal(first.dismissed, timeout=2000):
+            first._close_btn.click()
+        (promoted,) = mgr._visible
+        promoted._close_btn.click()
+        assert closed == ["1", "2"]
+        mgr.dismiss_all()
+        qtbot.wait(50)
+
+    def test_three_buttons_take_one_row_and_four_take_two(self, qtbot, themed):
+        for names, rows in ((("done", "snooze", "dismiss"), 1), (None, 2)):
+            actions = [a for a in self.FOUR if names is None or a[0] in names]
+            overlay = NotificationOverlay(
+                "Stand-up", "Starts at 14:30 \u00b7 in 15 min", timeout_ms=0, actions=actions
+            )
+            qtbot.addWidget(overlay)
+            overlay.adjustSize()
+            overlay.show()
+            qtbot.wait(10)
+            buttons = overlay._action_buttons
+            places = [button.geometry() for button in buttons]
+            # Where a platform's font makes three too wide, they take two
+            # rows as well.
+            needed = sum(b.sizeHint().width() for b in buttons) + 8 * (len(buttons) - 1)
+            assert len({place.top() for place in places}) == (rows if needed <= 388 else 2)
+            assert overlay.height() <= _MAX_HEIGHT
+            assert not overlay._body_scroll.verticalScrollBar().isVisible()
+            for button, place in zip(buttons, places, strict=True):
+                assert overlay.rect().contains(place)
+                assert button.width() >= button.sizeHint().width()
+            for i, place in enumerate(places):
+                assert not any(place.intersects(other) for other in places[i + 1 :])
+
+    def test_the_close_mark_can_be_hit_and_seen(self, qtbot, themed):
+        """At least 24 px (WCAG 2.5.8), and 4.5:1 on the banner."""
+        from PyQt6.QtGui import QPalette
+
+        overlay = NotificationOverlay("t", "b", timeout_ms=0, actions=self.FOUR)
+        qtbot.addWidget(overlay)
+        overlay.show()
+        qtbot.wait(10)
+        assert min(overlay._close_btn.width(), overlay._close_btn.height()) >= 24
+        assert overlay._close_btn.accessibleName() == "Close"
+        palette = overlay.palette()
+        ink = palette.color(QPalette.ColorRole.PlaceholderText).name()
+        ground = palette.color(QPalette.ColorRole.Window).name()
+        assert contrast_ratio(ink, ground) >= 4.5
 
 
 class TestNotificationManagerActions:

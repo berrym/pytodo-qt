@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from datetime import datetime as _datetime
 from enum import Enum
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .logger import Logger
@@ -65,6 +66,7 @@ class EntitySpan:
     display: str
     confidence: float = 1.0
     matched: str = ""  # The dictionary term that was fuzzy-matched (empty if exact)
+    text: str = ""  # The typed words the span covers
 
 
 @dataclass
@@ -100,6 +102,10 @@ class ParseResult:
     remind_before_days: int = 0
     reminder_cadence: str = AdvanceCadence.NONE.value
     spans: list[EntitySpan] = field(default_factory=list)
+    # Words left in the name that may have been meant as the priority,
+    # each with the level it would set. Passing the span's text to
+    # parse() in ``priority_words`` as True sets it.
+    priority_suggestions: list[EntitySpan] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -652,142 +658,347 @@ def _extract_advance_reminder(
 # ---------------------------------------------------------------------------
 
 
-def _extract_priority(text: str, tokens: list[_Token], tracker: _SpanTracker) -> int | None:
-    """Extract priority from tokens using intent dictionary + fuzzy matching."""
-    intents = _get_intents()
-    priority_tokens = intents["priority_tokens"]
-    priority_phrases = intents["priority_phrases"]
-    priority_display = intents["priority_display"]
-    threshold = intents["fuzzy_threshold"]
-    result_priority: int | None = None
+class _PriorityMatch(NamedTuple):
+    """What a word or phrase says of the priority."""
 
-    # Check exclamation marks at end of text
-    stripped = text.rstrip()
-    if stripped.endswith("!!!") or stripped.endswith("!!") or stripped.endswith("!"):
-        # Find the exclamation span
-        exc_start = len(stripped.rstrip("!"))
-        exc_end = len(stripped)
-        if tracker.is_free(exc_start, exc_end):
-            tracker.unreserve_kind(EntityKind.PRIORITY)
-            tracker.reserve(EntitySpan(exc_start, exc_end, EntityKind.PRIORITY, "High"))
-            result_priority = 1
+    level: int
+    position: str  # Where it is read as one: "anywhere", "edge" or "apart"
+    confidence: float = 1.0
+    matched: str = ""  # The dictionary term, for a typo
+    any_word_follows: bool = False
 
-    # Multi-token phrase matching FIRST (catches "not important", "high priority", etc.)
-    # Build a set of phrase word-counts so we only try matching windows of the right size.
-    _phrase_word_counts = {len(p.split()) for p in priority_phrases}
-    for window_size in sorted(_phrase_word_counts, reverse=True):
-        for i in range(len(tokens) - window_size + 1):
-            phrase_tokens = tokens[i : i + window_size]
-            start = phrase_tokens[0].start
-            end = phrase_tokens[-1].end
-            if not tracker.is_free(start, end):
-                continue
-            phrase = " ".join(t.text for t in phrase_tokens)
 
-            # Exact phrase match
-            if phrase in priority_phrases:
-                tracker.unreserve_kind(EntityKind.PRIORITY)
-                val = priority_phrases[phrase]
-                tracker.reserve(EntitySpan(start, end, EntityKind.PRIORITY, priority_display[val]))
-                result_priority = val
-                continue
+class _PriorityReader:
+    """Finds the priority in a text, and leaves alone a priority word that
+    describes something ("a high chair", "coding standards").
 
-            # Fuzzy phrase match — only against phrases of the SAME word count
-            # (prevents "high priority fix" matching "high priority" at 86%)
-            same_len_phrases = {
-                p: v for p, v in priority_phrases.items() if len(p.split()) == window_size
-            }
-            if same_len_phrases:
-                match = _fuzzy_match_phrase(phrase, same_len_phrases, threshold + 5)
-                if match is not None:
-                    matched_phrase, confidence = match
-                    val = same_len_phrases[matched_phrase]
-                    tracker.unreserve_kind(EntityKind.PRIORITY)
-                    tracker.reserve(
-                        EntitySpan(
-                            start,
-                            end,
-                            EntityKind.PRIORITY,
-                            priority_display[val],
-                            confidence,
-                            matched_phrase,
-                        )
-                    )
-                    result_priority = val
+    Where a word is read as the priority is its ``position`` in the
+    intent dictionary. A word the caller has decided about
+    (``choices``, by the words as typed) is read as decided.
+    """
 
-    # Single-token exact matches (AFTER phrases so "not important" beats "important")
-    for tok in tokens:
-        if not tracker.is_free(tok.start, tok.end):
-            continue
-        if tok.text in priority_tokens:
-            tracker.unreserve_kind(EntityKind.PRIORITY)
-            val = priority_tokens[tok.text]
-            tracker.reserve(
-                EntitySpan(tok.start, tok.end, EntityKind.PRIORITY, priority_display[val])
-            )
-            result_priority = val
+    def __init__(
+        self, text: str, tokens: list[_Token], tracker: _SpanTracker, choices: Mapping[str, bool]
+    ) -> None:
+        intents = _get_intents()
+        self._words: dict[str, int] = intents["priority_tokens"]
+        self._phrases: dict[str, int] = intents["priority_phrases"]
+        self._position: dict[str, str] = intents["priority_position"]
+        self._any_word_follows: set[str] = intents["priority_any_word_follows"]
+        self._emphasis: set[str] = intents["priority_emphasis"]
+        self._negation: set[str] = intents["priority_negation"]
+        self._statements: list[list[str]] = intents["priority_statements"]
+        self._not_after: set[str] = intents["priority_not_after"]
+        self._task_verbs: set[str] = intents["task_verbs"]
+        self._display: dict[int, str] = intents["priority_display"]
+        self._threshold: int = intents["fuzzy_threshold"]
+        self._text = text
+        self._tracker = tracker
+        # "!" and "?" end a word as they end a sentence: "urgent! call".
+        self._tokens = [self._without_marks(tok) for tok in tokens]
+        self._phrase_sizes = sorted({len(p.split()) for p in self._phrases}, reverse=True)
 
-    # Single-token fuzzy match (for typos like "importnt", "urgnt")
-    # Exclude common words that aren't priority-related
-    _priority_exclude = {
-        "three",
-        "there",
-        "through",
-        "throw",
-        "high",
-        "low",
-        "normal",
-        "rent",
-        "rest",
-        "recent",
-        "event",
-        "front",
-        "print",
-        "point",
-        "part",
-        "port",
-        "sort",
-        "sport",
-        "report",
-        "import",
-        "apart",
-        "early",
-        "every",
-        "entry",
-        "extra",
-        "after",
-        "later",
-        "other",
-    }
-    for tok in tokens:
-        if not tracker.is_free(tok.start, tok.end):
-            continue
-        if len(tok.text) < 4:
-            continue  # Skip short tokens to avoid false positives
-        if tok.text in _priority_exclude:
-            continue
-        if not tok.text.isalpha():
-            continue  # Skip tokens with non-alpha chars like "(critical)"
-        match = _fuzzy_match_token(tok.text, list(priority_tokens.keys()), threshold)
-        if match is not None:
-            matched_word, confidence = match
-            if matched_word == tok.text:
-                continue  # Already handled as exact match
-            val = priority_tokens[matched_word]
-            tracker.unreserve_kind(EntityKind.PRIORITY)
-            tracker.reserve(
-                EntitySpan(
-                    tok.start,
-                    tok.end,
-                    EntityKind.PRIORITY,
-                    priority_display[val],
-                    confidence,
-                    matched_word,
-                )
-            )
-            result_priority = val
+        # The places of the words decided about: kept in the name, and
+        # read as the priority.
+        self._kept = [p for typed, yes in choices.items() if not yes for p in self._places(typed)]
+        self._wanted = [self._places(typed) for typed, yes in choices.items() if yes]
+        stripped = text.rstrip()
+        start = len(stripped.rstrip("!"))
+        self._marks = _Token(stripped[start:], stripped[start:], start, len(stripped))
+        self._marks_kept = any(typed.endswith("!") for typed, yes in choices.items() if not yes)
 
-    return result_priority
+    # --- Reading words ---
+
+    @staticmethod
+    def _without_marks(tok: _Token) -> _Token:
+        word = tok.text.rstrip("!?")
+        if word == tok.text or not any(ch.isalnum() for ch in word):
+            return tok
+        cut = len(tok.text) - len(word)
+        return _Token(word, tok.original[:-cut], tok.start, tok.end - cut)
+
+    def _word(self, word: str) -> _PriorityMatch | None:
+        """Read one word, allowing for a typo."""
+        if word in self._words:
+            return self._match(self._words, word)
+        # A typo keeps the word's first letter and about its length:
+        # "rent" is not "urgent", nor "import" "important". A plural is
+        # a noun: "standards".
+        if len(word) < 4 or not word.isalpha() or word.endswith("s"):
+            return None
+        alike = [
+            w
+            for w in self._words
+            if w.isalpha() and w[0] == word[0] and abs(len(w) - len(word)) < 2
+        ]
+        found = _fuzzy_match_token(word, alike, self._threshold)
+        return self._match(self._words, *found) if found else None
+
+    def _phrase(self, words: list[str]) -> _PriorityMatch | None:
+        """Read a phrase of the dictionary, allowing for typos."""
+        phrase = " ".join(words)
+        if phrase in self._phrases:
+            return self._match(self._phrases, phrase)
+        same_size = [p for p in self._phrases if len(p.split()) == len(words)]
+        found = _fuzzy_match_phrase(phrase, same_size, self._threshold + 5)
+        return self._match(self._phrases, *found) if found else None
+
+    def _match(self, levels: dict[str, int], term: str, confidence: float = 1.0) -> _PriorityMatch:
+        return _PriorityMatch(
+            levels[term],
+            self._position[term],
+            confidence,
+            term if confidence < 1.0 else "",
+            term in self._any_word_follows,
+        )
+
+    def _in_set(self, word: str, words: set[str]) -> bool:
+        if word in words:
+            return True
+        # Stricter than for a priority word: "verify" is not "very".
+        return len(word) >= 4 and _fuzzy_match_token(word, words, self._threshold + 8) is not None
+
+    def _statement_length(self, words: list[str]) -> int:
+        """How many words open a statement about the task ("it is")."""
+        return next((len(s) for s in self._statements if words[: len(s)] == s), 0)
+
+    def _read(self, toks: list[_Token]) -> _PriorityMatch | None:
+        """Read words that say the priority and nothing else: "urgent",
+        "it's really important", "not urgent", "can wait"."""
+        words = [tok.text for tok in toks]
+        words = words[self._statement_length(words) :]
+        whole = self._phrase(words) if len(words) in self._phrase_sizes else None
+        if whole is not None:
+            return whole
+        negated = False
+        while len(words) > 1:
+            if self._in_set(words[0], self._negation):
+                negated = True
+            elif not self._in_set(words[0], self._emphasis):
+                return None
+            words = words[1:]
+        found = self._word(words[0]) if words else None
+        if found is not None and negated:
+            return found._replace(level=3)
+        return found
+
+    # --- The text ---
+
+    def _places(self, typed: str) -> list[tuple[int, int]]:
+        """Where the typed words stand in the text, as token ranges."""
+        words = [self._without_marks(tok).text for tok in _tokenize(typed)]
+        size = len(words)
+        if not words:
+            return []
+        texts = [tok.text for tok in self._tokens]
+        return [(i, i + size) for i in range(len(texts) - size + 1) if texts[i : i + size] == words]
+
+    def _is_kept(self, i: int) -> bool:
+        return any(first <= i < last for first, last in self._kept)
+
+    def _is_free(self, tok: _Token) -> bool:
+        return self._tracker.is_free(tok.start, tok.end)
+
+    def _span(self, toks: list[_Token], match: _PriorityMatch, level: int) -> EntitySpan:
+        # The marks after a word go with it: "urgent! call bob".
+        end = toks[-1].end
+        while (
+            end < len(self._text)
+            and self._text[end] in "!?"
+            and self._tracker.is_free(end, end + 1)
+        ):
+            end += 1
+        return EntitySpan(
+            toks[0].start,
+            end,
+            EntityKind.PRIORITY,
+            self._display[level],
+            match.confidence,
+            match.matched,
+        )
+
+    def read_explicit(self) -> int | None:
+        """Reserve the priority words that have no other meaning.
+
+        Of several, the last in the text holds and is reserved; the
+        others stay in the name. Exclamation marks at the end count
+        where there is no such word.
+        """
+        tokens = self._tokens
+        found: list[tuple[int, int, _PriorityMatch]] = []
+        taken = {i for i, tok in enumerate(tokens) if self._is_kept(i) or not self._is_free(tok)}
+        for exact in (True, False):
+            for size in (*self._phrase_sizes, 1):
+                for i in range(len(tokens) - size + 1):
+                    if not taken.isdisjoint(range(i, i + size)):
+                        continue
+                    words = [tok.text for tok in tokens[i : i + size]]
+                    match = self._word(words[0]) if size == 1 else self._phrase(words)
+                    if match is None or match.position != "anywhere":
+                        continue
+                    if exact and match.matched:
+                        continue
+                    found.append((i, i + size, match))
+                    taken.update(range(i, i + size))
+
+        if found:
+            first, last, match = max(found)
+            self._tracker.reserve(self._span(tokens[first:last], match, match.level))
+            return match.level
+
+        if not self._marks.text or self._marks_kept or not self._is_free(self._marks):
+            return None
+        self._tracker.reserve(self._span([self._marks], _PriorityMatch(1, "anywhere"), 1))
+        return 1
+
+    def read_set_apart(self, explicit: int | None) -> tuple[int | None, list[EntitySpan]]:
+        """Reserve the priority words that stand apart from the name.
+
+        Run once the dates, tags and amounts are reserved: what is left
+        is the name and these words. ``explicit`` is the priority found
+        by :meth:`read_explicit`, which holds over these. The name is
+        never left empty.
+
+        Returns the priority, and the words left in the name that may
+        have been meant as one.
+        """
+        level = explicit
+        while (found := self._next_set_apart()) is not None:
+            run, match = found
+            if level is None:
+                level = match.level
+            # "urgent!" is one priority, not two.
+            if self._tokens[run[-1]].end == self._marks.start:
+                self._tracker.release(self._marks.start, self._marks.end)
+            self._tracker.reserve(self._span(self._tokens_of(run), match, level))
+        return level, self._suggestions(level)
+
+    def _name_words(self) -> list[int]:
+        """The words left for the name, as token indexes."""
+        return [
+            i
+            for i, tok in enumerate(self._tokens)
+            if any(ch.isalnum() for ch in tok.text) and self._is_free(tok)
+        ]
+
+    def _tokens_of(self, run: list[int]) -> list[_Token]:
+        return self._tokens[run[0] : run[-1] + 1]
+
+    def _read_run(self, run: list[int]) -> _PriorityMatch | None:
+        """Read words standing together, none of them kept in the name."""
+        if run[-1] - run[0] != len(run) - 1 or any(self._is_kept(i) for i in run):
+            return None
+        return self._read(self._tokens_of(run))
+
+    def _clauses(self, words: list[int]) -> list[list[int]]:
+        """Divide the name's words at punctuation and standing dashes."""
+        # Punctuation inside a reserved span ("3:30pm") divides nothing.
+        plain = list(self._text)
+        for span in self._tracker.spans:
+            plain[span.start : span.end] = " " * (span.end - span.start)
+        clauses = [[words[0]]]
+        for before, word in pairwise(words):
+            gap = "".join(plain[self._tokens[before].end : self._tokens[word].start])
+            if any(ch in "!?" or ch in _CLAUSE_PUNCTUATION for ch in gap) or any(
+                piece in _DASHES for piece in gap.split()
+            ):
+                clauses.append([])
+            clauses[-1].append(word)
+        return clauses
+
+    def _longest_run(
+        self, clause: list[int], *, at_end: bool
+    ) -> tuple[list[int], _PriorityMatch] | None:
+        """The most words at one end of a clause that say a priority."""
+        for size in range(len(clause), 0, -1):
+            run = clause[-size:] if at_end else clause[:size]
+            match = self._read_run(run)
+            if match is not None:
+                return run, match
+        return None
+
+    def _in_list(self, run: list[int]) -> bool:
+        """Whether the words are in the inline subtask list."""
+        _delimiter, start = _find_subtask_list(self._text, self._tracker)
+        return start != -1 and self._tokens[run[0]].start >= start
+
+    def _next_set_apart(self) -> tuple[list[int], _PriorityMatch] | None:
+        words = self._name_words()
+        if not words:
+            return None
+        clauses = self._clauses(words)
+
+        # The whole of the first or the last clause. Next to another
+        # priority word it is a list of them: "compare high, low".
+        if len(clauses) > 1:
+            first = self._read_run(clauses[0])
+            if first is not None and self._read_run(clauses[1]) is None:
+                return clauses[0], first
+            last = self._read_run(clauses[-1])
+            if (
+                last is not None
+                and self._longest_run(clauses[-2], at_end=True) is None
+                and (last.position == "edge" or not self._in_list(clauses[-1]))
+            ):
+                return clauses[-1], last
+
+        found = self._longest_run(clauses[-1], at_end=True)
+        if found is not None and found[1].position == "edge" and len(found[0]) < len(clauses[-1]):
+            run, match = found
+            if self._tokens[words[words.index(run[0]) - 1]].text not in self._not_after:
+                return run, match
+
+        found = self._longest_run(clauses[0], at_end=False)
+        if found is not None and found[1].position == "edge" and len(found[0]) < len(clauses[0]):
+            run, match = found
+            follows = self._tokens[clauses[0][len(run)]].text
+            if match.any_word_follows or follows in self._task_verbs:
+                return run, match
+
+        for places in self._wanted:
+            runs = [list(range(first, last)) for first, last in places]
+            if not all(i in words for run in runs for i in run):
+                continue  # One of them is the priority already.
+            for run in reversed(runs):
+                match = self._read_run(run)
+                if match is not None and len(run) < len(words):
+                    return run, match
+        return None
+
+    def _suggestions(self, level: int | None) -> list[EntitySpan]:
+        """Words left in the name that may have been meant as the
+        priority: those kept there by choice, and, where the text has no
+        priority, those at either end. Normal is what a task has
+        anyway, so a word for it is suggested only if it was kept.
+        """
+        words = self._name_words()
+        result = [
+            self._span(toks, match, match.level)
+            for first, last in self._kept
+            if all(i in words for i in range(first, last))
+            for toks in [self._tokens[first:last]]
+            if (match := self._read(toks)) is not None
+        ]
+        if (
+            self._marks_kept
+            and self._marks.text
+            and self._is_free(self._marks)
+            and not any(span.end == self._marks.end for span in result)
+        ):
+            result.append(self._span([self._marks], _PriorityMatch(1, "anywhere"), 1))
+        if level is None and len(words) > 1:
+            clauses = self._clauses(words)
+            for clause, at_end in ((clauses[0], False), (clauses[-1], True)):
+                found = self._longest_run(clause, at_end=at_end)
+                if found is None:
+                    continue
+                run, match = found
+                if match.level == 2 or match.matched or len(run) == len(words):
+                    continue
+                if match.position != "edge" and self._in_list(run):
+                    continue
+                result.append(self._span(self._tokens_of(run), match, match.level))
+        return sorted(result, key=lambda s: s.start)
 
 
 # ---------------------------------------------------------------------------
@@ -3272,6 +3483,8 @@ def _is_minutes(text: str) -> bool:
 
 
 _CLAUSE_PUNCTUATION = (",", ";", ".", ":")
+# A dash standing alone between words.
+_DASHES = ("-", "--", "\u2013", "\u2014")
 
 # In place of am/pm for an end of a time range that is a named moment.
 _EXACT = "exact"
@@ -3297,8 +3510,11 @@ def _build_reminder(text: str, spans: list[EntitySpan]) -> str:
     # words it rejoins the word before it, unless that word already ends
     # a clause; before the first word or after the last it is dropped.
     pieces = "".join(parts).split()
-    while pieces and pieces[-1] in _CLAUSE_PUNCTUATION:
+    # A dash that set a claimed word apart goes with it.
+    while pieces and pieces[-1] in (*_CLAUSE_PUNCTUATION, *_DASHES):
         pieces.pop()
+    while pieces and pieces[0] in _DASHES:
+        pieces.pop(0)
     words: list[str] = []
     for piece in pieces:
         if piece in _CLAUSE_PUNCTUATION:
@@ -3315,6 +3531,36 @@ def _build_reminder(text: str, spans: list[EntitySpan]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _find_subtask_list(text: str, tracker: _SpanTracker) -> tuple[int, int]:
+    """Offsets of the first subtask delimiter and of the list after it,
+    or (-1, -1) where the text has no list."""
+    _delimiters = [": ", " with tasks ", " with subtasks ", " including "]
+    label_words: set[str] = _get_intents()["label_words"]
+
+    def starts_no_list(colon: int) -> bool:
+        before = lower[:colon].split()
+        if before and before[-1] in label_words:
+            return True
+        return not any(lower[i].isalnum() and tracker.is_free(i, i + 1) for i in range(colon))
+
+    lower = text.lower()
+    best_idx = -1
+    best_delim_len = 0
+    for delim in _delimiters:
+        idx = lower.find(delim)
+        while delim == ": " and idx != -1 and starts_no_list(idx):
+            idx = lower.find(delim, idx + 1)
+        if idx == -1:
+            continue
+        if best_idx == -1 or idx < best_idx:
+            best_idx = idx
+            best_delim_len = len(delim)
+
+    if best_idx == -1 or best_idx + best_delim_len >= len(text):
+        return -1, -1
+    return best_idx, best_idx + best_delim_len
+
+
 def _extract_subtasks(text: str, tracker: _SpanTracker) -> list[str]:
     """Find an inline-subtask delimiter pattern in unclaimed text and reserve
     a SUBTASK span covering the delimiter and the items list.
@@ -3329,32 +3575,12 @@ def _extract_subtasks(text: str, tracker: _SpanTracker) -> list[str]:
     Oxford-comma and "and" handling. The earliest delimiter wins.
 
     A colon after a label word ("re:", "note:", "todo:") says what the
-    text is about and starts no list; the text stays as typed.
+    text is about and starts no list; the text stays as typed. Nor does
+    one with nothing of the name before it: "p1: call the bank" is a
+    task with a priority.
     """
-    _delimiters = [": ", " with tasks ", " with subtasks ", " including "]
-    label_words: set[str] = _get_intents()["label_words"]
-
-    lower = text.lower()
-    best_idx = -1
-    best_delim_len = 0
-    for delim in _delimiters:
-        idx = lower.find(delim)
-        while delim == ": " and idx != -1:
-            before = lower[:idx].split()
-            if not before or before[-1] not in label_words:
-                break
-            idx = lower.find(delim, idx + 1)
-        if idx == -1:
-            continue
-        if best_idx == -1 or idx < best_idx:
-            best_idx = idx
-            best_delim_len = len(delim)
-
+    best_idx, items_start = _find_subtask_list(text, tracker)
     if best_idx == -1:
-        return []
-
-    items_start = best_idx + best_delim_len
-    if items_start >= len(text):
         return []
 
     # Span covers from the delimiter start to either the next reserved
@@ -3659,6 +3885,7 @@ def parse(
     *,
     now: _datetime | None = None,
     time_blocks: TimeBlockConfig | None = None,
+    priority_words: Mapping[str, bool] | None = None,
 ) -> ParseResult:
     """Parse a natural language task description into structured fields.
 
@@ -3673,6 +3900,10 @@ def parse(
             the start of ``today`` when only ``today`` is given, so that
             a caller fixing the date gets that date back.
         time_blocks: Time block boundaries. Defaults to the configured ones.
+        priority_words: What was decided for words of this text that may
+            be a priority, by the words as typed (``EntitySpan.text``):
+            True reads them as the priority, False keeps them in the
+            name.
 
     Returns:
         ParseResult with extracted fields and remainder as the reminder.
@@ -3698,8 +3929,10 @@ def parse(
         text, tokens, tracker
     )
 
-    # 2. Priority
-    priority = _extract_priority(text, tokens, tracker)
+    # 2. Priority, where the words can mean nothing else ("p1", "high
+    # priority"). The others are read once the dates are known.
+    priority_reader = _PriorityReader(text, tokens, tracker, priority_words or {})
+    priority = priority_reader.read_explicit()
 
     # 3. Recurrence (before dates — "every Monday" contains a day name)
     rec_type, rec_interval, rec_end_date, rec_end_count, times_anno, rec_time = _extract_recurrence(
@@ -3751,6 +3984,11 @@ def parse(
             remind_before_days, reminder_cadence, has_due_date=False
         )
 
+    # Priority words that stand apart from the rest of the name. After
+    # the dates, so that "urgent" ends the text in "call bob urgent
+    # tomorrow".
+    priority, priority_suggestions = priority_reader.read_set_apart(priority)
+
     # 8. Conditions (after all other extraction so span boundaries are settled)
     conditions = _extract_conditions(tokens, tracker)
 
@@ -3771,6 +4009,10 @@ def parse(
         reminder = f"{reminder} {times_anno}"
     elif times_anno:
         reminder = times_anno
+
+    spans = tracker.spans
+    for span in (*spans, *priority_suggestions):
+        span.text = text[span.start : span.end]
 
     return ParseResult(
         reminder=reminder,
@@ -3793,7 +4035,8 @@ def parse(
         subtask_reminders=subtask_reminders,
         remind_before_days=remind_before_days,
         reminder_cadence=reminder_cadence,
-        spans=tracker.spans,
+        spans=spans,
+        priority_suggestions=priority_suggestions,
     )
 
 
@@ -3810,8 +4053,8 @@ def replace_or_append_category(
     *,
     append_only: bool = False,
 ) -> str:
-    """Replace the first span of ``kind`` with ``replacement``, or
-    append ``replacement`` (with a leading space) if no such span
+    """Replace the first span of ``kind`` (for a priority the last, which
+    is the one that holds) with ``replacement``, or append ``replacement`` (with a leading space) if no such span
     exists in ``text``.
 
     Used by the smart-add quick-action UI in AddTodoDialog: when the
@@ -3831,7 +4074,11 @@ def replace_or_append_category(
     text field is updated via ``set_text``).
     """
     if not append_only:
-        target = next((s for s in spans if s.kind is kind), None)
+        matching = [s for s in spans if s.kind is kind]
+        # Of two priorities the later one holds, so that is the one to
+        # replace.
+        last = -1 if kind is EntityKind.PRIORITY else 0
+        target = matching[last] if matching else None
         if target is not None:
             before = text[: target.start].rstrip()
             after = text[target.end :].lstrip()

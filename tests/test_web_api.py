@@ -1707,6 +1707,63 @@ class TestParseEndpoint:
 # ===========================================================================
 
 
+class TestPriorityWords:
+    """What was decided on the add sheet's chips for a priority word."""
+
+    async def _post(self, path: str, body: dict) -> tuple[int, dict]:
+        db = _make_db_with_data()
+        client = await _make_client(db)
+        await client.start_server()
+        try:
+            resp = await client.post(path.format(next(iter(db.lists))), json=body)
+            return resp.status, await resp.json()
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_parse_gives_the_words_and_the_suggestions(self):
+        _, data = await self._post("/api/parse", {"text": "mark message urgent"})
+        assert [s["text"] for s in data["spans"]] == ["urgent"]
+        assert data["priority_suggestions"] == []
+        _, data = await self._post(
+            "/api/parse", {"text": "mark message urgent", "priority_words": {"urgent": False}}
+        )
+        assert (data["reminder"], data["priority"], data["spans"]) == (
+            "mark message urgent",
+            None,
+            [],
+        )
+        (suggestion,) = data["priority_suggestions"]
+        assert (suggestion["text"], suggestion["display"]) == ("urgent", "High")
+
+    @pytest.mark.asyncio
+    async def test_the_task_is_added_as_decided(self):
+        for text, words, name, priority in (
+            ("mark message urgent", {"urgent": False}, "mark message urgent", 2),
+            ("fix crash high", {"high": True}, "fix crash", 1),
+            ("fix crash high", None, "fix crash high", 2),
+        ):
+            status, data = await self._post(
+                "/api/lists/{}/items",
+                {"reminder": text, "parse_nlp": True, "priority_words": words},
+            )
+            assert status == 201
+            assert (data["reminder"], data["priority"]) == (name, priority)
+
+    @pytest.mark.asyncio
+    async def test_a_wrong_value_is_refused(self):
+        for words in (["urgent"], {"urgent": 1}, "urgent"):
+            status, _ = await self._post(
+                "/api/parse", {"text": "fix crash", "priority_words": words}
+            )
+            assert status == 400, words
+            status, _ = await self._post(
+                "/api/lists/{}/items",
+                {"reminder": "fix crash", "parse_nlp": True, "priority_words": words},
+            )
+            assert status == 400, words
+
+
 class TestCreateItemExtended:
     @pytest.mark.asyncio
     async def test_create_item_with_nlp(self):

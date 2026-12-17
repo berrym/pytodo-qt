@@ -10,6 +10,8 @@ from datetime import date, datetime, time, timedelta
 
 import pytest
 
+import pytest
+
 from pytodo_qt.core.config import TimeBlockConfig
 from pytodo_qt.core.nlp_parser import EntityKind, parse
 
@@ -3785,3 +3787,219 @@ class TestTimeRangesAtNight:
         assert self._range("meeting 2-4")[2:] == (time(14, 0), time(16, 0))
         assert self._range("study this evening 6 to 8")[2:] == (time(18, 0), time(20, 0))
         assert self._range("study tomorrow morning 9 to 11")[2:] == (time(9, 0), time(11, 0))
+
+
+# ---------------------------------------------------------------------------
+# TestPriorityWordsSetApart
+# ---------------------------------------------------------------------------
+
+
+def _read(text: str, **choices: bool) -> tuple[str, int | None]:
+    r = parse(text, today=TODAY, priority_words=choices)
+    return r.reminder, r.priority
+
+
+def _suggested(text: str, choices: dict[str, bool] | None = None) -> list[tuple[str, str]]:
+    r = parse(text, today=TODAY, priority_words=choices)
+    return [(s.text, s.display) for s in r.priority_suggestions]
+
+
+class TestPriorityWordsSetApart:
+    """A priority word is the priority where it stands apart from the
+    name, and part of the name where it describes something."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "bring pytodo-qt up to WCAG standards",
+            "read the coding standards doc",
+            "buy a high chair",
+            "fix the low battery warning",
+            "write the normal distribution chapter",
+            "order essential oils",
+            "fix minor version bump",
+            "call about critical illness insurance",
+            "review optional chapters",
+            "medium rare steak recipe",
+            "low fat milk",
+            "keep volume low",
+            "refill oil, running low",
+            "fix urgent bug in login",
+            "email about urgent care",
+            "urgent care",
+            "find the most important file",
+            "discuss what is important",
+            "ask whether it's important",
+            "it's important to call the bank",
+            "do first aid course",
+            "must do laundry",
+            "compare high, low",
+            "high, low",
+            # Alike, but not a typo of a priority word
+            "review docs, standards",
+            "drive home, slow",
+            "pay rent",
+            "import photos",
+        ],
+    )
+    def test_stays_in_the_name(self, text: str) -> None:
+        assert _read(text) == (text, None)
+
+    @pytest.mark.parametrize(
+        ("text", "name", "level"),
+        [
+            # A clause of its own, at the start or the end
+            ("call the bank, important", "call the bank", 1),
+            ("call the bank, low", "call the bank", 3),
+            ("low: call the bank", "call the bank", 3),
+            ("call the bank - urgent", "call the bank", 1),
+            ("urgent \u2013 call the bank", "call the bank", 1),
+            ("urgent! call the bank", "call the bank", 1),
+            ("call mom, it's really important", "call mom", 1),
+            ("call bob, it can wait", "call bob", 3),
+            # The last words
+            ("deploy fix urgent", "deploy fix", 1),
+            ("call the bank urgent!", "call the bank", 1),
+            ("call mom its important", "call mom", 1),
+            ("organize bookmarks not important", "organize bookmarks", 3),
+            ("learn piano someday", "learn piano", 3),
+            ("call bob no rush", "call bob", 3),
+            # The first words, before a verb
+            ("urgent fix the login bug", "fix the login bug", 1),
+            ("this is important call mom", "call mom", 1),
+            ("someday learn piano", "learn piano", 3),
+            # Dates and tags do not come between
+            ("call the bank urgent tomorrow", "call the bank", 1),
+            ("call the bank tomorrow important @work", "call the bank", 1),
+            ("important tomorrow call the bank", "call the bank", 1),
+            # Typos
+            ("fix login bug importnt", "fix login bug", 1),
+            ("call mom, realy importnt", "call mom", 1),
+            ("please verify important", "please verify", 1),
+        ],
+    )
+    def test_is_the_priority(self, text: str, name: str, level: int) -> None:
+        assert _read(text) == (name, level)
+
+    @pytest.mark.parametrize(
+        ("text", "name", "level"),
+        [
+            ("fix the p1 crash", "fix the crash", 1),
+            ("buy groceries p:high", "buy groceries", 1),
+            ("buy groceries p:normal", "buy groceries", 2),
+            ("buy groceries p:low", "buy groceries", 3),
+            ("a high priority meeting with bob", "a meeting with bob", 1),
+            ("email ann when possible about rent", "email ann about rent", 3),
+            # Not undone by a word that describes something
+            ("buy medium shirts high priority", "buy medium shirts", 1),
+            # The later of two holds
+            ("fix crash high priority p3", "fix crash high priority", 3),
+            ("p3 fix crash high priority", "p3 fix crash", 1),
+            # It holds over a word that is only set apart
+            ("important: fix crash p3", "fix crash", 3),
+        ],
+    )
+    def test_words_with_no_other_meaning_count_anywhere(
+        self, text: str, name: str, level: int
+    ) -> None:
+        assert _read(text) == (name, level)
+
+    def test_punctuation_in_a_time_sets_nothing_apart(self) -> None:
+        assert _read("call bob 3:30pm low") == ("call bob low", None)
+
+    @pytest.mark.parametrize("word", ["urgent", "high", "important tomorrow", "can wait"])
+    def test_the_name_is_never_emptied(self, word: str) -> None:
+        r = parse(word, today=TODAY)
+        assert r.reminder == word.replace(" tomorrow", "")
+        assert r.priority is None
+
+    def test_no_priority_word_is_lost_or_read_as_something_else(self) -> None:
+        from pytodo_qt.core.intents import get_intents
+
+        intents = get_intents()
+        for word in {**intents["priority_tokens"], **intents["priority_phrases"]}:
+            for text in (
+                f"paint the {word} fence",
+                f"call bob {word}",
+                f"{word} fix the door",
+                f"call bob, {word}",
+                f"{word}: call bob",
+            ):
+                r = parse(text, today=TODAY)
+                assert {s.kind for s in r.spans} <= {EntityKind.PRIORITY}, text
+                assert (word in r.reminder) != (r.priority is not None), text
+
+    def test_a_span_has_the_typed_words(self) -> None:
+        r = parse("Call  Bob, URGENT tomorrow", today=TODAY)
+        assert [s.text for s in r.spans] == ["URGENT", "tomorrow"]
+
+
+class TestPriorityBeforeAColon:
+    """A colon after nothing but a priority starts no subtask list."""
+
+    @pytest.mark.parametrize(
+        ("text", "name", "subtasks"),
+        [
+            ("p1: call the bank", "call the bank", []),
+            ("important: call the bank", "call the bank", []),
+            ("tomorrow: call the bank", "call the bank", []),
+            ("urgent: pack: socks, charger", "pack", ["socks", "charger"]),
+            ("p1 pack: socks, charger", "pack", ["socks", "charger"]),
+            ("pack: socks, charger, urgent", "pack", ["socks", "charger"]),
+            # Items, not a priority
+            ("set levels: high, normal, low", "set levels", ["high", "normal", "low"]),
+            ("set dial: left, low", "set dial", ["left", "low"]),
+        ],
+    )
+    def test_name_and_subtasks(self, text: str, name: str, subtasks: list[str]) -> None:
+        r = parse(text, today=TODAY)
+        assert (r.reminder, r.subtask_reminders) == (name, subtasks)
+
+
+class TestPriorityWordChoices:
+    """What was decided about a word is kept to, and can be undone."""
+
+    @pytest.mark.parametrize(
+        ("text", "word", "level"),
+        [
+            ("mark message urgent", "urgent", "High"),
+            ("buy top priority mail stamps", "top priority", "High"),
+            ("call mom its important", "its important", "High"),
+            ("organize bookmarks not important", "not important", "Low"),
+            ("visit p1 car park", "p1", "High"),
+            ("shout hello!", "!", "High"),
+            ("call bob urgent!", "urgent!", "High"),
+            ("deploy fix urgnt", "urgnt", "High"),
+        ],
+    )
+    def test_a_kept_word_stays_and_is_suggested(self, text: str, word: str, level: str) -> None:
+        r = parse(text, today=TODAY)
+        assert r.priority is not None
+        assert [s.text for s in r.spans] == [word]
+
+        assert _read(text, **{word: False}) == (text, None)
+        assert _suggested(text, {word: False}) == [(word, level)]
+        assert _read(text, **{word: True}) == (r.reminder, r.priority)
+
+    def test_a_suggested_word_is_taken(self) -> None:
+        assert _read("fix crash high") == ("fix crash high", None)
+        assert _suggested("fix crash high") == [("high", "High")]
+        assert _read("fix crash high", high=True) == ("fix crash", 1)
+        assert _suggested("fix crash high", {"high": True}) == []
+
+    def test_of_two_the_last_is_taken(self) -> None:
+        assert _read("high chair high", high=True) == ("high chair", 1)
+
+    def test_suggestions_are_at_the_ends_of_the_name(self) -> None:
+        assert _suggested("low fat milk") == [("low", "Low")]
+        assert _suggested("must do laundry") == [("must do", "High")]
+        assert _suggested("buy a high chair") == []
+        assert _suggested("bring the app up to standards") == []
+        assert _suggested("set levels: normal, low") == []
+
+    def test_normal_and_a_set_priority_bring_no_suggestion(self) -> None:
+        assert _suggested("review standard") == []
+        assert _suggested("fix crash high p3") == []
+
+    def test_a_choice_for_a_word_not_there_does_nothing(self) -> None:
+        assert _read("call bob", urgent=True, high=False, **{"": True}) == ("call bob", None)

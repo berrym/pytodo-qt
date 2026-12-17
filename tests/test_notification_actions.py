@@ -27,6 +27,7 @@ from pytodo_qt.gui import main_window as main_window_module
 from pytodo_qt.gui.completion_report import CompletionBefore
 from pytodo_qt.gui.main_window import MainWindow
 from pytodo_qt.gui.task_notifier import ReminderTarget
+from pytodo_qt.gui.widgets.notification_overlay import NotificationManager
 
 KEY_TIME = "2026-11-23T14:30"
 
@@ -266,6 +267,7 @@ def _deliverer(notifier=None) -> SimpleNamespace:
         _notification_manager=MagicMock(),
         _actionable=[],
         _ACTIONABLE_KEPT=MainWindow._ACTIONABLE_KEPT,
+        _OS_BUTTONS=MainWindow._OS_BUTTONS,
         actions=[],
         tr=lambda text: text,
     )
@@ -282,14 +284,19 @@ def _deliverer(notifier=None) -> SimpleNamespace:
     return window
 
 
-def test_the_buttons_are_done_and_snooze_and_join_with_a_link():
+def test_the_buttons_are_done_snooze_and_dismiss_and_join_with_a_link():
     window = _deliverer()
     item = create_todo_item("Call the bank")
-    assert window._actions_for(_target(item)) == [("done", "Done"), ("snooze", "Snooze")]
+    assert window._actions_for(_target(item)) == [
+        ("done", "Done"),
+        ("snooze", "Snooze"),
+        ("dismiss", "Dismiss"),
+    ]
     assert window._actions_for(_target(item, join=True)) == [
         ("done", "Done"),
         ("snooze", "Snooze"),
         ("join", "Join"),
+        ("dismiss", "Dismiss"),
     ]
 
 
@@ -301,12 +308,39 @@ def test_on_macos_the_overlay_shows_the_buttons_and_keeps_the_banner(monkeypatch
     call = window._notification_manager.show.call_args
     assert call.args == ("Call the bank", "Due at 14:30")
     assert call.kwargs["timeout_ms"] == 0
-    assert call.kwargs["actions"] == [("done", "Done"), ("snooze", "Snooze")]
+    assert call.kwargs["actions"] == window._actions_for(_target(item))
     assert call.kwargs["tag"] == str(item.id)
     # The overlay's button and a click on its text come to the one place.
     call.kwargs["on_action"]("snooze")
     call.kwargs["on_click"]()
-    assert window.actions == [("snooze", item.id), ("open", item.id)]
+    call.kwargs["on_close"]()
+    assert window.actions == [("snooze", item.id), ("open", item.id), ("dismiss", item.id)]
+
+
+def test_a_banner_let_go_is_no_longer_counted(monkeypatch, qtbot):
+    """Closed with the mark or with Dismiss, it made the next banner take
+    away one that was still waiting for an answer (#131)."""
+    monkeypatch.setattr(main_window_module.sys, "platform", "darwin")
+    window = _deliverer()
+    manager = window._notification_manager = NotificationManager()
+    items = [create_todo_item(name) for name in "ABCD"]
+
+    def deliver(item) -> None:
+        asyncio.run(window._notify_actionable(item.reminder, "Due now", _target(item)))
+
+    for item in items[:3]:
+        deliver(item)
+    waiting, closed, dismissed = manager.visible
+    closed._close_btn.click()
+    dismissed._action_buttons[-1].click()
+    assert window.actions == [("dismiss", items[1].id), ("dismiss", items[2].id)]
+    assert [tag for tag, _ in window._actionable] == [str(items[0].id)]
+
+    deliver(items[3])
+    assert [b._title for b in manager.visible if not b._dismissing] == ["A", "D"]
+    assert waiting._dismissing is False
+    with qtbot.waitSignals([b.dismissed for b in manager.visible], timeout=2000):
+        manager.dismiss_all()
 
 
 class _Notifier:
@@ -338,6 +372,21 @@ def test_on_linux_and_windows_the_notification_has_buttons_and_does_not_expire(m
     sent["on_dismissed"]()
     assert window.actions == [("done", item.id), ("open", item.id), ("dismiss", item.id)]
     # Acted on: no longer counted as on screen.
+    assert window._actionable == []
+
+
+def test_dismiss_is_a_button_there_too_where_there_is_room_for_it(monkeypatch):
+    """Not for a meeting, which has three already: the desktop's own close
+    does the same."""
+    monkeypatch.setattr(main_window_module.sys, "platform", "linux")
+    notifier = _Notifier()
+    window = _deliverer(notifier)
+    item = create_todo_item("Call the bank")
+    asyncio.run(window._notify_actionable("Call the bank", "Due now", _target(item)))
+    (sent,) = notifier.sent
+    assert [button.title for button in sent["buttons"]] == ["Done", "Snooze", "Dismiss"]
+    sent["buttons"][2].on_pressed()
+    assert window.actions == [("dismiss", item.id)]
     assert window._actionable == []
 
 

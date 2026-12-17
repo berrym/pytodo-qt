@@ -48,6 +48,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
     QGraphicsDropShadowEffect,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -87,6 +88,13 @@ _MAX_VISIBLE_DEFAULT = 4
 # whatever is on screen, often with the main window hidden, so it has
 # to say which application it belongs to.
 _LOGO_SIZE = 36
+# The close mark's side: the least target of WCAG 2.5.8.
+_CLOSE_SIZE = 24
+# The banner's margins beside its content, and beside its buttons.
+_MARGIN_LEFT = 16
+_MARGIN_RIGHT = 10
+_BUTTONS_MARGIN_RIGHT = 6
+_BUTTON_SPACING = 8
 _LOGO_PATH = Path(__file__).parent.parent / "icons" / "pytodo-qt-256.png"
 
 
@@ -175,6 +183,8 @@ class NotificationOverlay(QWidget):
     dismissed : emitted when the user clicks the close glyph OR when
         the auto-dismiss timer elapses. Either path triggers the
         slide-out animation and destruction.
+    closed : emitted when the close glyph is clicked, before
+        ``dismissed``: a person let the banner go.
     action_pressed : emitted with an action's id when one of the
         banner's buttons is pressed (``actions``: (id, label) pairs, in
         order); the banner then leaves. A banner with buttons is one a
@@ -183,6 +193,7 @@ class NotificationOverlay(QWidget):
 
     body_clicked = pyqtSignal()
     dismissed = pyqtSignal()
+    closed = pyqtSignal()
     action_pressed = pyqtSignal(str)
 
     def __init__(
@@ -246,7 +257,7 @@ class NotificationOverlay(QWidget):
         # The text, the logo and the close glyph side by side; under
         # them, the whole width of the banner, the action buttons.
         frame = QVBoxLayout(self)
-        frame.setContentsMargins(16, 12, 10, 12)
+        frame.setContentsMargins(_MARGIN_LEFT, 12, _MARGIN_RIGHT, 12)
         frame.setSpacing(8)
         outer = QHBoxLayout()
         outer.setContentsMargins(0, 0, 0, 0)
@@ -280,22 +291,24 @@ class NotificationOverlay(QWidget):
         text_column.addWidget(body_scroll, 1)
         outer.addLayout(text_column, 1)
 
-        # The actions, in a row under the rest: buttons as the rest of
-        # the application draws them, given the banner's whole width.
+        # The actions under the rest: buttons as the rest of the
+        # application draws them, in one row where the widest banner has
+        # room for it, and otherwise in rows of two.
         self._action_buttons: list[QPushButton] = []
         if self._actions:
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 6, 0)
-            row.setSpacing(8)
             for action_id, label in self._actions:
                 button = QPushButton(label, self)
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
                 button.setAccessibleName(label)
                 button.clicked.connect(lambda _=False, a=action_id: self._on_action(a))
-                row.addWidget(button)
                 self._action_buttons.append(button)
-            row.addStretch(1)
-            frame.addLayout(row)
+            rows = QGridLayout()
+            rows.setContentsMargins(0, 0, _BUTTONS_MARGIN_RIGHT, 0)
+            rows.setSpacing(_BUTTON_SPACING)
+            columns = self._button_columns()
+            for i, button in enumerate(self._action_buttons):
+                rows.addWidget(button, i // columns, i % columns)
+            frame.addLayout(rows)
 
         logo_label = QLabel(self)
         logo_label.setFixedSize(_LOGO_SIZE, _LOGO_SIZE)
@@ -311,18 +324,21 @@ class NotificationOverlay(QWidget):
 
         close_btn = QPushButton("\u2715", self)
         close_btn.setFlat(True)
-        close_btn.setFixedSize(22, 22)
+        close_btn.setFixedSize(_CLOSE_SIZE, _CLOSE_SIZE)
+        close_btn.setAccessibleName(self.tr("Close"))
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         # The application stylesheet gives every QPushButton a filled
         # background, padding and a minimum width, and stylesheet sizes
         # take precedence over setFixedSize. Reset them so the glyph
-        # stays a bare 22 px mark and the text keeps the banner's width.
+        # stays a bare mark and the text keeps the banner's width.
         close_btn.setStyleSheet(
             "QPushButton { border: none; background: transparent; padding: 0;"
-            " min-width: 22px; max-width: 22px; color: palette(placeholder-text); font-size: 14px; }"
+            f" min-width: {_CLOSE_SIZE}px; max-width: {_CLOSE_SIZE}px;"
+            f" min-height: {_CLOSE_SIZE}px; max-height: {_CLOSE_SIZE}px;"
+            " color: palette(placeholder-text); font-size: 14px; }"
             "QPushButton:hover { background: transparent; color: palette(window-text); }"
         )
-        close_btn.clicked.connect(lambda: self._start_dismiss("its close mark"))
+        close_btn.clicked.connect(self._on_close_mark)
 
         close_column = QVBoxLayout()
         close_column.setContentsMargins(0, 0, 0, 0)
@@ -335,6 +351,22 @@ class NotificationOverlay(QWidget):
         self._logo_label = logo_label
         self._body_label = body_label
         self._body_scroll = body_scroll
+
+    def _button_columns(self) -> int:
+        """How many of the buttons stand side by side."""
+        count = len(self._action_buttons)
+        needed = (count - 1) * _BUTTON_SPACING
+        for button in self._action_buttons:
+            button.ensurePolished()
+            needed += button.sizeHint().width()
+        room = _MAX_WIDTH - _MARGIN_LEFT - _MARGIN_RIGHT - _BUTTONS_MARGIN_RIGHT
+        return count if needed <= room else 2
+
+    def _on_close_mark(self) -> None:
+        if self._dismissing:
+            return
+        self.closed.emit()
+        self._start_dismiss("its close mark")
 
     def _on_action(self, action_id: str) -> None:
         if self._dismissing:
@@ -514,6 +546,7 @@ class _Banner:
     actions: tuple[tuple[str, str], ...]
     on_action: Callable[[str], None] | None
     on_click: Callable[[], None] | None
+    on_close: Callable[[], None] | None
     tag: str | None
 
 
@@ -545,6 +578,7 @@ class NotificationManager:
         actions: Sequence[tuple[str, str]] = (),
         on_action: Callable[[str], None] | None = None,
         on_click: Callable[[], None] | None = None,
+        on_close: Callable[[], None] | None = None,
         tag: str | None = None,
     ) -> NotificationOverlay | None:
         """Display a banner immediately if there is room; otherwise
@@ -553,9 +587,11 @@ class NotificationManager:
 
         ``actions`` are (id, label) pairs shown as buttons; ``on_action``
         is called with the id of the one pressed, ``on_click`` when the
-        text is clicked. ``tag`` names the banner for ``dismiss_tagged``.
+        text is clicked, ``on_close`` when its close mark is. ``tag`` names the banner for ``dismiss_tagged``.
         """
-        banner = _Banner(title, body, timeout_ms, tuple(actions), on_action, on_click, tag)
+        banner = _Banner(
+            title, body, timeout_ms, tuple(actions), on_action, on_click, on_close, tag
+        )
         if len(self._visible) >= self._max_visible:
             self._queue.append(banner)
             _log.info('Banner queued behind the %d shown: "%s"', len(self._visible), title)
@@ -594,6 +630,8 @@ class NotificationManager:
             banner.action_pressed.connect(shown.on_action)
         if shown.on_click is not None:
             banner.body_clicked.connect(shown.on_click)
+        if shown.on_close is not None:
+            banner.closed.connect(shown.on_close)
         banner.dismissed.connect(lambda b=banner: self._on_dismissed(b))
         banner.adjustSize()
 

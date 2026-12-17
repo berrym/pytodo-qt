@@ -980,6 +980,8 @@ class AddTodoDialog(QDialog):
         )
         if new_text == text:
             return
+        if kind is EntityKind.PRIORITY:
+            self._smart_input.set_preset_priority(token)
         self._smart_input.set_text(new_text)
         self._smart_input.set_focus()
 
