@@ -106,6 +106,8 @@ Each artifact has a sibling `.sha256` file. Verifying the checksum before instal
 
 > **Note:** The app is ad-hoc signed (not notarized with an Apple Developer ID), which is why macOS requires explicit first-launch approval. This is standard for open-source software distributed outside the App Store. When upgrading to a new version, drag-replace the existing `/Applications/pytodo-qt.app` with the new one and re-run whichever approval flow above matches your macOS version.
 
+> **Intel Macs:** Releases after v0.3.11b8 use version 48.0.1 of the `cryptography` package on Intel Macs, and version 51 or later everywhere else. 48.0.1 is the last version its makers built for Intel Macs. The security fixes made since then concern checking certificate chains and decrypting PKCS#7 messages, which pytodo-qt does not do. This applies to installs from PyPI and from source as well.
+
 #### Linux
 
 Two formats are provided for each architecture (`x86_64` and `arm64`).
