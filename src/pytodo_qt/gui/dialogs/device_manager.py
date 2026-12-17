@@ -5,6 +5,7 @@ Dialog for managing known devices and sync groups.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
@@ -15,6 +16,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -35,12 +37,14 @@ from qasync import asyncSlot
 
 from ...core.database import DatabaseStorage
 from ...core.logger import Logger
-from ...core.models import Database, Device, create_device, create_sync_group
+from ...core.models import Database, Device, create_sync_group
 from ...core.offline_queue import OfflineQueue
 from ...net.client import AsyncClient
 from ...net.discovery import DiscoveredPeer, get_discovery_service
 from .. import messages
+from ..device_approvals import DeviceApprovals, announced
 from ..styles.themes import get_colors, make_font
+from ..widgets.full_height_scroll_area import FullHeightScrollArea
 
 if TYPE_CHECKING:
     pass
@@ -50,6 +54,8 @@ logger = Logger(__name__)
 
 # Sentinel for the "All Devices" virtual group row
 _ALL_DEVICES_SENTINEL = "__all_devices__"
+
+_OPENING_HEIGHT = 760
 
 
 class DeviceManagerDialog(QDialog):
@@ -64,6 +70,7 @@ class DeviceManagerDialog(QDialog):
         parent=None,
         database: Database | None = None,
         storage: DatabaseStorage | None = None,
+        approvals: DeviceApprovals | None = None,
     ):
         super().__init__(parent)
         self.setWindowTitle(self.tr("Device & Sync Manager"))
@@ -72,7 +79,10 @@ class DeviceManagerDialog(QDialog):
         self.setMinimumHeight(500)
 
         self._discovery = get_discovery_service()
-        self._client = AsyncClient(self)
+        if approvals is None and storage is not None:
+            approvals = DeviceApprovals(storage, self)
+        self._approvals = approvals
+        self._client = AsyncClient(self, may_sync=approvals.may_sync if approvals else None)
         self._database = database
         self._storage = storage
         self._offline_queue = OfflineQueue(storage) if storage else None
@@ -82,7 +92,16 @@ class DeviceManagerDialog(QDialog):
         self._bulk_sync_in_flight = False
 
         self._setup_ui()
+        # Tall enough for the details of a device below the table, which
+        # show once one is selected, where the screen has the room.
+        screen = self.screen()
+        room = screen.availableGeometry().height() - 40 if screen else _OPENING_HEIGHT
+        self.resize(self.minimumWidth(), max(500, min(_OPENING_HEIGHT, room)))
         self._refresh_all()
+        if approvals is not None:
+            # Asked in this dialog, or answered from the notice of a device.
+            approvals.changed.connect(self._refresh_all)
+            self.finished.connect(lambda _: approvals.changed.disconnect(self._refresh_all))
 
         # Auto-refresh timer for online status
         self._refresh_timer = QTimer(self)
@@ -136,6 +155,19 @@ class DeviceManagerDialog(QDialog):
         """Create the Devices tab."""
         tab = QWidget()
         layout = QVBoxLayout(tab)
+
+        # Devices that asked to sync and wait for an answer
+        self.requests_bar = QWidget()
+        requests_layout = QHBoxLayout(self.requests_bar)
+        requests_layout.setContentsMargins(0, 0, 0, 0)
+        self.requests_label = QLabel()
+        self.requests_label.setWordWrap(True)
+        requests_layout.addWidget(self.requests_label, 1)
+        self.review_requests_btn = QPushButton(self.tr("Review..."))
+        self.review_requests_btn.setAccessibleName(self.tr("Review devices that want to sync"))
+        self.review_requests_btn.clicked.connect(self._on_review_requests)
+        requests_layout.addWidget(self.review_requests_btn)
+        layout.addWidget(self.requests_bar)
 
         # Device table
         self.device_table = QTableWidget()
@@ -194,7 +226,21 @@ class DeviceManagerDialog(QDialog):
 
         # Device details group (hidden until selection)
         self.device_group = QGroupBox(self.tr("Device Details"))
-        self.device_group.setVisible(False)
+        # Scrolls where the dialog is too low for it, instead of squeezing
+        # its rows into each other.
+        self.device_scroll = FullHeightScrollArea()
+        self.device_scroll.setWidgetResizable(True)
+        self.device_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.device_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.device_scroll.setAccessibleName(self.tr("Device Details"))
+        self.device_scroll.setWidget(self.device_group)
+        # The area fills both with the color of a window, which is not the
+        # color of the tab around them.
+        self.device_group.setAutoFillBackground(False)
+        viewport = self.device_scroll.viewport()
+        if viewport is not None:
+            viewport.setAutoFillBackground(False)
+        self.device_scroll.setVisible(False)
         device_form = QFormLayout(self.device_group)
 
         # Name + Save
@@ -236,8 +282,7 @@ class DeviceManagerDialog(QDialog):
 
         # Trust Level
         self.trust_combo = QComboBox()
-        self.trust_combo.addItems([self.tr("Normal"), self.tr("Trusted"), self.tr("Blocked")])
-        self.trust_combo.currentTextChanged.connect(self._on_trust_changed)
+        self.trust_combo.currentIndexChanged.connect(self._on_trust_changed)
         device_form.addRow(self.tr("Trust Level:"), self.trust_combo)
 
         # Groups
@@ -272,14 +317,14 @@ class DeviceManagerDialog(QDialog):
         self.update_fp_btn.clicked.connect(self._on_update_fingerprint)
         device_form.addRow(self.tr("Security:"), self.update_fp_btn)
 
-        layout.addWidget(self.device_group)
+        layout.addWidget(self.device_scroll)
 
         # Empty state label
         self.devices_empty_label = QLabel(
             self.tr(
                 "No known devices yet.\n"
-                "Devices are added automatically when you sync,\n"
-                "or add discovered peers from the Discovery tab."
+                "A device is added once you approve it: when you sync with it,\n"
+                "when it asks to sync, or from the Discovery tab."
             )
         )
         self.devices_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -492,8 +537,40 @@ class DeviceManagerDialog(QDialog):
         self._refresh_groups()
         self._refresh_peers()
 
+    def _refresh_requests(self) -> None:
+        """Say how many devices wait for an answer, if any."""
+        waiting = self._approvals.waiting() if self._approvals else []
+        self.requests_bar.setVisible(bool(waiting))
+        if len(waiting) == 1:
+            name = waiting[0].name or waiting[0].address
+            self.requests_label.setText(self.tr("“{name}” wants to sync.").format(name=name))
+        else:
+            self.requests_label.setText(
+                self.tr("{count} devices want to sync.").format(count=len(waiting))
+            )
+
+    @asyncSlot()
+    async def _on_review_requests(self) -> None:
+        """Ask about each device that waits."""
+        if self._approvals is None:
+            return
+        for request in self._approvals.waiting():
+            # One may have been answered elsewhere while another was asked.
+            if request in self._approvals.waiting():
+                await self._approvals.ask(self, request.fingerprint, request.name, request.address)
+
+    def _trust_text(self, device: Device) -> str:
+        """The trust level of a device, as shown."""
+        if device.trust_level == "blocked":
+            return self.tr("Blocked")
+        if not device.may_sync:
+            return self.tr("Not approved")
+        return self.tr("Trusted") if device.trust_level == "trusted" else self.tr("Normal")
+
     def _refresh_devices(self) -> None:
-        """Refresh the device table."""
+        """Refresh the device table. The selected device stays selected."""
+        selected = self._selected_device.id if self._selected_device else None
+        self._refresh_requests()
         self.device_table.setRowCount(0)
 
         if self._storage is None:
@@ -532,7 +609,7 @@ class DeviceManagerDialog(QDialog):
             self.device_table.setItem(row, 1, status_item)
 
             # Trust
-            trust_item = QTableWidgetItem(device.trust_level.capitalize())
+            trust_item = QTableWidgetItem(self._trust_text(device))
             trust_item.setFlags(trust_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.device_table.setItem(row, 2, trust_item)
 
@@ -555,8 +632,13 @@ class DeviceManagerDialog(QDialog):
             pending_item.setFlags(pending_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.device_table.setItem(row, 4, pending_item)
 
+            if device.id == selected:
+                self.device_table.selectRow(row)
+
     def _refresh_groups(self) -> None:
-        """Refresh the group table with 'All Devices' + user groups."""
+        """Refresh the group table with 'All Devices' + user groups. The
+        selected group stays selected."""
+        selected = self._selected_group_id
         self.group_table.setRowCount(0)
 
         online_fps = self._get_online_fingerprints()
@@ -611,6 +693,11 @@ class DeviceManagerDialog(QDialog):
                 self.group_table.setItem(row, 2, online_item)
 
         self.groups_empty_label.setVisible(not has_user_groups)
+
+        for row in range(self.group_table.rowCount()):
+            item = self.group_table.item(row, 0)
+            if selected is not None and item and item.data(Qt.ItemDataRole.UserRole) == selected:
+                self.group_table.selectRow(row)
 
     def _refresh_peers(self) -> None:
         """Refresh the discovered peers table."""
@@ -691,7 +778,7 @@ class DeviceManagerDialog(QDialog):
                 status_item.setForeground(QColor("gray"))
 
         # Update selected device button states if visible
-        if self._selected_device and self.device_group.isVisible():
+        if self._selected_device and self.device_scroll.isVisible():
             self._set_device_buttons_enabled(True)
 
         # Refresh peer table periodically too
@@ -708,7 +795,7 @@ class DeviceManagerDialog(QDialog):
         rows = sel.selectedRows()
         if not rows:
             self._selected_device = None
-            self.device_group.setVisible(False)
+            self.device_scroll.setVisible(False)
             self._set_device_buttons_enabled(False)
             return
 
@@ -724,7 +811,7 @@ class DeviceManagerDialog(QDialog):
 
         self._selected_device = device
         self._show_device_details(device)
-        self.device_group.setVisible(True)
+        self.device_scroll.setVisible(True)
         self._set_device_buttons_enabled(True)
 
     def _on_group_selected(self) -> None:
@@ -776,12 +863,20 @@ class DeviceManagerDialog(QDialog):
         self.peer_ping_btn.setEnabled(is_non_local)
         self.peer_sync_btn.setEnabled(is_non_local)
 
-        # "Add to Devices" only for unknown non-local peers
-        is_known = False
-        if self._storage:
-            known_fps = {d.fingerprint for d in self._storage.get_all_devices(include_blocked=True)}
-            is_known = peer.fingerprint in known_fps
-        self.add_to_devices_btn.setEnabled(is_non_local and not is_known)
+        # "Add to Devices" only for non-local peers nobody decided about
+        self.add_to_devices_btn.setEnabled(
+            is_non_local and peer.fingerprint not in self._decided_fingerprints()
+        )
+
+    def _decided_fingerprints(self) -> set[str]:
+        """The devices that were approved or blocked."""
+        if self._storage is None:
+            return set()
+        return {
+            d.fingerprint
+            for d in self._storage.get_all_devices(include_blocked=True)
+            if d.may_sync or d.trust_level == "blocked"
+        }
 
     # ------------------------------------------------------------------ #
     # Device details
@@ -817,8 +912,24 @@ class DeviceManagerDialog(QDialog):
         self.device_last_seen_label.setText(last_seen.strftime("%Y-%m-%d %H:%M:%S"))
 
         # Trust level
-        trust_map = {"normal": 0, "trusted": 1, "blocked": 2}
-        self.trust_combo.setCurrentIndex(trust_map.get(device.trust_level, 0))
+        levels = [
+            (self.tr("Normal"), "normal"),
+            (self.tr("Trusted"), "trusted"),
+            (self.tr("Blocked"), "blocked"),
+        ]
+        undecided = not device.may_sync and device.trust_level != "blocked"
+        self.trust_combo.blockSignals(True)
+        self.trust_combo.clear()
+        if undecided:
+            # Nobody decided about this device yet. Choosing one of the
+            # others does, and then this one is gone.
+            self.trust_combo.addItem(self.tr("Not approved"), None)
+        for text, level in levels:
+            self.trust_combo.addItem(text, level)
+        self.trust_combo.setCurrentIndex(
+            0 if undecided else max(0, self.trust_combo.findData(device.trust_level))
+        )
+        self.trust_combo.blockSignals(False)
 
         # Groups
         if self._storage:
@@ -861,7 +972,7 @@ class DeviceManagerDialog(QDialog):
     def _show_group_details_all_devices(self) -> None:
         """Show details for the 'All Devices' virtual group."""
         self.group_description_label.setText(
-            self.tr("Default policy: lists sync to all non-blocked devices unless restricted.")
+            self.tr("Default policy: lists sync to all approved devices unless restricted.")
         )
 
         online_fps = self._get_online_fingerprints()
@@ -882,7 +993,7 @@ class DeviceManagerDialog(QDialog):
             s_item.setFlags(s_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.group_members_table.setItem(row, 1, s_item)
 
-            t_item = QTableWidgetItem(device.trust_level.capitalize())
+            t_item = QTableWidgetItem(self._trust_text(device))
             t_item.setFlags(t_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.group_members_table.setItem(row, 2, t_item)
 
@@ -914,7 +1025,7 @@ class DeviceManagerDialog(QDialog):
             s_item.setFlags(s_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.group_members_table.setItem(row, 1, s_item)
 
-            t_item = QTableWidgetItem(device.trust_level.capitalize())
+            t_item = QTableWidgetItem(self._trust_text(device))
             t_item.setFlags(t_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.group_members_table.setItem(row, 2, t_item)
 
@@ -962,36 +1073,23 @@ class DeviceManagerDialog(QDialog):
         return self._discovery.get_peer(name)
 
     def _on_add_to_devices(self) -> None:
-        """Add the selected discovered peer (or a chosen one) as a known device."""
-        if self._storage is None:
+        """Approve the selected discovered peer, or one that is chosen."""
+        if self._storage is None or self._approvals is None:
             return
 
-        known_fingerprints = {
-            d.fingerprint for d in self._storage.get_all_devices(include_blocked=True)
-        }
+        decided = self._decided_fingerprints()
 
         # If called from the Discovery tab with a peer selected, use it directly
         peer = self._get_selected_peer()
-        if peer and not peer.is_local and peer.fingerprint not in known_fingerprints:
-            device = create_device(
-                fingerprint=peer.fingerprint,
-                name=peer.name or peer.hostname or f"Device at {peer.address}",
-            )
-            device.last_address = f"{peer.address}:{peer.port}"
-            self._storage.save_device(device)
-            self._refresh_devices()
-            self._refresh_peers()
-            self.device_updated.emit()
-            messages.information(
-                self, self.tr("Device Added"), self.tr(f"Added device: {device.name}")
-            )
+        if peer and not peer.is_local and peer.fingerprint not in decided:
+            self._approve_peer(peer)
             return
 
         # Fallback: show a picker of unknown peers (e.g. called from Devices tab button)
         peers = [
             p
             for p in self._discovery.get_peers()
-            if not p.is_local and p.fingerprint not in known_fingerprints
+            if not p.is_local and p.fingerprint not in decided
         ]
 
         if not peers:
@@ -1000,7 +1098,7 @@ class DeviceManagerDialog(QDialog):
                 self.tr("No New Devices"),
                 self.tr(
                     "No new devices discovered on the network.\n\n"
-                    "Devices are automatically added when you sync with them."
+                    "A device is also added when you approve it on its first sync."
                 ),
             )
             return
@@ -1016,23 +1114,34 @@ class DeviceManagerDialog(QDialog):
         if not ok:
             return
 
-        idx = peer_names.index(name)
-        selected_peer = peers[idx]
+        self._approve_peer(peers[peer_names.index(name)])
 
-        device = create_device(
-            fingerprint=selected_peer.fingerprint,
-            name=selected_peer.name
-            or selected_peer.hostname
-            or f"Device at {selected_peer.address}",
+    def _approve_peer(self, peer: DiscoveredPeer) -> None:
+        """Ask whether to approve a discovered peer. Approved, it is a
+        known device; the question shows its fingerprint."""
+        self._ask_about(
+            peer.fingerprint,
+            peer.name or peer.hostname or f"Device at {peer.address}",
+            f"{peer.address}:{peer.port}",
         )
-        device.last_address = f"{selected_peer.address}:{selected_peer.port}"
 
-        self._storage.save_device(device)
-        self._refresh_devices()
-        self._refresh_peers()
-        self.device_updated.emit()
+    def _ask_about(self, fingerprint: str, name: str, address: str) -> None:
+        """Ask whether to approve a device, in a task of its own: the
+        answer is awaited, and every other task goes on meanwhile."""
+        asyncio.ensure_future(self._asked_about(fingerprint, name, address))
 
-        messages.information(self, self.tr("Device Added"), self.tr(f"Added device: {device.name}"))
+    async def _asked_about(self, fingerprint: str, name: str, address: str) -> None:
+        if self._approvals is not None and await self._approvals.ask(
+            self, fingerprint, name, address
+        ):
+            self.device_updated.emit()
+
+    async def _confirm_device(self, device: Device) -> bool:
+        """Whether to sync with a known device: asks if nobody approved it."""
+        if self._approvals is None:
+            return False
+        address = announced(device.fingerprint)[1] or device.last_address or ""
+        return await self._approvals.confirm(self, device.fingerprint, device.name, address)
 
     @asyncSlot()
     async def _on_ping(self) -> None:
@@ -1076,6 +1185,10 @@ class DeviceManagerDialog(QDialog):
         peer = self._get_selected_peer()
         if peer is None or self._database is None:
             return
+        if self._approvals is None or not await self._approvals.confirm(
+            self, peer.fingerprint, peer.name, f"{peer.address}:{peer.port}"
+        ):
+            return
 
         self._set_busy(True, f"Syncing with {peer.name}...")
 
@@ -1084,6 +1197,9 @@ class DeviceManagerDialog(QDialog):
             pull_ok, data = await self._client.sync_pull(
                 peer.address, peer.port, fingerprint=peer.fingerprint
             )
+            if self._client.was_refused():
+                self._approvals.show_refused(self, peer.name)
+                return
             merged_count = 0
             if pull_ok:
                 merged_count, _, _ = self._merge_sync_data(data, peer.name)
@@ -1095,10 +1211,8 @@ class DeviceManagerDialog(QDialog):
                 peer.address, peer.port, push_data, fingerprint=peer.fingerprint
             )
 
-            # Track the device
-            fingerprint = self._client.get_last_peer_fingerprint()
-            if fingerprint and (pull_ok or push_ok):
-                self._track_device(fingerprint, f"{peer.address}:{peer.port}")
+            if pull_ok or push_ok:
+                self._approvals.seen(peer.fingerprint, f"{peer.address}:{peer.port}")
 
             if pull_ok and push_ok:
                 messages.information(
@@ -1157,47 +1271,6 @@ class DeviceManagerDialog(QDialog):
         finally:
             self._set_busy(False)
 
-    def _track_device(self, fingerprint: str, address: str | None = None) -> None:
-        """Track a device by fingerprint, creating or updating as needed."""
-        if self._storage is None:
-            return
-
-        import time
-
-        now = int(time.time() * 1000)
-
-        try:
-            existing = self._storage.get_device_by_fingerprint(fingerprint)
-            if existing:
-                existing.last_seen = now
-                if address:
-                    existing.last_address = address
-                # Back-fill empty name from discovery if available
-                if not existing.name:
-                    peer = self._find_peer_by_fingerprint(fingerprint)
-                    if peer:
-                        existing.name = peer.name or peer.hostname or ""
-                self._storage.save_device(existing)
-            else:
-                # Derive a useful default name from discovered peer info
-                peer = self._find_peer_by_fingerprint(fingerprint)
-                default_name = ""
-                if peer:
-                    default_name = peer.name or peer.hostname or ""
-
-                device = Device(
-                    fingerprint=fingerprint,
-                    name=default_name,
-                    first_seen=now,
-                    last_seen=now,
-                    last_address=address,
-                    trust_level="normal",
-                )
-                self._storage.save_device(device)
-                logger.log.info("New device tracked: %s (address=%s)", fingerprint[:19], address)
-        except Exception as e:
-            logger.log.exception("Error tracking device: %s", e)
-
     # ------------------------------------------------------------------ #
     # Pending sync display
     # ------------------------------------------------------------------ #
@@ -1238,26 +1311,30 @@ class DeviceManagerDialog(QDialog):
     # Device actions (business logic — unchanged)
     # ------------------------------------------------------------------ #
 
-    def _on_queue_sync(self) -> None:
+    @asyncSlot()
+    async def _on_queue_sync(self) -> None:
         """Queue a sync for the selected offline device."""
-        if self._selected_device is None or self._offline_queue is None:
+        # The device of the click, also if the selection changes while a
+        # question about it is open.
+        device = self._selected_device
+        if device is None or self._offline_queue is None:
+            return
+        if not await self._confirm_device(device):
             return
 
-        self._offline_queue.enqueue(self._selected_device.id)
-        logger.log.info(
-            "Queued sync for device: %s",
-            self._selected_device.name or self._selected_device.fingerprint[:19],
-        )
+        self._offline_queue.enqueue(device.id)
+        logger.log.info("Queued sync for device: %s", device.name or device.fingerprint[:19])
 
         # Update display
-        is_online = self._selected_device.fingerprint in self._get_online_fingerprints()
-        self._update_pending_sync_display(self._selected_device, is_online)
+        if self._selected_device is not None and self._selected_device.id == device.id:
+            is_online = device.fingerprint in self._get_online_fingerprints()
+            self._update_pending_sync_display(device, is_online)
 
         messages.information(
             self,
             self.tr("Sync Queued"),
             self.tr(
-                f"Sync queued for {self._selected_device.name or 'device'}.\n"
+                f"Sync queued for {device.name or 'device'}.\n"
                 "It will be processed when the device comes online."
             ),
         )
@@ -1284,25 +1361,12 @@ class DeviceManagerDialog(QDialog):
         is_online = self._selected_device.fingerprint in self._get_online_fingerprints()
         self._update_pending_sync_display(self._selected_device, is_online)
 
-    def _on_trust_changed(self, text: str) -> None:
-        """Handle trust level change."""
-        if self._selected_device is None or self._storage is None:
+    def _on_trust_changed(self, _index: int) -> None:
+        """Keep the trust level that was chosen for the selected device."""
+        trust_level = self.trust_combo.currentData()
+        if self._selected_device is None or self._approvals is None or trust_level is None:
             return
-
-        trust_map = {
-            self.tr("Normal"): "normal",
-            self.tr("Trusted"): "trusted",
-            self.tr("Blocked"): "blocked",
-        }
-        new_trust = trust_map.get(text, "normal")
-
-        if new_trust == self._selected_device.trust_level:
-            return
-
-        self._selected_device.trust_level = new_trust
-        self._storage.save_device(self._selected_device)
-        self._refresh_devices()
-        self._set_device_buttons_enabled(True)
+        self._approvals.set_trust(self._selected_device, trust_level)
         self.device_updated.emit()
 
     def _on_rename(self) -> None:
@@ -1314,10 +1378,8 @@ class DeviceManagerDialog(QDialog):
         if not new_name:
             return
 
-        self._selected_device.name = new_name
-        self._storage.save_device(self._selected_device)
+        self._storage.set_device_name(self._selected_device.id, new_name)
         self._refresh_devices()
-        self._show_device_details(self._selected_device)
         self.device_updated.emit()
 
     def _on_remove(self) -> None:
@@ -1340,7 +1402,7 @@ class DeviceManagerDialog(QDialog):
 
         self._storage.delete_device(self._selected_device.id)
         self._selected_device = None
-        self.device_group.setVisible(False)
+        self.device_scroll.setVisible(False)
         self._set_device_buttons_enabled(False)
         self._refresh_all()
         self.device_updated.emit()
@@ -1400,26 +1462,29 @@ class DeviceManagerDialog(QDialog):
             )
             return
 
-        # Update
-        old_fp = self._selected_device.fingerprint
-        self._storage.update_device_fingerprint(self._selected_device.id, new_fingerprint)
-        self._selected_device.fingerprint = new_fingerprint
+        device = self._selected_device
+        other = self._storage.get_device_by_fingerprint(new_fingerprint)
+        if other is not None:
+            messages.warning(
+                self,
+                self.tr("Already in Use"),
+                self.tr(f"That fingerprint is the one of '{other.name or 'another device'}'."),
+            )
+            return
 
+        # Another key is another device until a person says otherwise: the
+        # approval goes with the key, and is asked for the new one.
+        self._storage.update_device_fingerprint(device.id, new_fingerprint)
         logger.log.warning(
             "Device '%s' fingerprint updated from %s to %s",
-            self._selected_device.name,
-            old_fp[:20],
-            new_fingerprint[:20],
+            device.name,
+            device.fingerprint,
+            new_fingerprint,
         )
-
-        self._show_device_details(self._selected_device)
+        self._refresh_devices()
         self.device_updated.emit()
-
-        messages.information(
-            self,
-            self.tr("Fingerprint Updated"),
-            self.tr(f"Fingerprint for '{self._selected_device.name}' has been updated."),
-        )
+        if device.trust_level != "blocked":
+            self._ask_about(new_fingerprint, device.name, f"{peers[idx].address}:{peers[idx].port}")
 
     # ------------------------------------------------------------------ #
     # Sync actions (business logic — unchanged)
@@ -1428,47 +1493,51 @@ class DeviceManagerDialog(QDialog):
     @asyncSlot()
     async def _on_sync(self) -> None:
         """Sync with selected device."""
-        if self._selected_device is None or self._database is None:
+        # The device it starts with: another may be selected while it runs.
+        device = self._selected_device
+        if device is None or self._database is None or self._approvals is None:
             return
 
         # Find peer info
-        peer = self._find_peer_for_device(self._selected_device)
+        peer = self._find_peer_for_device(device)
         if peer is None:
             messages.warning(
                 self, self.tr("Device Offline"), self.tr("Cannot sync - device is not online.")
             )
             return
+        if not await self._confirm_device(device):
+            return
 
-        self._set_busy(True, f"Syncing with {self._selected_device.name}...")
+        self._set_busy(True, f"Syncing with {device.name}...")
 
         try:
             # Pull
             success, data = await self._client.sync_pull(
                 peer.address, peer.port, fingerprint=peer.fingerprint
             )
+            if self._client.was_refused():
+                self._approvals.show_refused(self, device.name or peer.name)
+                return
             merged_count = 0
             if success:
-                merged_count, _, _ = self._merge_sync_data(data, self._selected_device.name)
+                merged_count, _, _ = self._merge_sync_data(data, device.name)
                 self.sync_data_received.emit(data)
 
             # Push (filtered by sync rules for this device)
-            push_success = False
-            push_data = self._get_sync_data_for_device(self._selected_device)
+            push_data = self._get_sync_data_for_device(device)
             push_success = await self._client.sync_push(
                 peer.address, peer.port, push_data, fingerprint=peer.fingerprint
             )
 
-            # Update device last seen
-            self._selected_device.update_seen(f"{peer.address}:{peer.port}")
-            if self._storage is not None:
-                self._storage.save_device(self._selected_device)
+            if success or push_success:
+                self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
 
             if success and push_success:
                 messages.information(
                     self,
                     self.tr("Sync Complete"),
                     self.tr(
-                        f"Synced with {self._selected_device.name}\n"
+                        f"Synced with {device.name}\n"
                         f"Merged {merged_count} items, pushed {len(push_data)} bytes."
                     ),
                 )
@@ -1476,7 +1545,7 @@ class DeviceManagerDialog(QDialog):
                 messages.warning(
                     self,
                     self.tr("Sync Partial"),
-                    self.tr(f"Sync with {self._selected_device.name} partially failed."),
+                    self.tr(f"Sync with {device.name} partially failed."),
                 )
         except Exception as e:
             logger.log.exception("Sync failed: %s", e)
@@ -1516,24 +1585,21 @@ class DeviceManagerDialog(QDialog):
         else:
             host, port = peer.address, peer.port
 
-        self._set_busy(True, f"Testing connection to {self._selected_device.name}...")
+        device = self._selected_device
+        self._set_busy(True, f"Testing connection to {device.name}...")
 
         try:
-            success, latency = await self._client.ping(
-                host, port, fingerprint=self._selected_device.fingerprint
-            )
+            success, latency = await self._client.ping(host, port, fingerprint=device.fingerprint)
             if success:
-                # Update last seen
-                self._selected_device.update_seen(f"{host}:{port}")
-                if self._storage is not None:
-                    self._storage.save_device(self._selected_device)
-                self._show_device_details(self._selected_device)
+                if self._approvals is not None:
+                    self._approvals.seen(device.fingerprint, f"{host}:{port}")
+                self._refresh_devices()
 
                 messages.information(
                     self,
                     self.tr("Connection Successful"),
                     self.tr(
-                        f"Connected to {self._selected_device.name}\n\n"
+                        f"Connected to {device.name}\n\n"
                         f"Address: {host}:{port}\n"
                         f"Latency: {latency:.1f}ms"
                     ),
@@ -1542,7 +1608,7 @@ class DeviceManagerDialog(QDialog):
                 messages.warning(
                     self,
                     self.tr("Connection Failed"),
-                    self.tr(f"Could not connect to {self._selected_device.name} at {host}:{port}"),
+                    self.tr(f"Could not connect to {device.name} at {host}:{port}"),
                 )
         except Exception as e:
             logger.log.exception("Test connection failed: %s", e)
@@ -1579,7 +1645,9 @@ class DeviceManagerDialog(QDialog):
             devices = self._storage.get_devices_in_group(group.id)
             group_name = group.name
         online_fps = self._get_online_fingerprints()
-        return group_name, [d for d in devices if d.fingerprint in online_fps]
+        return group_name, [
+            d for d in devices if d.fingerprint in online_fps and d.trust_level != "blocked"
+        ]
 
     @asyncSlot()
     async def _on_sync_all(self) -> None:
@@ -1615,54 +1683,74 @@ class DeviceManagerDialog(QDialog):
             devices = [d for d in self._trusted_devices_online() if d.id in asked]
             left_out = len(asked) - len(devices)
 
-            success_count = 0
-            fail_count = 0
-
-            for device in devices:
-                peer = self._find_peer_for_device(device)
-                if peer is None:
-                    fail_count += 1
-                    continue
-
-                self._set_busy(True, f"Syncing with {device.name}...")
-
-                try:
-                    # Pull
-                    pull_ok, data = await self._client.sync_pull(
-                        peer.address, peer.port, fingerprint=peer.fingerprint
-                    )
-                    if pull_ok:
-                        self._merge_sync_data(data, device.name)
-                        self.sync_data_received.emit(data)
-
-                    # Push (filtered by sync rules for this device)
-                    push_data = self._get_sync_data_for_device(device)
-                    push_ok = await self._client.sync_push(
-                        peer.address, peer.port, push_data, fingerprint=peer.fingerprint
-                    )
-
-                    if pull_ok and push_ok:
-                        success_count += 1
-                        device.update_seen(f"{peer.address}:{peer.port}")
-                        self._storage.save_device(device)
-                    else:
-                        fail_count += 1
-                except Exception as e:
-                    logger.log.exception("Sync with %s failed: %s", device.name, e)
-                    fail_count += 1
-
-            self._set_busy(False)
-            self._refresh_devices()
-
-            msg = f"Synced with {success_count} device(s)."
-            if fail_count:
-                msg += f"\n{fail_count} failed."
+            outcome, complete = await self._sync_with_each(devices)
             if left_out:
-                msg += f"\n{left_out} left out: no longer online or trusted."
-            report = messages.warning if fail_count or left_out else messages.information
-            report(self, self.tr("Sync All Complete"), self.tr(msg))
+                outcome += "\n" + self.tr(f"{left_out} left out: no longer online or trusted.")
+            report = messages.information if complete and not left_out else messages.warning
+            report(self, self.tr("Sync All Complete"), outcome)
         finally:
             self._bulk_sync_in_flight = False
+
+    async def _sync_with_each(self, devices: list[Device]) -> tuple[str, bool]:
+        """Sync with online devices, one after the other.
+
+        Returns:
+            What came of it, as text to show, and whether every device
+            was synced with
+        """
+        success_count = 0
+        fail_count = 0
+        refused_by: list[str] = []
+
+        for device in devices:
+            peer = self._find_peer_for_device(device)
+            if peer is None:
+                fail_count += 1
+                continue
+
+            self._set_busy(True, f"Syncing with {device.name}...")
+
+            try:
+                # Pull
+                pull_ok, data = await self._client.sync_pull(
+                    peer.address, peer.port, fingerprint=peer.fingerprint
+                )
+                if self._client.was_refused():
+                    refused_by.append(device.name or peer.name)
+                    continue
+                if pull_ok:
+                    self._merge_sync_data(data, device.name)
+                    self.sync_data_received.emit(data)
+
+                # Push (filtered by sync rules for this device)
+                push_data = self._get_sync_data_for_device(device)
+                push_ok = await self._client.sync_push(
+                    peer.address, peer.port, push_data, fingerprint=peer.fingerprint
+                )
+
+                if pull_ok and push_ok:
+                    success_count += 1
+                    if self._approvals is not None:
+                        self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
+                else:
+                    fail_count += 1
+            except Exception as e:
+                logger.log.exception("Sync with %s failed: %s", device.name, e)
+                fail_count += 1
+
+        self._set_busy(False)
+        self._refresh_devices()
+
+        lines = [self.tr(f"Synced with {success_count} device(s).")]
+        if fail_count:
+            lines.append(self.tr(f"{fail_count} failed."))
+        if refused_by:
+            lines.append(
+                self.tr("This computer is not approved yet on: {names}").format(
+                    names=", ".join(refused_by)
+                )
+            )
+        return "\n".join(lines), not (fail_count or refused_by)
 
     @asyncSlot()
     async def _on_sync_group(self) -> None:
@@ -1705,44 +1793,11 @@ class DeviceManagerDialog(QDialog):
             online_devices = [d for d in found[1] if d.id in asked] if found else []
             left_out = len(asked) - len(online_devices)
 
-            success_count = 0
-            fail_count = 0
-
-            for device in online_devices:
-                peer = self._find_peer_for_device(device)
-                if peer is None:
-                    fail_count += 1
-                    continue
-
-                self._set_busy(True, f"Syncing with {device.name}...")
-
-                try:
-                    # Pull
-                    pull_ok, data = await self._client.sync_pull(
-                        peer.address, peer.port, fingerprint=peer.fingerprint
-                    )
-                    if pull_ok:
-                        self._merge_sync_data(data, device.name)
-                        self.sync_data_received.emit(data)
-
-                    # Push (filtered by sync rules for this device)
-                    push_data = self._get_sync_data_for_device(device)
-                    push_ok = await self._client.sync_push(
-                        peer.address, peer.port, push_data, fingerprint=peer.fingerprint
-                    )
-
-                    if pull_ok and push_ok:
-                        success_count += 1
-                        device.update_seen(f"{peer.address}:{peer.port}")
-                        self._storage.save_device(device)
-                    else:
-                        fail_count += 1
-                except Exception as e:
-                    logger.log.exception("Sync with %s failed: %s", device.name, e)
-                    fail_count += 1
-
-            self._set_busy(False)
-            self._refresh_devices()
+            # Each device that nobody approved yet is asked about first.
+            approved = [d for d in online_devices if await self._confirm_device(d)]
+            if not approved and not left_out:
+                return
+            outcome, complete = await self._sync_with_each(approved)
 
             if self._selected_group_id == _ALL_DEVICES_SENTINEL:
                 self._show_group_details_all_devices()
@@ -1751,13 +1806,14 @@ class DeviceManagerDialog(QDialog):
                 if group:
                     self._show_group_details(group)
 
-            msg = f"Synced with {success_count} device(s) in '{group_name}'."
-            if fail_count:
-                msg += f"\n{fail_count} failed."
             if left_out:
-                msg += f"\n{left_out} left out: no longer online or in the group."
-            report = messages.warning if fail_count or left_out else messages.information
-            report(self, self.tr("Sync Group Complete"), msg)
+                outcome += "\n" + self.tr(f"{left_out} left out: no longer online or in the group.")
+            report = messages.information if complete and not left_out else messages.warning
+            report(
+                self,
+                self.tr("Sync Group Complete"),
+                self.tr(f"Group '{group_name}':\n") + outcome,
+            )
         finally:
             self._bulk_sync_in_flight = False
 

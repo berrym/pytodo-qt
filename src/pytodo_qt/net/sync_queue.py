@@ -38,6 +38,7 @@ class SyncStatus(Enum):
     IN_PROGRESS = "in_progress"
     SUCCESS = "success"
     FAILED = "failed"
+    REFUSED = "refused"  # Not approved on the other device: no use to try again
     BUSY_RETRY = "busy_retry"
     CONNECTION_RETRY = "connection_retry"
     CANCELLED = "cancelled"
@@ -292,6 +293,8 @@ class SyncQueue(QObject):
                         error="Connection failed",
                         status=SyncStatus.CONNECTION_RETRY,
                     )
+                if self._client.was_refused():
+                    return SyncResult(success=False, error="Refused", status=SyncStatus.REFUSED)
                 return SyncResult(success=False, error="Pull failed", status=SyncStatus.FAILED)
 
             elif operation.operation_type == SyncOperationType.PUSH:
@@ -319,6 +322,8 @@ class SyncQueue(QObject):
                         error="Connection failed",
                         status=SyncStatus.CONNECTION_RETRY,
                     )
+                if self._client.was_refused():
+                    return SyncResult(success=False, error="Refused", status=SyncStatus.REFUSED)
                 return SyncResult(success=False, error="Push failed", status=SyncStatus.FAILED)
 
             else:

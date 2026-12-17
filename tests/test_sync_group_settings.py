@@ -16,6 +16,7 @@ from pytodo_qt.core.models import (
     create_todo_item,
     create_todo_list,
 )
+from pytodo_qt.gui.device_approvals import DeviceApprovals
 from pytodo_qt.gui.dialogs.device_manager import DeviceManagerDialog
 from pytodo_qt.gui.dialogs.list_sync_settings import ListSyncSettingsDialog
 from pytodo_qt.gui.main_window import MainWindow
@@ -127,6 +128,7 @@ class TestSavingLosesNothing:
         world.storage.save_pending_sync(pending)
         laptop.fingerprint, laptop.name, laptop.trust_level = "new-key", "Work laptop", "trusted"
         laptop.first_seen, laptop.last_seen, laptop.last_address = 11, 12, "10.0.0.2:5364"
+        laptop.approved = True
         world.storage.save_device(laptop)
         assert world.storage.get_device(laptop.id) == laptop
         assert [g.name for g in world.storage.get_groups_for_device(laptop.id)] == ["Work"]
@@ -134,8 +136,8 @@ class TestSavingLosesNothing:
 
     def test_a_connection(self, world):
         """The device is recorded as seen each time it connects."""
-        window = SimpleNamespace(_storage=world.storage)
-        MainWindow._track_device(window, "laptop-key", "10.0.0.2:5364")
+        DeviceApprovals(world.storage).seen("laptop-key", "10.0.0.2:5364")
+        assert world.storage.get_device(world.laptop.id).last_address == "10.0.0.2:5364"
         assert world.devices() == {"Laptop"}
 
     def test_a_second_record_of_a_known_key(self, world):

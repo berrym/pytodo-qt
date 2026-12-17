@@ -6,6 +6,7 @@ Async TCP client for pytodo-qt protocol v2.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -68,8 +69,18 @@ class AsyncClient(QObject):
     connected = pyqtSignal(str)  # Emitted on connection (fingerprint)
     disconnected = pyqtSignal()  # Emitted on disconnect
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, may_sync: Callable[[str], bool] | None = None):
+        """Create a client.
+
+        Args:
+            parent: Parent object
+            may_sync: Whether the device with this fingerprint may sync.
+                Without it, none may: the client can then only say who is
+                at an address.
+        """
         super().__init__(parent)
+        self._may_sync = may_sync
+        self._refused = False
         self.identity: IdentityKeyPair | None = None
         self._connection: ConnectionState | None = None
         self._timeout: float = 30.0
@@ -93,9 +104,44 @@ class AsyncClient(QObject):
         """Clear the connection error flag."""
         self._last_connection_error = False
 
+    def was_refused(self) -> bool:
+        """Whether the other device refused the last sync: nobody approved
+        this device there."""
+        return self._refused
+
     def get_last_peer_fingerprint(self) -> str | None:
         """Get the fingerprint of the last connected peer."""
         return self._last_peer_fingerprint
+
+    def _may_sync_with_peer(self) -> bool:
+        """Whether the connected device may sync. To be asked before
+        anything is sent, and again before what it sent is used."""
+        fingerprint = self._connection.peer_fingerprint if self._connection else None
+        allowed = False
+        if self._may_sync is not None and fingerprint is not None:
+            try:
+                allowed = self._may_sync(fingerprint)
+            except Exception as e:
+                logger.log.exception("Cannot tell whether a device may sync: %s", e)
+        if not allowed:
+            logger.log.warning("Not syncing with %s: it is not approved here", fingerprint)
+            self.sync_failed.emit("That device is not approved on this one")
+        return allowed
+
+    async def identify(self, host: str, port: int) -> str | None:
+        """Ask who is at an address, and nothing else.
+
+        Returns:
+            The fingerprint of the device there, or None if none answers
+        """
+        self._last_connection_error = False
+        self._refused = False
+        try:
+            if not await self.connect(host, port) or self._connection is None:
+                return None
+            return self._connection.peer_fingerprint
+        finally:
+            await self.close_connection()
 
     async def connect(self, host: str, port: int, fingerprint: str | None = None) -> bool:
         """Connect to a server.
@@ -189,8 +235,11 @@ class AsyncClient(QObject):
             Tuple of (success, data)
         """
         self._last_connection_error = False
+        self._refused = False
         try:
             if not await self.connect(host, port, fingerprint):
+                return False, b""
+            if not self._may_sync_with_peer():
                 return False, b""
 
             # Send sync request
@@ -219,6 +268,7 @@ class AsyncClient(QObject):
                     except Exception:
                         self.sync_failed.emit("Server busy")
                 else:
+                    self._refused = err.error_code == ErrorCode.PEER_UNTRUSTED
                     self.sync_failed.emit(f"Server error: {err.message}")
                 return False, b""
 
@@ -229,6 +279,10 @@ class AsyncClient(QObject):
             response = SyncResponse.unpack(msg.payload)
             if response.error_code != ErrorCode.OK:
                 self.sync_failed.emit(f"Sync error: {response.error_code.name}")
+                return False, b""
+
+            # It may have been blocked while it was sending.
+            if not self._may_sync_with_peer():
                 return False, b""
 
             self.sync_completed.emit(f"Pulled {len(response.data)} bytes from {host}")
@@ -257,8 +311,11 @@ class AsyncClient(QObject):
             True if push succeeded
         """
         self._last_connection_error = False
+        self._refused = False
         try:
             if not await self.connect(host, port, fingerprint):
+                return False
+            if not self._may_sync_with_peer():
                 return False
 
             # Send delta push
@@ -287,6 +344,7 @@ class AsyncClient(QObject):
                     except Exception:
                         self.sync_failed.emit("Server busy")
                 else:
+                    self._refused = err.error_code == ErrorCode.PEER_UNTRUSTED
                     self.sync_failed.emit(f"Server error: {err.message}")
                 return False
 

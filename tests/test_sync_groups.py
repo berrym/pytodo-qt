@@ -32,17 +32,6 @@ class TestDeviceModel:
         assert device.trust_level == "normal"
         assert device.last_address is None
 
-    def test_device_update_seen(self):
-        """Test updating device last seen."""
-        device = create_device("fp123", "Test")
-        original_seen = device.last_seen
-
-        time.sleep(0.01)  # Ensure time passes
-        device.update_seen("192.168.1.100:5364")
-
-        assert device.last_seen > original_seen
-        assert device.last_address == "192.168.1.100:5364"
-
     def test_device_to_dict(self):
         """Test device serialization."""
         device = create_device("fp123", "Test Device")

@@ -202,12 +202,11 @@ class ListSyncSettingsDialog(QDialog):
             return
 
         if self._all_devices_radio.isChecked():
-            # Count non-blocked devices
-            devices = self._storage.get_all_devices(include_blocked=False)
+            devices = [d for d in self._storage.get_all_devices() if d.may_sync]
             self._preview_label.setText(
                 self.tr(
-                    f"Will sync to all {len(devices)} device{'s' if len(devices) != 1 else ''} "
-                    f"(except blocked devices)."
+                    f"Will sync to all {len(devices)} approved "
+                    f"device{'s' if len(devices) != 1 else ''}."
                 )
             )
             return
@@ -223,8 +222,7 @@ class ListSyncSettingsDialog(QDialog):
                 if group:
                     selected_group_names.append(group.name)
                     devices = self._storage.get_devices_in_group(group_id)
-                    for d in devices:
-                        selected_device_ids.add(d.id)
+                    selected_device_ids |= {d.id for d in devices if d.may_sync}
 
         if not selected_group_names:
             self._preview_label.setText(
@@ -234,7 +232,7 @@ class ListSyncSettingsDialog(QDialog):
             groups_text = ", ".join(selected_group_names)
             self._preview_label.setText(
                 self.tr(
-                    f"Will sync to {len(selected_device_ids)} device{'s' if len(selected_device_ids) != 1 else ''} "
+                    f"Will sync to {len(selected_device_ids)} approved device{'s' if len(selected_device_ids) != 1 else ''} "
                     f"in: {groups_text}"
                 )
             )

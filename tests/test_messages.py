@@ -24,6 +24,7 @@ from pytodo_qt.core.database import DatabaseStorage
 from pytodo_qt.core.models import Database, create_device, create_sync_group
 from pytodo_qt.crypto.key_exchange import IdentityKeyPair
 from pytodo_qt.gui import main_window, messages
+from pytodo_qt.gui.device_approvals import DeviceApprovals
 from pytodo_qt.gui.dialogs import device_manager
 from pytodo_qt.gui.dialogs.sync import SyncDialog
 from pytodo_qt.gui.main_window import MainWindow
@@ -382,6 +383,11 @@ def with_identity(module):
     return patch.object(module, "get_or_create_identity", return_value=stored)
 
 
+def outcome(text):
+    """What a bulk sync says came of it, without the line that names the group."""
+    return text.removeprefix("Group 'Work':\n")
+
+
 async def plain_request(port):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     writer.write(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -405,14 +411,18 @@ def test_the_application_answers_while_a_question_is_open_and_after_it(run, mana
     async def scenario():
         server = AsyncServer(host="127.0.0.1", port=0)
         with with_identity(server_module):
-            await server.start(get_sync_data=lambda: theirs, on_sync_received=lambda *_: None)
+            await server.start(
+                get_sync_data=lambda: theirs,
+                on_sync_received=lambda *_: None,
+                may_sync=lambda _fingerprint: True,
+            )
         assert server._server is not None
         port = server._server.sockets[0].getsockname()[1]
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         web = SharedPortListener(asyncio.Protocol, context, "127.0.0.1", 0)
         await web.start()
         with with_identity(client_module):
-            client = AsyncClient()
+            client = AsyncClient(may_sync=lambda _fingerprint: True)
         client._timeout = 3
         queue = SyncQueue(client)
         await queue.start()
@@ -445,8 +455,8 @@ class TestABulkSyncInTheDeviceManager:
         assert manager._client.sync_pull.await_count == 2
         ((severity, _title, text, _times),) = Reports.of(manager).reports()
         assert severity == INFORMATION
-        assert text.startswith("Synced with 2 device(s)")
-        assert "failed" not in text and "left out" not in text
+        assert text.startswith("Group 'Work':\n") is (slot == "_on_sync_group")
+        assert outcome(text) == "Synced with 2 device(s)."
 
     @pytest.mark.parametrize("slot", ["_on_sync_all", "_on_sync_group"])
     def test_a_failure_is_a_warning(self, run, manager, slot):
@@ -460,8 +470,7 @@ class TestABulkSyncInTheDeviceManager:
         run(sync())
         ((severity, _title, text, _times),) = Reports.of(manager).reports()
         assert severity == WARNING
-        assert text.startswith("Synced with 1 device(s)")
-        assert text.endswith("\n1 failed.")
+        assert outcome(text) == "Synced with 1 device(s).\n1 failed."
 
     @pytest.mark.parametrize("slot", ["_on_sync_all", "_on_sync_group"])
     def test_no_is_no_sync(self, run, manager, slot):
@@ -512,8 +521,7 @@ class TestABulkSyncInTheDeviceManager:
         synced = 0 if change == "no group" else 1
         assert manager._client.sync_pull.await_count == synced
         assert severity == WARNING
-        assert text.startswith(f"Synced with {synced} device(s)")
-        assert text.endswith("\n" + left_out)
+        assert outcome(text) == f"Synced with {synced} device(s).\n{left_out}"
 
     @pytest.mark.parametrize("first", ["_on_sync_all", "_on_sync_group"])
     @pytest.mark.parametrize("second", ["_on_sync_all", "_on_sync_group"])
@@ -568,7 +576,7 @@ class TestABulkSyncInTheDeviceManager:
         assert manager._client.sync_pull.await_count == 2
         ((severity, _title, text, _times),) = Reports.of(manager).reports()
         assert severity == INFORMATION
-        assert text.startswith("Synced with 2 device(s)")
+        assert outcome(text) == "Synced with 2 device(s)."
 
     def test_the_group_of_the_question_is_synced_with_whatever_is_selected_then(
         self, run, manager, world
@@ -583,7 +591,7 @@ class TestABulkSyncInTheDeviceManager:
         run(sync())
         assert manager._client.sync_pull.await_count == 2
         ((_severity, _title, text, _times),) = Reports.of(manager).reports()
-        assert text == "Synced with 2 device(s) in 'Work'."
+        assert text == "Group 'Work':\nSynced with 2 device(s)."
 
 
 class Window(QWidget):
@@ -600,6 +608,7 @@ class Window(QWidget):
     def __init__(self, storage):
         super().__init__()
         self._storage = storage
+        self._approvals = DeviceApprovals(storage)
         self._database = Database()
         self._config_manager = SimpleNamespace(db_file="test.db")
         self._bulk_sync_in_flight = False
@@ -866,10 +875,12 @@ class TestASaveThatFails:
 
 class TestTheSyncDialog:
     @pytest.fixture
-    def dialog(self, window):
-        dialog = SyncDialog(window, "pull", Database())
+    def dialog(self, window, world):
+        dialog = SyncDialog(window, "pull", Database(), DeviceApprovals(world.storage))
         dialog.host_edit.setText("192.0.2.7")
         dialog.port_spin.setValue(5364)
+        # At the address is a device that was approved.
+        dialog._client.identify = AsyncMock(return_value=world.laptop.fingerprint)
         return dialog
 
     @pytest.mark.parametrize("operation", ["pull", "push"])

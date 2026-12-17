@@ -9,6 +9,7 @@ import asyncio
 import json
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -72,6 +73,7 @@ from .completion_report import (
     to_open_tasks,
     undo_hint,
 )
+from .device_approvals import DeviceApprovals, SyncRequest, announced
 from .dialogs import (
     AddListDialog,
     AddTodoDialog,
@@ -100,6 +102,10 @@ if TYPE_CHECKING:
 
 
 logger = Logger(__name__)
+
+# What the tag of a notice about a device that asked to sync begins with.
+# That of a reminder is its task's id.
+_SYNC_REQUEST_TAG = "sync-request:"
 
 
 def _prefer_os_notification(*, notifier_available: bool, platform: str) -> bool:
@@ -169,7 +175,13 @@ class MainWindow(QMainWindow):
         self._config_manager = get_config_manager()
         self._storage = DatabaseStorage(self._config_manager.db_file)
         self._offline_queue = OfflineQueue(self._storage)
-        self._sync_client = AsyncClient(self)
+        self._approvals = DeviceApprovals(self._storage, self)
+        self._approvals.answered.connect(self._on_device_answered)
+        # The devices whose request had its notice.
+        self._requests_shown: set[str] = set()
+        # While the system is being asked to show one.
+        self._showing_request = False
+        self._sync_client = AsyncClient(self, may_sync=self._approvals.may_sync)
         self._sync_queue = SyncQueue(self._sync_client, self)
         self._printer = QPrinter()
         self._server: AsyncServer | None = None
@@ -1804,59 +1816,26 @@ class MainWindow(QMainWindow):
                 on_sync_received=self._on_sync_received,
                 on_client_connected=self._on_client_connected,
                 on_client_disconnected=self._on_client_disconnected,
+                may_sync=self._approvals.may_sync,
+                on_sync_refused=self._on_sync_refused,
             )
             logger.log.info("Server started")
         except Exception as e:
             logger.log.exception("Failed to start server: %s", e)
 
     def _on_client_connected(self, address: str, fingerprint: str) -> None:
-        """Handle client connection - auto-track device."""
-        try:
-            self._track_device(fingerprint, address)
-            logger.log.info("Client connected and tracked: %s (%s)", address, fingerprint[:19])
-        except Exception as e:
-            logger.log.exception("Error tracking connected device: %s", e)
+        """Note that a known device was here. Any device can connect: an
+        unknown one leaves no trace."""
+        self._approvals.seen(fingerprint, address)
+
+    def _on_sync_refused(self, host: str, fingerprint: str) -> None:
+        """Tell the person of a device that asked to sync and was refused."""
+        if self._approvals.request(fingerprint, host) and not self._shutting_down:
+            asyncio.create_task(self._notify_sync_request())
 
     def _on_client_disconnected(self, address: str) -> None:
         """Handle client disconnection."""
         logger.log.debug("Client disconnected: %s", address)
-
-    def _track_device(self, fingerprint: str, address: str | None = None) -> Device:
-        """Track a device by fingerprint, creating or updating as needed.
-
-        Args:
-            fingerprint: Device fingerprint
-            address: Optional address (host:port or IP)
-
-        Returns:
-            The tracked Device object
-        """
-        now = int(time.time() * 1000)
-
-        # Check if device already exists
-        existing = self._storage.get_device_by_fingerprint(fingerprint)
-
-        if existing:
-            # Update last_seen and address
-            existing.last_seen = now
-            if address:
-                existing.last_address = address
-            self._storage.save_device(existing)
-            logger.log.debug("Updated existing device: %s", fingerprint[:19])
-            return existing
-
-        # Create new device
-        device = Device(
-            fingerprint=fingerprint,
-            name="",  # User can name it later
-            first_seen=now,
-            last_seen=now,
-            last_address=address,
-            trust_level="normal",
-        )
-        self._storage.save_device(device)
-        logger.log.info("New device tracked: %s (address=%s)", fingerprint[:19], address)
-        return device
 
     def _on_peer_discovered(self, peer) -> None:
         """Handle peer discovery - check for pending syncs and auto-sync.
@@ -1873,7 +1852,7 @@ class MainWindow(QMainWindow):
 
         # Look up device by fingerprint
         device = self._storage.get_device_by_fingerprint(fingerprint)
-        if device is None:
+        if device is None or not device.may_sync:
             return
 
         # Check for pending syncs for this device
@@ -1944,11 +1923,13 @@ class MainWindow(QMainWindow):
                 )
                 self._record_unseen_changes(changed)
 
-            # Skip push if pull had a connection error (peer not ready)
-            if pull_result.status == SyncStatus.CONNECTION_RETRY:
+            # Skip push if pull had a connection error (peer not ready), or
+            # nobody approved this device there
+            if pull_result.status in (SyncStatus.CONNECTION_RETRY, SyncStatus.REFUSED):
                 logger.log.warning(
-                    "Auto-sync pull connection failed for %s, skipping push",
+                    "Auto-sync pull from %s: %s, skipping push",
                     device.name or device.fingerprint[:19],
+                    pull_result.error,
                 )
                 self.status_bar_widget.set_sync_status("error")
                 return
@@ -1969,7 +1950,7 @@ class MainWindow(QMainWindow):
             push_ok = push_result.success
 
             if pull_ok and push_ok:
-                self._track_device(device.fingerprint, f"{peer.address}:{peer.port}")
+                self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
                 from ..core.models import advance_all_overdue_recurring
 
                 advance_all_overdue_recurring(self._database)
@@ -2055,7 +2036,7 @@ class MainWindow(QMainWindow):
                 )
                 result = await self._sync_queue.execute(push_op)
                 if result.success:
-                    self._track_device(device.fingerprint, f"{peer.address}:{peer.port}")
+                    self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
                     any_success = True
                     logger.log.info("Auto-push to %s succeeded", peer_label)
                 else:
@@ -2130,11 +2111,13 @@ class MainWindow(QMainWindow):
                     )
                     self._record_unseen_changes(changed)
 
-                # Skip push if pull had a connection error (peer not ready)
-                if pull_result.status == SyncStatus.CONNECTION_RETRY:
+                # Skip push if pull had a connection error (peer not ready), or
+                # nobody approved this device there
+                if pull_result.status in (SyncStatus.CONNECTION_RETRY, SyncStatus.REFUSED):
                     logger.log.warning(
-                        "Pending sync pull connection failed for %s, skipping push",
+                        "Pending sync pull from %s: %s, skipping push",
                         device.name or device.fingerprint[:19],
+                        pull_result.error,
                     )
                     self.status_bar_widget.set_sync_status("error")
                     continue
@@ -2157,7 +2140,7 @@ class MainWindow(QMainWindow):
                 if pull_ok and push_ok:
                     # Success - remove from queue
                     self._offline_queue.remove(sync.id)
-                    self._track_device(device.fingerprint, f"{peer.address}:{peer.port}")
+                    self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
                     self._save_database()
                     self._refresh_ui(background=True)
                     self.status_bar_widget.set_sync_status("success", auto=True)
@@ -2539,21 +2522,45 @@ class MainWindow(QMainWindow):
     async def _notify_actionable(self, title: str, body: str, target: ReminderTarget) -> None:
         """Deliver a notification about one task, with its buttons.
 
-        It stays on screen until a button is pressed, its text is
-        clicked or it is closed: on a desktop without a notification
-        history, a banner that leaves by itself takes its buttons with
-        it. The notification about the same task given before is taken
-        away, and beyond _ACTIONABLE_KEPT the oldest is.
+        The notification about the same task given before is taken away,
+        and beyond _ACTIONABLE_KEPT the oldest is.
         """
-        actions = self._actions_for(target)
         tag = str(target.item_id)
         await self._withdraw_actionable(tag)
-        while len(self._actionable) >= self._ACTIONABLE_KEPT:
-            await self._withdraw_actionable(self._actionable[0][0])
+        while len(tags := self._reminder_tags()) >= self._ACTIONABLE_KEPT:
+            await self._withdraw_actionable(tags[0])
+        await self._show_actionable(
+            tag,
+            title,
+            body,
+            self._actions_for(target),
+            lambda action: self._on_notification_action(action, target),
+        )
+
+    def _reminder_tags(self) -> list[str]:
+        """The tasks with a notification on screen, oldest first. A device
+        that asks to sync does not count: it must not push a reminder away."""
+        return [tag for tag, _ in self._actionable if not tag.startswith(_SYNC_REQUEST_TAG)]
+
+    async def _show_actionable(
+        self,
+        tag: str,
+        title: str,
+        body: str,
+        actions: list[tuple[str, str]],
+        on_action: Callable[[str], None],
+    ) -> None:
+        """Show a notification with buttons.
+
+        It stays on screen until a button is pressed, its text is
+        clicked ("open") or it is closed ("dismiss"): on a desktop without
+        a notification history, a banner that leaves by itself takes its
+        buttons with it.
+        """
 
         def act(action: str) -> None:
             self._forget_actionable(tag)
-            self._on_notification_action(action, target)
+            on_action(action)
 
         use_os_notification = _prefer_os_notification(
             notifier_available=self._notifier is not None,
@@ -2612,6 +2619,77 @@ class MainWindow(QMainWindow):
 
     def _forget_actionable(self, tag: str) -> None:
         self._actionable = [(t, i) for t, i in self._actionable if t != tag]
+
+    async def _notify_sync_request(self) -> None:
+        """Show the first device that asked to sync and was not shown yet.
+
+        One at a time: the next comes once this one is answered or closed.
+        One that was closed waits in the Device Manager.
+        """
+        if self._showing_request or any(
+            tag.startswith(_SYNC_REQUEST_TAG) for tag, _ in self._actionable
+        ):
+            return
+        request = next(
+            (r for r in self._approvals.waiting() if r.fingerprint not in self._requests_shown),
+            None,
+        )
+        if request is None:
+            return
+        self._requests_shown.add(request.fingerprint)
+        self._showing_request = True
+        try:
+            await self._show_actionable(
+                _SYNC_REQUEST_TAG + request.fingerprint,
+                self.tr("A device wants to sync"),
+                self._approvals.describe(request.fingerprint, request.name, request.address),
+                [("approve", self.tr("Approve")), ("block", self.tr("Block"))],
+                lambda action: self._on_sync_request_action(action, request),
+            )
+        finally:
+            self._showing_request = False
+
+    def _on_sync_request_action(self, action: str, request: SyncRequest) -> None:
+        """What the notice of a device that wants to sync does: "approve",
+        "block", "open" or "dismiss"."""
+        if self._shutting_down:
+            return
+        logger.log.info("Sync request action %s for %s", action, request.fingerprint)
+        if all(r.fingerprint != request.fingerprint for r in self._approvals.waiting()):
+            # Answered in the Device Manager while the notice was leaving.
+            return
+        if action == "approve":
+            self._approvals.approve(request.fingerprint, request.name, request.address)
+            self.status_bar_widget.show_message(
+                self.tr("Device approved. Sync again on either device.")
+            )
+        elif action == "block":
+            self._approvals.block(request.fingerprint, request.name, request.address)
+            self.status_bar_widget.show_message(self.tr("Device blocked"))
+        else:
+            asyncio.create_task(self._after_sync_request_notice(action == "open", request))
+
+    async def _after_sync_request_notice(self, ask: bool, request: SyncRequest) -> None:
+        """Ask in a window about the device of a notice that was clicked,
+        then show the notice of the next device that waits."""
+        if ask:
+            self.showNormal() if self.isMinimized() else self.show()
+            self.raise_()
+            self.activateWindow()
+            await self._approvals.ask(self, request.fingerprint, request.name, request.address)
+        await self._notify_sync_request()
+
+    def _on_device_answered(self, fingerprint: str) -> None:
+        """A person decided about a device, here or in a dialog: its notice
+        has nothing to ask any more."""
+        self._requests_shown.discard(fingerprint)
+
+        async def next_request() -> None:
+            await self._withdraw_actionable(_SYNC_REQUEST_TAG + fingerprint)
+            await self._notify_sync_request()
+
+        if not self._shutting_down:
+            asyncio.create_task(next_request())
 
     def _on_notification_action(self, action: str, target: ReminderTarget) -> None:
         """What a notification's button, a click on its text, or its
@@ -4643,7 +4721,11 @@ class MainWindow(QMainWindow):
         online_fps = {p.fingerprint for p in discovery.get_peers() if not p.is_local}
 
         for group in groups:
-            devices = self._storage.get_devices_in_group(group.id)
+            devices = [
+                d
+                for d in self._storage.get_devices_in_group(group.id)
+                if d.trust_level != "blocked"
+            ]
             online_count = sum(1 for d in devices if d.fingerprint in online_fps)
 
             action = self.sync_group_menu.addAction(
@@ -4665,8 +4747,11 @@ class MainWindow(QMainWindow):
         """
         discovery = get_discovery_service()
         online_fps = {p.fingerprint for p in discovery.get_peers() if not p.is_local}
-        devices = self._storage.get_devices_in_group(group_id)
-        return [d for d in devices if d.fingerprint in online_fps]
+        return [
+            d
+            for d in self._storage.get_devices_in_group(group_id)
+            if d.fingerprint in online_fps and d.trust_level != "blocked"
+        ]
 
     def _trusted_devices_online(self) -> list[Device]:
         """The trusted devices that are online now."""
@@ -4715,9 +4800,18 @@ class MainWindow(QMainWindow):
             left_out = len(asked) - len(online_devices)
             note = self.tr(f"{left_out} left out: no longer online or in the group.")
 
-            await self._do_bulk_sync(
-                online_devices, f"Syncing '{group.name}'", left_out=note if left_out else ""
-            )
+            # Each device that nobody approved yet is asked about first.
+            approved = [
+                d
+                for d in online_devices
+                if await self._approvals.confirm(
+                    self, d.fingerprint, d.name, announced(d.fingerprint)[1]
+                )
+            ]
+            if approved or left_out:
+                await self._do_bulk_sync(
+                    approved, f"Syncing '{group.name}'", left_out=note if left_out else ""
+                )
         finally:
             self._bulk_sync_in_flight = False
 
@@ -4786,6 +4880,7 @@ class MainWindow(QMainWindow):
         success_count = 0
         fail_count = 0
         queued_count = 0
+        refused_by: list[str] = []
 
         for device in devices:
             # Update status bar with progress
@@ -4816,6 +4911,9 @@ class MainWindow(QMainWindow):
                     peer.address, peer.port, device_id=device.id, fingerprint=device.fingerprint
                 )
                 pull_result = await self._sync_queue.execute(pull_op)
+                if pull_result.status == SyncStatus.REFUSED:
+                    refused_by.append(device.name or peer.name)
+                    continue
                 if pull_result.success:
                     _, _, _, changed = self._merge_sync_data_internal(
                         pull_result.data, device.name or peer.hostname
@@ -4838,8 +4936,7 @@ class MainWindow(QMainWindow):
 
                 if pull_result.success and push_result.success:
                     success_count += 1
-                    # Track device
-                    self._track_device(device.fingerprint, f"{peer.address}:{peer.port}")
+                    self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
                     # Clear any pending syncs for this device
                     self._offline_queue.clear_for_device(device.id)
                 else:
@@ -4855,7 +4952,13 @@ class MainWindow(QMainWindow):
 
         # Show result
         also = f"\n{left_out}" if left_out else ""
-        if fail_count == 0 and queued_count == 0:
+        for name in refused_by:
+            self._approvals.show_refused(self, name)
+        if refused_by and not success_count and not fail_count and not queued_count:
+            self.status_bar_widget.set_sync_status("error")
+            if left_out:
+                messages.warning(self, self.tr("Sync Partial"), left_out)
+        elif fail_count == 0 and queued_count == 0:
             self.status_bar_widget.set_sync_status("success")
             report = messages.warning if left_out else messages.information
             report(
@@ -4949,26 +5052,21 @@ class MainWindow(QMainWindow):
 
     def _do_sync_pull(self, host: str, port: int, fingerprint: str) -> None:
         """Perform sync pull from the device found at the specified host."""
+        name = announced(fingerprint)[0] or host
 
         async def do_pull():
+            if not await self._approvals.confirm(self, fingerprint, name, f"{host}:{port}"):
+                return
             self.status_bar_widget.set_sync_status("syncing")
             try:
                 logger.log.debug("Menu pull: connecting to %s:%d", host, port)
                 pull_op = create_pull_operation(host, port, fingerprint=fingerprint)
                 result = await self._sync_queue.execute(pull_op)
                 if result.success:
-                    # Track the device we synced with
-                    peer_fingerprint = self._sync_client.get_last_peer_fingerprint()
-                    if peer_fingerprint:
-                        self._track_device(peer_fingerprint, f"{host}:{port}")
-
-                    peer_name = ""
-                    if peer_fingerprint:
-                        dev = self._storage.get_device_by_fingerprint(peer_fingerprint)
-                        if dev:
-                            peer_name = dev.name
+                    self._approvals.seen(fingerprint, f"{host}:{port}")
+                    dev = self._storage.get_device_by_fingerprint(fingerprint)
                     merged, local_newer, _, changed = self._merge_sync_data_internal(
-                        result.data, peer_name or host
+                        result.data, (dev.name if dev else "") or host
                     )
                     self._record_unseen_changes(changed)
                     self._save_database()
@@ -4995,6 +5093,9 @@ class MainWindow(QMainWindow):
                             self.tr("Already In Sync"),
                             self.tr(f"Databases are identical with {host}:{port}"),
                         )
+                elif result.status == SyncStatus.REFUSED:
+                    self.status_bar_widget.set_sync_status("error")
+                    self._approvals.show_refused(self, name)
                 else:
                     self.status_bar_widget.set_sync_status("error")
                     messages.warning(
@@ -5010,8 +5111,11 @@ class MainWindow(QMainWindow):
     def _do_sync_push(self, host: str, port: int, fingerprint: str) -> None:
         """Perform sync push to the device found at the specified host
         (excludes private lists)."""
+        name = announced(fingerprint)[0] or host
 
         async def do_push():
+            if not await self._approvals.confirm(self, fingerprint, name, f"{host}:{port}"):
+                return
             self.status_bar_widget.set_sync_status("syncing")
             try:
                 logger.log.debug("Menu push: connecting to %s:%d", host, port)
@@ -5019,11 +5123,7 @@ class MainWindow(QMainWindow):
                 push_op = create_push_operation(host, port, data, fingerprint=fingerprint)
                 result = await self._sync_queue.execute(push_op)
                 if result.success:
-                    # Track the device we synced with
-                    peer_fingerprint = self._sync_client.get_last_peer_fingerprint()
-                    if peer_fingerprint:
-                        self._track_device(peer_fingerprint, f"{host}:{port}")
-
+                    self._approvals.seen(fingerprint, f"{host}:{port}")
                     self.status_bar_widget.set_sync_status("success")
                     messages.information(
                         self,
@@ -5032,6 +5132,9 @@ class MainWindow(QMainWindow):
                             f"Pushed {len(data)} bytes to {host}:{port}\nRemote will merge any new items."
                         ),
                     )
+                elif result.status == SyncStatus.REFUSED:
+                    self.status_bar_widget.set_sync_status("error")
+                    self._approvals.show_refused(self, name)
                 else:
                     self.status_bar_widget.set_sync_status("error")
                     messages.warning(
@@ -5046,13 +5149,13 @@ class MainWindow(QMainWindow):
 
     def _on_sync_pull(self) -> None:
         """Handle sync pull action."""
-        dialog = SyncDialog(self, operation="pull", database=self._database)
+        dialog = SyncDialog(
+            self, operation="pull", database=self._database, approvals=self._approvals
+        )
         if dialog.exec() == SyncDialog.DialogCode.Accepted:
-            # Track device
             fingerprint = dialog.get_peer_fingerprint()
-            address = dialog.get_last_address()
             if fingerprint:
-                self._track_device(fingerprint, address)
+                self._approvals.seen(fingerprint, dialog.get_last_address())
 
             result = dialog.get_sync_result()
             if result:
@@ -5065,13 +5168,13 @@ class MainWindow(QMainWindow):
 
     def _on_sync_push(self) -> None:
         """Handle sync push action."""
-        dialog = SyncDialog(self, operation="push", database=self._database)
+        dialog = SyncDialog(
+            self, operation="push", database=self._database, approvals=self._approvals
+        )
         if dialog.exec() == SyncDialog.DialogCode.Accepted:
-            # Track device
             fingerprint = dialog.get_peer_fingerprint()
-            address = dialog.get_last_address()
             if fingerprint:
-                self._track_device(fingerprint, address)
+                self._approvals.seen(fingerprint, dialog.get_last_address())
 
             self.status_bar_widget.set_sync_status("success")
 
@@ -5118,13 +5221,17 @@ class MainWindow(QMainWindow):
 
     def _on_peer_manager(self) -> None:
         """Handle peer manager action."""
-        dialog = PeerManagerDialog(self, database=self._database, storage=self._storage)
+        dialog = PeerManagerDialog(
+            self, database=self._database, storage=self._storage, approvals=self._approvals
+        )
         dialog.sync_data_received.connect(self._on_peer_sync_received)
         dialog.exec()
 
     def _on_device_manager(self) -> None:
         """Handle device manager action."""
-        dialog = DeviceManagerDialog(self, database=self._database, storage=self._storage)
+        dialog = DeviceManagerDialog(
+            self, database=self._database, storage=self._storage, approvals=self._approvals
+        )
         dialog.sync_data_received.connect(self._on_device_sync_received)
         dialog.exec()
 

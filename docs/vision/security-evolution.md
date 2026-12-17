@@ -27,7 +27,16 @@ The existing implementation provides a solid cryptographic base:
 
 ### Current Trust Model
 
-Trust-On-First-Use (TOFU): When first connecting to a peer, the identity fingerprint is displayed. Users implicitly trust peers they connect to.
+Approval by a person: nothing is sent to a device, and nothing is taken from it, before a person has approved it on this side. Each side asks once, and shows the fingerprints of both devices to compare.
+
+- A device is the one whose Ed25519 key it proves to have in the handshake. Its name and its address, announced over mDNS, prove nothing.
+- The server and the client each check the approval themselves, for every message, and refuse when it cannot be read.
+- A device that is not approved and asks to sync is refused with `PEER_UNTRUSTED`. What it sends is neither kept nor decrypted. The person gets one notice of it, and at most five such devices wait for an answer, in memory only.
+- A blocked device is refused in the same way, without a notice. It is not told that it is blocked.
+- "Trusted" devices are approved ones that may also sync by themselves.
+- Another key is another device: the approval does not pass to a new fingerprint.
+
+Versions up to 0.3.11b8 recorded every device that connected as "Normal". Such a device is asked about once.
 
 ---
 

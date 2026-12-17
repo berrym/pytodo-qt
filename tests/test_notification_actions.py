@@ -286,6 +286,8 @@ def _deliverer(notifier=None) -> SimpleNamespace:
     for name in (
         "_actions_for",
         "_notify_actionable",
+        "_show_actionable",
+        "_reminder_tags",
         "_withdraw_actionable",
         "_forget_actionable",
     ):

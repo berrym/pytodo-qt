@@ -529,12 +529,16 @@ class Device:
     last_seen: int = field(default_factory=_now_timestamp)
     last_address: str | None = None
     trust_level: str = "normal"  # normal, trusted, blocked
+    approved: bool = False  # a person said that this device may sync
 
-    def update_seen(self, address: str | None = None) -> None:
-        """Update last seen timestamp and optionally address."""
-        self.last_seen = _now_timestamp()
-        if address:
-            self.last_address = address
+    @property
+    def may_sync(self) -> bool:
+        """Whether data may go to this device and come from it.
+
+        "normal" alone does not say so: versions before schema 31 gave it
+        to every device that connected. "trusted" was always chosen.
+        """
+        return self.trust_level == "trusted" or (self.trust_level == "normal" and self.approved)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -546,6 +550,7 @@ class Device:
             "last_seen": self.last_seen,
             "last_address": self.last_address,
             "trust_level": self.trust_level,
+            "approved": self.approved,
         }
 
     @classmethod
@@ -559,6 +564,7 @@ class Device:
             last_seen=data.get("last_seen", _now_timestamp()),
             last_address=data.get("last_address"),
             trust_level=data.get("trust_level", "normal"),
+            approved=data.get("approved", False),
         )
 
 

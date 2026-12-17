@@ -638,6 +638,7 @@ class TestSyncQueueProcessLoop:
         mock_client.sync_pull = AsyncMock(return_value=(False, b""))
         mock_client.get_last_busy_response = MagicMock(return_value=None)
         mock_client.had_connection_error = MagicMock(return_value=False)
+        mock_client.was_refused = MagicMock(return_value=False)
 
         queue = SyncQueue(mock_client)
         await queue.start()
@@ -662,6 +663,7 @@ class TestSyncQueueProcessLoop:
         mock_client.sync_push = AsyncMock(return_value=False)
         mock_client.get_last_busy_response = MagicMock(return_value=None)
         mock_client.had_connection_error = MagicMock(return_value=False)
+        mock_client.was_refused = MagicMock(return_value=False)
 
         queue = SyncQueue(mock_client)
         await queue.start()
@@ -918,6 +920,8 @@ def _make_client():
         keypair = IdentityKeyPair.generate()
         mock_identity.return_value = MagicMock(keypair=keypair)
         client = AsyncClient()
+    # Who may sync is tested with a real server, in test_device_approval.py.
+    client._may_sync_with_peer = lambda: True  # type: ignore[method-assign]
     return client
 
 

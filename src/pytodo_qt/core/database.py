@@ -6,6 +6,7 @@ SQLite storage layer for pytodo-qt.
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 logger = Logger(__name__)
 
 # Schema version for SQLite database (continues from JSON schema_version=2)
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 # SQL statements for schema creation
 _CREATE_METADATA_TABLE = """
@@ -104,7 +105,8 @@ CREATE TABLE IF NOT EXISTS devices (
     first_seen INTEGER NOT NULL,
     last_seen INTEGER NOT NULL,
     last_address TEXT,
-    trust_level TEXT NOT NULL DEFAULT 'normal'
+    trust_level TEXT NOT NULL DEFAULT 'normal',
+    approved INTEGER NOT NULL DEFAULT 0
 )
 """
 
@@ -419,6 +421,7 @@ class DatabaseStorage:
         self._migrate_schema_to_28()
         self._migrate_schema_to_29()
         self._migrate_schema_to_30()
+        self._migrate_schema_to_31()
 
         # Each time, not once: an earlier version that had the file open in
         # between adds rules without the mark.
@@ -935,6 +938,23 @@ class DatabaseStorage:
             return
         self.set_schema_version(30)
         logger.log.info("Migrated schema -> 30: selected_group_lists")
+
+    def _migrate_schema_to_31(self) -> None:
+        """Migrate schema to version 31 (devices a person approved).
+
+        No "normal" device there is becomes an approved one: every device
+        that connected was recorded as that, so the person is asked once.
+        An earlier version opening this file leaves the default too.
+        """
+        if self.get_schema_version() >= 31:
+            return
+        columns = [row[1] for row in self.connection.execute("PRAGMA table_info(devices)")]
+        if "approved" not in columns:
+            self.connection.execute(
+                "ALTER TABLE devices ADD COLUMN approved INTEGER NOT NULL DEFAULT 0"
+            )
+        self.set_schema_version(31)
+        logger.log.info("Migrated schema -> 31: devices.approved")
 
     def get_schema_version(self) -> int:
         """Get current schema version."""
@@ -1517,19 +1537,23 @@ class DatabaseStorage:
         pending syncs with it (ON DELETE CASCADE). A new record of a
         fingerprint that is already known, by another id, only says when
         and where the device was seen: its name, trust and groups stay.
+
+        For a device that is known, use the methods below: they change one
+        thing each, and leave what was decided since the Device was read.
         """
         self.connection.execute(
             """
             INSERT INTO devices
-            (id, fingerprint, name, first_seen, last_seen, last_address, trust_level)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            (id, fingerprint, name, first_seen, last_seen, last_address, trust_level, approved)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 fingerprint = excluded.fingerprint,
                 name = excluded.name,
                 first_seen = excluded.first_seen,
                 last_seen = excluded.last_seen,
                 last_address = excluded.last_address,
-                trust_level = excluded.trust_level
+                trust_level = excluded.trust_level,
+                approved = excluded.approved
             ON CONFLICT(fingerprint) DO UPDATE SET
                 last_seen = excluded.last_seen,
                 last_address = excluded.last_address
@@ -1542,8 +1566,36 @@ class DatabaseStorage:
                 device.last_seen,
                 device.last_address,
                 device.trust_level,
+                1 if device.approved else 0,
             ),
         )
+
+    def record_device_seen(self, fingerprint: str, address: str | None = None) -> bool:
+        """Note when, and where, a known device was seen. False if it is not known."""
+        cursor = self.connection.execute(
+            "UPDATE devices SET last_seen = ?, last_address = COALESCE(?, last_address) "
+            "WHERE fingerprint = ?",
+            (int(time.time() * 1000), address, fingerprint),
+        )
+        return cursor.rowcount > 0
+
+    def set_device_name(self, device_id: UUID, name: str) -> bool:
+        """Name a device."""
+        cursor = self.connection.execute(
+            "UPDATE devices SET name = ? WHERE id = ?", (name, str(device_id))
+        )
+        return cursor.rowcount > 0
+
+    def set_device_trust(self, device_id: UUID, trust_level: str) -> bool:
+        """Keep what a person decided about a device.
+
+        "normal" and "trusted" approve it, "blocked" takes that back.
+        """
+        cursor = self.connection.execute(
+            "UPDATE devices SET trust_level = ?, approved = ? WHERE id = ?",
+            (trust_level, 0 if trust_level == "blocked" else 1, str(device_id)),
+        )
+        return cursor.rowcount > 0
 
     def delete_device(self, device_id: UUID) -> bool:
         """Delete a device and its group memberships."""
@@ -1551,10 +1603,16 @@ class DatabaseStorage:
         return cursor.rowcount > 0
 
     def update_device_fingerprint(self, device_id: UUID, new_fingerprint: str) -> bool:
-        """Update a device's fingerprint (security-sensitive operation)."""
+        """Update a device's fingerprint (security-sensitive operation).
+
+        The approval was for the old key: the new one is not approved. A
+        blocked device stays blocked.
+        """
         cursor = self.connection.execute(
-            "UPDATE devices SET fingerprint = ?, last_seen = ? WHERE id = ?",
-            (new_fingerprint, int(__import__("time").time() * 1000), str(device_id)),
+            "UPDATE devices SET fingerprint = ?, last_seen = ?, approved = 0, "
+            "trust_level = CASE trust_level WHEN 'blocked' THEN 'blocked' ELSE 'normal' END "
+            "WHERE id = ?",
+            (new_fingerprint, int(time.time() * 1000), str(device_id)),
         )
         if cursor.rowcount > 0:
             logger.log.warning(
@@ -1574,6 +1632,7 @@ class DatabaseStorage:
             last_seen=row["last_seen"],
             last_address=row["last_address"],
             trust_level=row["trust_level"],
+            approved=bool(row["approved"]),
         )
 
     # Sync group operations

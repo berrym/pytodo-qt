@@ -39,12 +39,13 @@ def test_a_sync(run):
             await server.start(
                 get_sync_data=lambda: theirs,
                 on_sync_received=lambda data, _fingerprint: received.append(data),
+                may_sync=lambda _fingerprint: True,
             )
         assert server._server is not None
         port = server._server.sockets[0].getsockname()[1]
         try:
             with with_identity(client_module):
-                client = AsyncClient()
+                client = AsyncClient(may_sync=lambda _fingerprint: True)
             client._timeout = 5
             pulled = await client.sync_pull("127.0.0.1", port)
             pushed = await client.sync_push("127.0.0.1", port, ours)

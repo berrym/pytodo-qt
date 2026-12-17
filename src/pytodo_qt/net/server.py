@@ -75,6 +75,8 @@ class AsyncServer:
     _on_sync_received: Callable[[bytes, str], None] | None = None
     _on_client_connected: Callable[[str, str], None] | None = None
     _on_client_disconnected: Callable[[str], None] | None = None
+    _may_sync: Callable[[str], bool] | None = None
+    _on_sync_refused: Callable[[str, str], None] | None = None
     # Sync concurrency protection
     _sync_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _sync_in_progress: bool = False
@@ -86,10 +88,16 @@ class AsyncServer:
         on_sync_received: Callable[[bytes, str], None] | None = None,
         on_client_connected: Callable[[str, str], None] | None = None,
         on_client_disconnected: Callable[[str], None] | None = None,
+        may_sync: Callable[[str], bool] | None = None,
+        on_sync_refused: Callable[[str, str], None] | None = None,
     ) -> None:
         """Start the server.
 
         Args:
+            may_sync: Whether the device with this fingerprint may sync.
+                Without it, none may.
+            on_sync_refused: Callback when a device that may not sync asks
+                to (host, fingerprint)
             get_sync_data: Callback to get current sync data as bytes
             on_sync_received: Callback when sync data is received
             on_client_connected: Callback when client connects (address, fingerprint)
@@ -99,6 +107,8 @@ class AsyncServer:
         self._on_sync_received = on_sync_received
         self._on_client_connected = on_client_connected
         self._on_client_disconnected = on_client_disconnected
+        self._may_sync = may_sync
+        self._on_sync_refused = on_sync_refused
 
         # Get or create identity
         stored = get_or_create_identity()
@@ -195,6 +205,11 @@ class AsyncServer:
                         timeout=self.message_timeout,
                     )
                     if msg is None:
+                        break
+                    # Asked again for each message: what a person decided
+                    # meanwhile applies at once.
+                    if not self._is_allowed(session, msg.header.msg_type):
+                        await self._refuse(session)
                         break
                     await self._handle_message(session, msg)
                 except TimeoutError:
@@ -323,6 +338,44 @@ class AsyncServer:
         except Exception as e:
             logger.log.exception("Handshake error: %s", e)
             return False
+
+    def _is_allowed(self, session: ClientSession, msg_type: MessageType) -> bool:
+        """Whether this client may send a message of this type.
+
+        A ping says no more than the handshake did: that a device is here.
+        For anything else, a person has to have approved the client.
+        """
+        if msg_type == MessageType.PING:
+            return True
+        if self._may_sync is None or session.peer_fingerprint is None:
+            return False
+        try:
+            return self._may_sync(session.peer_fingerprint)
+        except Exception as e:
+            logger.log.exception("Cannot tell whether a device may sync: %s", e)
+            return False
+
+    async def _refuse(self, session: ClientSession) -> None:
+        """Tell a client that it may not sync, and the application that it asked.
+
+        A blocked device is told the same as one that is not approved yet.
+        """
+        logger.log.info(
+            "Refused to sync with %s (fingerprint: %s)",
+            session.peer_address,
+            session.peer_fingerprint,
+        )
+        if self._on_sync_refused and session.peer_fingerprint:
+            try:
+                self._on_sync_refused(str(session.peer_address[0]), session.peer_fingerprint)
+            except Exception as e:
+                logger.log.exception("Error in refusal callback: %s", e)
+        await self._send_message(
+            session,
+            create_error(
+                ErrorCode.PEER_UNTRUSTED, "This device has not been approved on the other one"
+            ),
+        )
 
     async def _handle_message(self, session: ClientSession, msg: Message) -> None:
         """Handle a received message."""
@@ -457,6 +510,19 @@ class AsyncServer:
         try:
             header_data = await session.reader.readexactly(MessageHeader.HEADER_SIZE)
             header = MessageHeader.unpack(header_data)
+            if header.msg_type == MessageType.PING and header.length > MAX_HANDSHAKE_LENGTH:
+                raise ValueError(f"A ping of {header.length} bytes")
+            if not self._is_allowed(session, header.msg_type):
+                # Read to its end, or the client does not get the answer,
+                # but neither kept nor decrypted: anyone can send it.
+                left = header.length
+                while left > 0:
+                    chunk = await session.reader.read(min(left, 65536))
+                    if not chunk:
+                        return None
+                    left -= len(chunk)
+                await self._refuse(session)
+                return None
             encrypted = await session.reader.readexactly(header.length)
             payload = session.decrypt_cipher.decrypt_bytes(encrypted)
             return Message(header=header, payload=payload)

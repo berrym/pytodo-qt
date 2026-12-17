@@ -26,6 +26,7 @@ from ...core.logger import Logger
 from ...core.models import Database
 from ...net.client import AsyncClient
 from .. import messages
+from ..device_approvals import DeviceApprovals, announced
 
 if TYPE_CHECKING:
     pass
@@ -37,18 +38,26 @@ logger = Logger(__name__)
 class SyncDialog(QDialog):
     """Dialog for synchronization operations."""
 
-    def __init__(self, parent=None, operation: str = "pull", database: Database | None = None):
+    def __init__(
+        self,
+        parent=None,
+        operation: str = "pull",
+        database: Database | None = None,
+        approvals: DeviceApprovals | None = None,
+    ):
         """Initialize sync dialog.
 
         Args:
             parent: Parent widget
             operation: "pull" or "push"
             database: Database instance for sync operations
+            approvals: Which devices may sync. Without it, none may.
         """
         super().__init__(parent)
         self._operation = operation
         self._database = database
-        self._client = AsyncClient(self)
+        self._approvals = approvals
+        self._client = AsyncClient(self, may_sync=approvals.may_sync if approvals else None)
         self._sync_result: bytes | None = None
         self._last_host: str = ""
         self._last_port: int = 0
@@ -136,10 +145,22 @@ class SyncDialog(QDialog):
         self._last_port = port
 
         try:
-            if self._operation == "pull":
-                await self._do_pull(host, port)
+            # The address was typed in: first find out which device is
+            # there, and whether a person wants to sync with it.
+            fingerprint = await self._client.identify(host, port)
+            if fingerprint is None:
+                self.status_label.setText(self.tr("No device answered"))
+                messages.warning(
+                    self, self.tr("Sync Failed"), self.tr(f"Could not connect to {host}:{port}")
+                )
+            elif self._approvals is None or not await self._approvals.confirm(
+                self, fingerprint, announced(fingerprint)[0], f"{host}:{port}"
+            ):
+                self.status_label.setText(self.tr("Not approved: nothing was synced"))
+            elif self._operation == "pull":
+                await self._do_pull(host, port, fingerprint)
             else:
-                await self._do_push(host, port)
+                await self._do_push(host, port, fingerprint)
         except Exception as e:
             logger.log.exception("Sync failed: %s", e)
             self.status_label.setText(self.tr(f"Error: {e}"))
@@ -149,12 +170,18 @@ class SyncDialog(QDialog):
             self.progress_bar.setValue(1)
             self.button_box.setEnabled(True)
 
-    async def _do_pull(self, host: str, port: int) -> None:
+    def _report_failure(self, text: str, fingerprint: str) -> None:
+        """Say that nothing was synced, and why if the other device said it."""
+        if self._client.was_refused() and self._approvals is not None:
+            self._approvals.show_refused(self, announced(fingerprint)[0] or self._last_host)
+        else:
+            messages.warning(self, self.tr("Sync Failed"), text)
+
+    async def _do_pull(self, host: str, port: int, fingerprint: str) -> None:
         """Perform sync pull operation."""
         self.status_label.setText(self.tr(f"Pulling from {host}:{port}..."))
 
-        # The address was typed in: which device is there is not known yet.
-        success, data = await self._client.sync_pull(host, port, fingerprint=None)
+        success, data = await self._client.sync_pull(host, port, fingerprint=fingerprint)
         if success:
             self._sync_result = data
             self.status_label.setText(self.tr(f"Pulled {len(data)} bytes"))
@@ -168,11 +195,9 @@ class SyncDialog(QDialog):
             self.accept()
         else:
             self.status_label.setText(self.tr("Pull failed"))
-            messages.warning(
-                self, self.tr("Sync Failed"), self.tr(f"Could not pull from {host}:{port}")
-            )
+            self._report_failure(self.tr(f"Could not pull from {host}:{port}"), fingerprint)
 
-    async def _do_push(self, host: str, port: int) -> None:
+    async def _do_push(self, host: str, port: int, fingerprint: str) -> None:
         """Perform sync push operation (excludes private lists)."""
         if self._database is None:
             messages.warning(self, self.tr("Error"), self.tr("No database available for push"))
@@ -181,7 +206,7 @@ class SyncDialog(QDialog):
         self.status_label.setText(self.tr(f"Pushing to {host}:{port}..."))
 
         data = json.dumps(self._database.to_dict_for_sync()).encode("utf-8")
-        success = await self._client.sync_push(host, port, data, fingerprint=None)
+        success = await self._client.sync_push(host, port, data, fingerprint=fingerprint)
 
         if success:
             self.status_label.setText(self.tr(f"Pushed {len(data)} bytes"))
@@ -195,9 +220,7 @@ class SyncDialog(QDialog):
             self.accept()
         else:
             self.status_label.setText(self.tr("Push failed"))
-            messages.warning(
-                self, self.tr("Sync Failed"), self.tr(f"Could not push to {host}:{port}")
-            )
+            self._report_failure(self.tr(f"Could not push to {host}:{port}"), fingerprint)
 
     def get_host(self) -> str:
         """Get the entered host."""

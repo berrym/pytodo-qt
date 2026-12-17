@@ -58,7 +58,7 @@ async def serving(key: IdentityKeyPair):
     with patch.object(
         server_module, "get_or_create_identity", return_value=SimpleNamespace(keypair=key)
     ):
-        await server.start()
+        await server.start(may_sync=lambda _fingerprint: True)
     peer = Peer(server)
     server._get_sync_data = peer.answer
     server._on_sync_received = lambda data, _fingerprint: peer.received.append(data)
@@ -73,7 +73,7 @@ def client_with(key: IdentityKeyPair) -> AsyncClient:
     with patch.object(
         client_module, "get_or_create_identity", return_value=SimpleNamespace(keypair=key)
     ):
-        return AsyncClient()
+        return AsyncClient(may_sync=lambda _fingerprint: True)
 
 
 class TestTheKeyOfTheHandshake:
@@ -173,7 +173,7 @@ class TestTheDeviceThatWasMeant:
             _database=database,
             _storage=storage,
             _sync_queue=queue,
-            _track_device=MagicMock(),
+            _approvals=MagicMock(),
             status_bar_widget=MagicMock(),
         )
         results = []
@@ -193,7 +193,7 @@ class TestTheDeviceThatWasMeant:
                 results.append(len(peer.received))
         await queue.stop()
         assert results == [0, 1]
-        assert window._track_device.call_count == 1
+        assert window._approvals.seen.call_count == 1
 
     def test_every_sync_of_the_application_says_which_device_it_means(self):
         """None is a fingerprint too: that of a device not known yet."""

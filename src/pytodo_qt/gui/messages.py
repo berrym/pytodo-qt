@@ -26,7 +26,7 @@ from enum import IntEnum
 
 from PyQt6 import sip
 from PyQt6.QtCore import QCoreApplication, Qt
-from PyQt6.QtWidgets import QMessageBox, QWidget
+from PyQt6.QtWidgets import QAbstractButton, QMessageBox, QWidget
 
 _tr = QCoreApplication.translate
 _CONTEXT = "Messages"
@@ -78,6 +78,9 @@ class Reports(QMessageBox):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowModality(Qt.WindowModality.NonModal)
+        # A report can name another device by the name it gave itself:
+        # never as markup.
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setStandardButtons(QMessageBox.StandardButton.Ok)
         self._reports: list[_Report] = []
         self.finished.connect(self._forget)
@@ -178,17 +181,27 @@ async def question(parent: QWidget | None, title: str, text: str) -> bool:
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         parent,
     )
-    answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+    yes = box.button(QMessageBox.StandardButton.Yes)
+    return await chosen(box) is yes
+
+
+async def chosen(box: QMessageBox) -> QAbstractButton | None:
+    """Shows a question that has buttons of its own, and gives the button
+    that was chosen.
+
+    None when the window that asked was closed with the question open.
+    As with question(), only that window is stopped meanwhile.
+    """
+    answer: asyncio.Future[QAbstractButton | None] = asyncio.get_running_loop().create_future()
 
     def answered(_result: int = 0) -> None:
         if not answer.done():
-            chosen = box.standardButton(box.clickedButton())
-            answer.set_result(chosen == QMessageBox.StandardButton.Yes)
+            answer.set_result(box.clickedButton())
 
     def gone() -> None:
         # The window that asked was closed with the question open.
         if not answer.done():
-            answer.set_result(False)
+            answer.set_result(None)
 
     box.finished.connect(answered)
     box.destroyed.connect(gone)

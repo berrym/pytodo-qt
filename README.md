@@ -317,11 +317,14 @@ pytodo-qt uses a secure peer-to-peer protocol for syncing between instances:
 1. **Discovery** - Instances advertise themselves via mDNS (`_pytodo._tcp.local.`)
 2. **Key exchange** - Ed25519 identity keys with X25519 ephemeral session keys
 3. **Encryption** - All data encrypted with AES-256-GCM
-4. **Merge** - Last-write-wins conflict resolution with UUID-based items
-5. **Device management** - Track peers with trust levels and organize into sync groups
-6. **Sync rules** - Control which lists sync to which device groups
-7. **Auto-sync** - Debounced push after changes, periodic full sync, and sync on trusted device discovery
-8. **Offline queue** - Queue syncs for offline devices, auto-execute when they come online
+4. **Approval** - A device syncs only after you approved it, once on each side
+5. **Merge** - Last-write-wins conflict resolution with UUID-based items
+6. **Device management** - Trust or block devices and organize them into sync groups
+7. **Sync rules** - Control which lists sync to which device groups
+8. **Auto-sync** - Debounced push after changes, periodic full sync, and sync on trusted device discovery
+9. **Offline queue** - Queue syncs for offline devices, auto-execute when they come online
+
+To sync two devices for the first time, start the sync on one of them and approve the other there. The other one then shows a notice: approve the first one in it, and sync again. Both show the fingerprints of the two devices; approve only if they are the same on both. A device you block is refused without a notice. To change your mind, open the Device Manager in the Sync menu.
 
 Identity keys are stored in your system keyring (GNOME Keyring, macOS Keychain, Windows Credential Locker).
 
