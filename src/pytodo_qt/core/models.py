@@ -446,11 +446,24 @@ class Database:
 
     def to_dict_for_sync(self) -> dict[str, Any]:
         """Convert to dictionary for sync, excluding private lists."""
+        return self._to_dict_of(set(self.lists))
+
+    def _to_dict_of(self, list_ids: set[UUID]) -> dict[str, Any]:
+        """What another device is sent of these lists, the private ones
+        among them left out.
+
+        Nothing is sent of any other list, its focus sessions and its id
+        included. A session of a list that is not on record is one of
+        those: the list may have been a private one, here or on the
+        device the session came from.
+        """
+        sent = {k: v for k, v in self.lists.items() if k in list_ids and not v.private}
+        active = self.active_list_id
         return {
             "schema_version": self.schema_version,
-            "active_list_id": str(self.active_list_id) if self.active_list_id else None,
-            "lists": {str(k): v.to_dict() for k, v in self.lists.items() if not v.private},
-            "focus_sessions": [s.to_dict() for s in self.focus_sessions],
+            "active_list_id": str(active) if active in sent else None,
+            "lists": {str(k): v.to_dict() for k, v in sent.items()},
+            "focus_sessions": [s.to_dict() for s in self.focus_sessions if s.list_id in sent],
         }
 
     def to_dict_for_device(self, allowed_list_ids: set[UUID]) -> dict[str, Any]:
@@ -462,18 +475,7 @@ class Database:
         Returns:
             Dictionary with only the allowed lists
         """
-        return {
-            "schema_version": self.schema_version,
-            "active_list_id": str(self.active_list_id) if self.active_list_id else None,
-            "lists": {
-                str(k): v.to_dict()
-                for k, v in self.lists.items()
-                if k in allowed_list_ids and not v.private
-            },
-            "focus_sessions": [
-                s.to_dict() for s in self.focus_sessions if s.list_id in allowed_list_ids
-            ],
-        }
+        return self._to_dict_of(allowed_list_ids)
 
     def to_json(self) -> str:
         """Serialize to JSON string."""

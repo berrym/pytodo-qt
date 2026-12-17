@@ -1255,12 +1255,15 @@ class TestSessionSync:
         assert db.focus_sessions == []
 
     def test_to_dict_for_sync_includes_sessions(self):
-        from pytodo_qt.core.models import Database, FocusSession
+        """Those of shared lists; the others: test_private_lists.py."""
+        from pytodo_qt.core.models import Database, FocusSession, create_todo_list
 
         db = Database()
+        lst = create_todo_list("Shared")
+        db.add_list(lst)
         session = FocusSession(
             item_id=uuid4(),
-            list_id=uuid4(),
+            list_id=lst.id,
             start_time="2026-03-08T10:00:00",
             end_time="2026-03-08T10:25:00",
             duration_seconds=1500,
