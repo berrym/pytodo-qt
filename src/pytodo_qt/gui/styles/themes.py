@@ -359,18 +359,6 @@ def make_font(size: int = DEFAULT_FONT_SIZE, *, mono: bool = False) -> QFont:
 
 def get_system_theme() -> Theme:
     """Detect system theme preference from the OS."""
-    if sys.platform == "darwin":
-        # macOS: check system appearance directly
-        try:
-            from Foundation import NSUserDefaults
-
-            defaults = NSUserDefaults.standardUserDefaults()
-            style = defaults.stringForKey_("AppleInterfaceStyle")
-            return Theme.DARK if style == "Dark" else Theme.LIGHT
-        except ImportError:
-            pass
-
-    # Fallback: use Qt's style hints (works on most platforms)
     _app = QApplication.instance()
     if _app is None or not isinstance(_app, QApplication):
         return Theme.LIGHT

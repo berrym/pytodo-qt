@@ -16,7 +16,6 @@ The existing implementation provides a solid cryptographic base:
 | Key Exchange | X25519 | Ephemeral key agreement |
 | Encryption | AES-256-GCM | Authenticated encryption |
 | Key Derivation | HKDF-SHA256 | Session key derivation |
-| Password KDF | Argon2id | Password-based keys |
 
 ### Security Properties Achieved
 
@@ -70,7 +69,7 @@ acme_email = "admin@example.com"  # For Let's Encrypt
 #### User Authentication
 
 **Password Storage:**
-- Argon2id with recommended parameters (already implemented)
+- Argon2id with recommended parameters
 - Minimum password length: 12 characters
 - Password strength meter in UI
 - No password hints or security questions
