@@ -93,6 +93,9 @@ class TodoItem:
         Un-completing clears completed_at to None — the previous completion
         no longer applies.
 
+        For the application's own changes. A completion somebody makes or
+        takes back goes through mark_done(), which keeps the count.
+
         No-op if the item is already in the desired state. Sync paths that
         need to copy a remote item's completed_at verbatim should set the
         fields directly rather than going through this method.
@@ -103,9 +106,29 @@ class TodoItem:
         self.completed_at = _now_timestamp() if value else None
         self.mark_updated()
 
+    def mark_done(self, value: bool) -> None:
+        """Complete or reopen the item as somebody does it, on any surface.
+
+        A recurring item's completion is counted once, up to its end count,
+        and taken off the count when it is reopened. No-op if the item is
+        already in the desired state.
+        """
+        if value == self.complete:
+            return
+        if self.is_recurring:
+            if not value:
+                if not _was_closed_undone(self):
+                    self.recurrence_count = max(0, self.recurrence_count - 1)
+            elif (
+                self.recurrence_end_count is None
+                or self.recurrence_count < self.recurrence_end_count
+            ):
+                self.recurrence_count += 1
+        self.set_complete(value)
+
     def toggle_complete(self) -> None:
-        """Toggle completion status (delegates to set_complete)."""
-        self.set_complete(not self.complete)
+        """Toggle completion status (delegates to mark_done)."""
+        self.mark_done(not self.complete)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -1087,6 +1110,27 @@ def _is_past_end_date(item: TodoItem, next_due: date | None) -> bool:
         and next_due is not None
         and next_due > item.recurrence_end_date
     )
+
+
+def _was_closed_undone(item: TodoItem) -> bool:
+    """Whether a completed recurring item was closed by its end date, its
+    last occurrence missed, and not by somebody.
+
+    ``advance_overdue_recurring`` closes one once its next occurrence would
+    be due (by the minute: once it is overdue). Nobody completes that
+    occurrence so late: the item has moved on or been closed by then.
+    """
+    if item.due_date is None or item.completed_at is None or item.recurrence_type is None:
+        return False
+    closed = datetime.fromtimestamp(item.completed_at / 1000)
+    if item.recurrence_type == "minutely":
+        due = datetime.combine(item.due_date, item.due_time or time(0, 0))
+        following = (due + timedelta(minutes=item.recurrence_interval or 1)).date()
+        return closed > due and _is_past_end_date(item, following)
+    following = occurrence_date(
+        item.due_date, item.recurrence_type, item.recurrence_interval, 1, recurrence_day_of(item)
+    )
+    return closed.date() >= following and _is_past_end_date(item, following)
 
 
 def _move_to(item: TodoItem, due: date) -> None:

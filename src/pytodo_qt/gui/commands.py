@@ -179,6 +179,7 @@ class ToggleCompleteCommand(QUndoCommand):
         self._item_states = item_states
         self._old_board_columns: dict[UUID, str] = {}
         self._old_completed_ats: dict[UUID, int | None] = {}
+        self._old_counts: dict[UUID, int] = {}
 
     def redo(self) -> None:
         todo_list = self._window._database.lists.get(self._list_id)
@@ -191,6 +192,7 @@ class ToggleCompleteCommand(QUndoCommand):
             if item:
                 self._old_board_columns[item_id] = item.board_column
                 self._old_completed_ats[item_id] = item.completed_at
+                self._old_counts[item_id] = item.recurrence_count
                 item.toggle_complete()
                 # Sync board_column with new completion state
                 if item.complete and last_col and item.board_column != last_col:
@@ -215,6 +217,8 @@ class ToggleCompleteCommand(QUndoCommand):
                 # tasks that were originally incomplete.
                 if item_id in self._old_completed_ats:
                     item.completed_at = self._old_completed_ats[item_id]
+                if item_id in self._old_counts:
+                    item.recurrence_count = self._old_counts[item_id]
                 if item_id in self._old_board_columns:
                     item.board_column = self._old_board_columns[item_id]
                 item.mark_updated()
@@ -934,6 +938,7 @@ class MoveToColumnCommand(QUndoCommand):
         self._auto_complete = auto_complete
         self._old_complete: bool | None = None
         self._old_completed_at: int | None = None
+        self._old_count = 0
 
     def redo(self) -> None:
         todo_list = self._window._database.lists.get(self._list_id)
@@ -943,14 +948,11 @@ class MoveToColumnCommand(QUndoCommand):
         if not item:
             return
         item.board_column = self._new_column
-        if self._auto_complete is True:
+        if self._auto_complete is not None:
             self._old_complete = item.complete
             self._old_completed_at = item.completed_at
-            item.set_complete(True)
-        elif self._auto_complete is False:
-            self._old_complete = item.complete
-            self._old_completed_at = item.completed_at
-            item.set_complete(False)
+            self._old_count = item.recurrence_count
+            item.mark_done(self._auto_complete)
         item.mark_updated()
         todo_list.mark_updated()
         self._window._save_database()
@@ -967,6 +969,7 @@ class MoveToColumnCommand(QUndoCommand):
         if self._old_complete is not None:
             item.complete = self._old_complete
             item.completed_at = self._old_completed_at
+            item.recurrence_count = self._old_count
         item.mark_updated()
         todo_list.mark_updated()
         self._window._save_database()
@@ -1341,6 +1344,8 @@ class WebUpdateItemCommand(QUndoCommand):
         "recurrence_interval",
         "recurrence_end_date",
         "recurrence_end_count",
+        # Not a field of the request: "complete" changes it
+        "recurrence_count",
         "remind_before_days",
         "reminder_cadence",
         "conditions",

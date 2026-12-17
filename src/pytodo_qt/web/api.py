@@ -797,17 +797,15 @@ def _apply_item_fields(item: TodoItem, body: dict[str, Any], lst: TodoList | Non
         new_complete = bool(body["complete"])
         if "completed_at" in body:
             # Sync path — preserve the remote's actual completion timestamp
-            # verbatim instead of stamping with NOW. Direct field assignment,
-            # not set_complete(), so the timestamp stays exactly as the
-            # remote sent it.
-            item.complete = new_complete
+            # verbatim instead of stamping with NOW.
+            item.mark_done(new_complete)
             ca = body["completed_at"]
             item.completed_at = int(ca) if ca is not None else None
             item.mark_updated()
         else:
-            # User-action path — set_complete() generates a fresh timestamp
+            # User-action path — mark_done() generates a fresh timestamp
             # on the True transition and clears it on the False transition.
-            item.set_complete(new_complete)
+            item.mark_done(new_complete)
     elif "completed_at" in body:
         # Edit-only path — the client is correcting just the timestamp
         # (e.g. fixing an inaccurate completion time on an already-complete
@@ -1209,15 +1207,7 @@ async def handle_toggle_item(request: web.Request) -> web.Response:
 
         window._undo_stack.push(CompletionCommand(window, lst.id, [item.id], [cmd]))
     else:
-        already_exhausted = (
-            item.recurrence_end_count is not None
-            and item.recurrence_count >= item.recurrence_end_count
-        )
-        if item.is_recurring and not item.complete and not already_exhausted:
-            item.set_complete(True)
-            item.recurrence_count += 1
-        else:
-            item.toggle_complete()
+        item.toggle_complete()
         if lst and lst.board_columns:
             last_col = lst.board_columns[-1]
             if item.complete and item.board_column != last_col:
