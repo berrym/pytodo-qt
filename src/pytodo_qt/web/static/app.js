@@ -2167,6 +2167,9 @@
       activeView = "home";
     } else {
       activeView = route.view;
+      // Away from a task by the browser's Back, for one: its sheet
+      // stayed over the view the address had gone back to.
+      leaveDetailSheet();
     }
     var viewEl = document.getElementById("view-" + activeView);
     if (viewEl) {
@@ -2907,6 +2910,14 @@
   // Context menu actions for items
   // ====================================================================
 
+  // The columns a task can be moved to: those of its own list, which
+  // for a task the search found need not be the chosen one.
+  function columnsFor(itemId) {
+    var found = foundTasks[itemId];
+    if (found && found.listId !== currentListId) return found.columns;
+    return (cachedBoardData && cachedBoardData.board_columns) || [];
+  }
+
   function buildItemContextActions(item) {
     var actions = [];
 
@@ -2952,12 +2963,8 @@
     });
 
     // Move to column sub-menu (if board data is available)
-    if (
-      cachedBoardData &&
-      cachedBoardData.board_columns &&
-      cachedBoardData.board_columns.length > 0
-    ) {
-      var columns = cachedBoardData.board_columns;
+    var columns = columnsFor(item.id);
+    if (columns.length > 0) {
       actions.push({
         icon: "\u{1F4CB}",
         label: "Move to Column",
@@ -7076,6 +7083,86 @@
   // Item detail sheet
   // ====================================================================
 
+  // The id of the list a task is in, other than the chosen one, or
+  // null: as the search found it, else by the stored copies of the
+  // lists. An address can be older than the search, or kept from
+  // another visit.
+  async function otherListOf(itemId) {
+    var found = foundTasks[itemId];
+    for (var i = 0; i < cachedLists.length; i++) {
+      var listId = cachedLists[i].id;
+      if (listId === currentListId) continue;
+      if (found) {
+        if (found.listId === listId) return listId;
+        continue;
+      }
+      var record = await getCachedListRecord(listId);
+      var there = ((record && record.items) || []).some(function (item) {
+        return item.id === itemId;
+      });
+      if (there) return listId;
+    }
+    return null;
+  }
+
+  var STORED_TASK_SHOWN_AFTER = 1000;
+  // While a list chosen to open a task in is read: its id, and that of
+  // the list chosen before (from), to go back to where the server no
+  // longer has it for this page. null otherwise.
+  var openingIn = null;
+
+  // Opens a task that is not in the chosen list: one the search found,
+  // or an address. Its list is chosen, as the task sheet is about a
+  // task of that list, with its columns and its subtasks. The stored
+  // copy of the list stands in for an answer that does not come, never
+  // for the server's refusal of the list (leaveList).
+  async function openTaskOfAnotherList(itemId) {
+    var atStart = !appReady;
+    // Whether the task is still the one asked for, after each wait.
+    function wanted() {
+      return getRoute().id === itemId;
+    }
+    function shown() {
+      return cachedItems.some(function (item) {
+        return item.id === itemId;
+      });
+    }
+    var listId = await otherListOf(itemId);
+    if (listId !== null && wanted()) {
+      var opening = { list: listId, from: currentListId };
+      openingIn = opening;
+      var read = chooseList(listId).finally(function () {
+        if (openingIn === opening) openingIn = null;
+      });
+      // As the server has it, or, where the server is slow to answer,
+      // as it is stored here.
+      await Promise.race([
+        read,
+        new Promise(function (resolve) {
+          setTimeout(resolve, STORED_TASK_SHOWN_AFTER);
+        }),
+      ]);
+      if (!shown()) await read;
+      if (currentListId !== listId) {
+        // Another list was chosen meanwhile, or the server refused this
+        // one, which leaveList has said: the task is let go.
+        if (wanted()) location.hash = "#/";
+        return;
+      }
+    }
+    if (!wanted()) return;
+    if (shown()) {
+      openDetailSheet(itemId);
+      return;
+    }
+    // In no list: deleted a moment ago elsewhere, for one. Saying
+    // nothing left a tap without effect, and the address in place, so
+    // that a second tap on the same task was not a change of address at
+    // all.
+    location.hash = "#/";
+    if (!atStart) showToast("That task could not be found");
+  }
+
   function openDetailSheet(itemId) {
     if (!detailSheet || !detailBody) return;
     // Find item in cache
@@ -7087,13 +7174,8 @@
       }
     }
     if (!item) {
-      // Not a task of the chosen list: deleted a moment ago elsewhere,
-      // or an address kept from another list. Saying nothing left a tap
-      // without effect, and the address in place, so that a second tap
-      // on the same task was not a change of address at all.
       detailSheet.classList.add("hidden");
-      if (location.hash.startsWith("#/item/")) location.hash = "#/";
-      if (appReady) showToast("That task is not in this list");
+      openTaskOfAnotherList(itemId);
       return;
     }
 
@@ -7879,6 +7961,13 @@
     return sendItemFields(itemId, fields);
   }
 
+  // Closes the task sheet, if it is open, with the address left alone.
+  function leaveDetailSheet() {
+    if (!detailSheet || detailSheet.classList.contains("hidden")) return;
+    if (detailSheet.classList.contains("closing")) return;
+    animateSheetClose(detailSheet);
+  }
+
   function closeDetailSheet() {
     animateSheetClose(detailSheet, function () {
       if (location.hash.startsWith("#/item/")) location.hash = "#/";
@@ -7982,9 +8071,17 @@
     });
   }
 
+  // What the search on screen found: for each task the id of its list
+  // and that list's columns.
+  var foundTasks = {};
+  // Counts the searches. One that is still being answered when the next
+  // begins is dropped: both showed their results, one under the other.
+  var searchesBegun = 0;
+
   async function doSearch() {
     if (!searchResults) return;
-    searchResults.innerHTML = "";
+    searchesBegun += 1;
+    var search = searchesBegun;
 
     var query = searchInput ? searchInput.value.trim() : "";
     var results = [];
@@ -8005,13 +8102,20 @@
           "/lists/" + lst.id + (params.length ? "?" + params.join("&") : "");
         var data = await api(url);
         if (data.items && data.items.length > 0) {
-          results.push({ list: lst, items: data.items });
+          results.push({
+            list: lst,
+            items: data.items,
+            columns: data.board_columns || [],
+          });
         }
       } catch (e) {
         /* skip failed lists */
       }
+      if (search !== searchesBegun) return;
     }
 
+    searchResults.innerHTML = "";
+    foundTasks = {};
     if (results.length === 0) {
       if (searchEmpty) searchEmpty.classList.remove("hidden");
       return;
@@ -8027,6 +8131,7 @@
       groupDiv.appendChild(nameDiv);
 
       group.items.forEach(function (item) {
+        foundTasks[item.id] = { listId: group.list.id, columns: group.columns };
         // The results of a search are all new.
         var row = createItemCard(item, null);
         row.classList.add("item-enter");
@@ -8554,6 +8659,17 @@
     }
   }
 
+  // Shows another list. Resolves once it has been read, or its stored
+  // copy is shown in place of an answer.
+  function chooseList(listId) {
+    currentListId = listId;
+    var chosen = cachedLists.find(function (lst) {
+      return lst.id === listId;
+    });
+    if (chosen && listPickerName) listPickerName.textContent = chosen.name;
+    return refreshCurrentList();
+  }
+
   function renderListSheetBody(lists) {
     if (!listSheetBody) return;
     listSheetBody.innerHTML = "";
@@ -8571,10 +8687,8 @@
       var info = document.createElement("div");
       info.className = "list-row-info";
       info.addEventListener("click", function () {
-        currentListId = lst.id;
-        if (listPickerName) listPickerName.textContent = lst.name;
         closeListSheet();
-        refreshCurrentList();
+        chooseList(lst.id);
       });
 
       var name = document.createElement("div");
@@ -8825,15 +8939,21 @@
 
   // The server no longer has the chosen list for this page: it was made
   // private, or deleted. Nothing of it stays on screen, an open task or
-  // menu included; the lists, drawn next, choose another.
+  // menu included; the lists, drawn next, choose another. One chosen
+  // only to open a task in is left for the list chosen before it.
   function leaveList() {
-    currentListId = null;
+    var forTask = openingIn !== null && openingIn.list === currentListId;
+    currentListId = forTask ? openingIn.from : null;
     if (listPickerName) listPickerName.textContent = "No lists";
     closeContextMenu();
     if (detailSheet && !detailSheet.classList.contains("hidden")) {
       closeDetailSheet();
     }
-    showToast("The list you had open is no longer available");
+    showToast(
+      forTask
+        ? "That task could not be found"
+        : "The list you had open is no longer available",
+    );
   }
 
   // Deletes what is stored here of every list that is not in lists, the

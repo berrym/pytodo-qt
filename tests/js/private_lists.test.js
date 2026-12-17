@@ -144,6 +144,8 @@ function page(options) {
       "var DATA_CACHE = 'pytodo-data';",
       "var console = { error: function () {} };",
       "var currentListId = env.current, shownListId = env.current;",
+      // No task is being opened in another list (other_list.test.js).
+      "var openingIn = null;",
       "var cachedLists = [], lastListsFingerprint = '';",
       "var fingerprint = JSON.stringify;",
       "var serverItems = env.current ? env.server[env.current].map(function (id) { return { id: id }; }) : [];",
