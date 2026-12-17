@@ -242,7 +242,7 @@ class AnalyticsService:
         df["duration_minutes"] = df["duration_seconds"] / 60.0
         df["completed"] = df["completed"].astype(bool)
         df["hour_of_day"] = df["start_time"].dt.hour.astype("Int64")
-        df["day_of_week"] = df["date"].dt.dayofweek.astype("Int64")
+        df["day_of_week"] = df["date"].dt.day_of_week.astype("Int64")
         df["day_name"] = df["date"].dt.day_name()
         df["is_work"] = df["session_type"] == "work"
 

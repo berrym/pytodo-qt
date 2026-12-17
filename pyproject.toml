@@ -74,7 +74,7 @@ dependencies = [
     "pyqtgraph>=0.13",
     "pandas>=2.0",
     "matplotlib>=3.7",
-    "dateparser>=1.2",
+    "dateparser>=1.5.1",
     "rapidfuzz>=3.0",
     "ruamel-yaml>=0.19.1",
     "desktop-notifier>=6.1",
@@ -119,7 +119,7 @@ dev = [
 build = [
     "pyinstaller>=6.0",
     "pillow>=10.0; sys_platform == 'darwin'",
-    "dmgbuild>=1.6; sys_platform == 'darwin'",
+    "dmgbuild>=2.0; sys_platform == 'darwin'",
 ]
 
 [tool.pytest.ini_options]
