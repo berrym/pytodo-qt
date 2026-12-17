@@ -2415,8 +2415,8 @@ class MainWindow(QMainWindow):
         """Run the once-a-minute housekeeping."""
         self._arm_minute_timer()
 
-        # Before recurring items are advanced: an overdue recurring item
-        # moves to its next occurrence as soon as its due time passes,
+        # Before recurring items are advanced: one repeating within the
+        # day moves to its next occurrence as soon as its due time passes,
         # and evaluated afterward the alert for the occurrence that just
         # came due would never be seen.
         self._evaluate_task_notifications()

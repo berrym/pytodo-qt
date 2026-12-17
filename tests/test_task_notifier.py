@@ -698,3 +698,39 @@ class TestSnoozeAndTargets:
         item.complete = True
         assert harness.tick(at(14, 55)) == []
         assert harness.storage.get_snoozed_reminders() == {}
+
+
+class TestAfterARepeatingTaskMovedOn:
+    """The move to today's occurrence is made when the application starts
+    or at midnight, and is not an edit by the user: what was due before it
+    is still given (#135)."""
+
+    def _moved(self, harness, due: time, **fields):
+        start = int(at(0).timestamp() * 1000)
+        return harness.add(
+            make_item(
+                "Pills",
+                due_date=DAY,
+                due_time=due,
+                recurrence_type="daily",
+                **{"updated_at": start, **fields},
+            )
+        )
+
+    def test_started_inside_the_lead_time(self, harness):
+        self._moved(harness, time(15))
+        assert harness.tick(at(14, 50)) == [("Pills", "Due at 15:00 \u00b7 in 10 min")]
+
+    def test_a_lead_time_that_began_before_midnight(self, harness):
+        self._moved(harness, time(0, 10))
+        harness.settings = PolicySettings(summary_enabled=False, quiet_hours_enabled=False)
+        assert harness.tick(at(0, 1)) == [("Pills", "Due at 00:10 \u00b7 in 9 min")]
+
+    def test_started_long_after_the_due_time_it_is_reported(self, harness):
+        self._moved(harness, time(9))
+        delivered = harness.tick(at(16))
+        assert len(delivered) == 1 and "Pills" in "".join(delivered[0])
+
+    def test_an_edit_still_silences_it(self, harness):
+        self._moved(harness, time(15), updated_at=int(at(14, 48).timestamp() * 1000))
+        assert harness.tick(at(14, 50)) == []

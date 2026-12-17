@@ -13,11 +13,11 @@ from __future__ import annotations
 import statistics
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import NamedTuple
 
 from .config import LEAD_MINUTES_RANGE
-from .models import TodoItem
+from .models import TodoItem, occurrence_date
 
 # How far back the outcomes are counted, and how long they are kept.
 OUTCOME_WINDOW = timedelta(days=30)
@@ -27,11 +27,6 @@ OUTCOME_WINDOW = timedelta(days=30)
 MIN_REMINDERS = 10
 
 _MINUTE_MS = 60_000
-_DAY_MS = 24 * 60 * _MINUTE_MS
-
-# The shortest time between two occurrences, by kind of repeat. A task
-# repeating by the minute gets no lead reminder.
-_PERIOD_DAYS = {"daily": 1, "weekly": 7, "monthly": 28, "yearly": 365}
 
 
 @dataclass(frozen=True)
@@ -60,6 +55,17 @@ def due_ms(item: TodoItem) -> int | None:
     return to_ms(datetime.combine(item.due_date, item.due_time))
 
 
+def _next_day_ms(outcome: ReminderOutcome, item: TodoItem) -> int:
+    """The start of the day of the occurrence after the one reminded of,
+    until when a repeating task stays at that one."""
+    due = datetime.fromtimestamp(outcome.due_at / 1000).date()
+    kind = item.recurrence_type or "daily"
+    if kind == "minutely":  # changed to it since: such a task has no lead reminder
+        kind = "daily"
+    following = occurrence_date(due, kind, item.recurrence_interval, 1)
+    return to_ms(datetime.combine(following, time(0, 0)))
+
+
 def settle(outcome: ReminderOutcome, item: TodoItem) -> ReminderOutcome | None:
     """The outcome of the latest reminder about ``item``, as the item now is.
 
@@ -79,15 +85,10 @@ def settle(outcome: ReminderOutcome, item: TodoItem) -> ReminderOutcome | None:
     if outcome.done_at is not None and item.is_recurring and due != outcome.done_for:
         # Settled; this is the completion of another occurrence.
         return outcome
-    if item.is_recurring:
-        # A repeating task left open moves on when its due time passes,
-        # or, at the end of its repeats, is marked complete. A completion
-        # after its own due time is that mark, not something done.
-        if due is None or done_at >= due:
-            return outcome
-        period = _PERIOD_DAYS.get(item.recurrence_type or "", 0) * (item.recurrence_interval or 1)
-        if done_at >= outcome.due_at + period * _DAY_MS:
-            return outcome
+    if item.is_recurring and done_at >= _next_day_ms(outcome, item):
+        # Done for a later occurrence, or marked complete on the day the
+        # repeats ran out: not what followed this reminder.
+        return outcome
     if done_at < outcome.shown_at:
         return None
     return replace(outcome, done_at=done_at, done_for=due)

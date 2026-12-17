@@ -59,7 +59,7 @@ from uuid import UUID
 
 from .config import AppConfig, TimeBlockConfig
 from .meeting_link import detect_meeting_link
-from .models import TodoItem, TodoList
+from .models import TodoItem, TodoList, has_just_moved_on
 
 # A due-now alert is still worth showing this long after the due time.
 # Past that, the moment is reported as missed instead.
@@ -360,6 +360,13 @@ def _to_ms(moment: datetime) -> int:
     return int(moment.timestamp() * 1000)
 
 
+def _edited_since(item: TodoItem, moment: datetime) -> bool:
+    """Whether someone changed the item after ``moment``. A repeating
+    item's move to today's occurrence is not such a change: a reminder
+    whose time was before the move is still owed."""
+    return item.updated_at > _to_ms(moment) and not has_just_moved_on(item)
+
+
 def _eligible_items(lists: Iterable[TodoList]) -> Iterable[TodoItem]:
     for todo_list in lists:
         if todo_list.deleted or todo_list.private:
@@ -479,7 +486,7 @@ def evaluate(
             if lead_applies and lead_key not in fired and now >= lead_at:
                 # An item created or edited inside its own lead window
                 # was just handled; reminding about it at once is noise.
-                wanted = item.updated_at <= _to_ms(lead_at)
+                wanted = not _edited_since(item, lead_at)
                 if timed_held:
                     if wanted:
                         held.append(timed)
@@ -503,7 +510,7 @@ def evaluate(
 
         if due_applies and due_key not in fired:
             # Edited after it came due: nothing to announce.
-            edited_since = item.updated_at > _to_ms(anchor)
+            edited_since = _edited_since(item, anchor)
             fresh = age <= STALE_AFTER
             if not edited_since and (timed_held or (digests_held and not fresh)):
                 held.append(timed)
@@ -522,7 +529,7 @@ def evaluate(
         elif not due_applies and lead_applies and lead_key not in fired:
             # No alert is due at the anchor itself, and the lead reminder
             # never went out.
-            wanted = item.updated_at <= _to_ms(lead_at)
+            wanted = not _edited_since(item, lead_at)
             if wanted and digests_held:
                 held.append(timed)
                 continue

@@ -93,14 +93,9 @@ class TestSettleRepeating:
     def test_reopened_on_the_same_day_it_is_open_again(self):
         assert settle(outcome(**self.DONE), task(**self.DAILY)) == outcome()
 
-    def test_done_after_it_moved_on_is_done_later(self):
-        item = done(task(due_date=self.NEXT, **self.DAILY), at(17))
-        settled = settle(outcome(), item)
+    def test_done_after_its_due_time_is_done_later(self):
+        settled = settle(outcome(), done(task(**self.DAILY), at(17)))
         assert settled is not None and settled.done_at == to_ms(at(17))
-
-    def test_reopened_after_it_moved_on_it_is_open_again(self):
-        row = outcome(done_at=to_ms(at(17)), done_for=to_ms(at(15, day=self.NEXT)))
-        assert settle(row, task(due_date=self.NEXT, **self.DAILY)) == outcome()
 
     def test_the_next_days_completion_is_not_this_ones(self):
         """The next day's reminder was not shown: the application was off."""
@@ -114,13 +109,19 @@ class TestSettleRepeating:
         assert settle(row, item) == row
 
     def test_a_weekly_task_can_be_done_days_later(self):
-        item = task(due_date=DAY + timedelta(days=7), recurrence_type="weekly")
-        settled = settle(outcome(), done(item, at(9, day=DAY + timedelta(days=3))))
+        item = task(recurrence_type="weekly")
+        settled = settle(outcome(), done(item, at(23, 59, day=DAY + timedelta(days=6))))
         assert settled is not None and settled.done_at is not None
+        assert settle(outcome(), done(item, at(0, day=DAY + timedelta(days=7)))) == outcome()
+
+    def test_a_task_that_repeats_by_the_minute_since_then(self):
+        item = task(recurrence_type="minutely", recurrence_interval=30)
+        settled = settle(outcome(), done(item, at(17)))
+        assert settled is not None and settled.done_at == to_ms(at(17))
 
     def test_the_mark_at_the_end_of_the_repeats_is_not_a_completion(self):
-        """A last occurrence left open is marked complete when it passes."""
-        item = done(task(recurrence_end_date=DAY, **self.DAILY), at(15) + timedelta(seconds=1))
+        """A last occurrence left open is marked complete the day after."""
+        item = done(task(recurrence_end_date=DAY, **self.DAILY), at(0, day=self.NEXT))
         assert settle(outcome(), item) == outcome()
 
 
@@ -397,22 +398,28 @@ class TestThroughTheDays:
         world.complete(item, at(18))
         assert world.rows()[0][2] == to_ms(at(18))
 
-    def test_a_repeating_task_keeps_each_outcome(self, world):
-        """On time, not done, on time, late, as the application runs it."""
-        item = world.add(task(recurrence_type="weekly"))
-        done_at = {0: time(14, 50), 14: time(14, 58), 21: time(17)}
-        for offset in range(23):
+    @pytest.mark.parametrize(("kind", "step"), [("daily", 1), ("weekly", 7)])
+    def test_a_repeating_task_keeps_each_outcome(self, world, kind, step):
+        """On time, late, not done, on time, as the application runs it."""
+        item = world.add(task(recurrence_type=kind))
+        done_at = {0: time(14, 50), step: time(17), 3 * step: time(14, 50)}
+        for offset in range(4 * step):
             day = DAY + timedelta(days=offset)
-            for moment in (time(0, 1), time(14, 45), time(14, 50), time(14, 58), time(15, 1)):
+            for moment in (time(0, 1), time(14, 45), time(14, 50), time(15, 1), time(17)):
                 if done_at.get(offset) == moment:
                     world.complete(item, datetime.combine(day, moment))
                 world.tick(datetime.combine(day, moment))
-            if done_at.get(offset) == time(17):
-                world.complete(item, at(17, day=day))
         counted = AnalyticsService(world.storage.connection).reminder_outcomes(
-            at(12, day=DAY + timedelta(days=23))
+            at(23, day=DAY + timedelta(days=4 * step - 1))
         )
         assert (counted.total, counted.on_time, counted.later) == (4, 2, 1)
+
+    def test_the_repeats_running_out_is_not_a_completion(self, world):
+        item = world.add(task(recurrence_type="daily", recurrence_end_date=DAY))
+        for moment in (at(14, 45), at(15, 1), at(0, 1, day=DAY + timedelta(days=1))):
+            world.tick(moment)
+        assert item.complete
+        assert world.rows() == [(to_ms(at(15)), to_ms(at(14, 45)), None)]
 
     def test_a_moved_task_is_judged_by_its_latest_reminder(self, world):
         item = world.add(task())

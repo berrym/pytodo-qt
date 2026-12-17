@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
+import pytest
+
+from pytodo_qt.core import models
 from pytodo_qt.core.models import (
     Database,
     TodoItem,
@@ -79,8 +82,8 @@ class TestAdvanceOverdueRecurring:
 
         assert advance_overdue_recurring(item)
         assert item.due_date > old_date
-        assert item.due_date >= date.today()
-        assert item.missed_recurrences == 1
+        assert item.due_date == date.today()
+        assert item.missed_recurrences == 3
         assert not item.complete
 
     def test_overdue_weekly_advances(self):
@@ -96,14 +99,14 @@ class TestAdvanceOverdueRecurring:
         assert item.due_date.weekday() == original_weekday
 
     def test_overdue_monthly_advances(self):
-        """Overdue monthly item advances."""
+        """Overdue monthly item advances to the latest date that has come."""
         item = create_todo_item("Task")
         item.recurrence_type = "monthly"
         item.recurrence_interval = 1
         item.due_date = date.today() - timedelta(days=45)
 
         assert advance_overdue_recurring(item)
-        assert item.due_date >= date.today()
+        assert date.today() - timedelta(days=31) < item.due_date <= date.today()
 
     def test_missed_count_incremented(self):
         """missed_recurrences goes from 0 to 1."""
@@ -147,7 +150,7 @@ class TestAdvanceOverdueRecurring:
 
         _time_mod.sleep(0.002)
         advance_overdue_recurring(item)
-        assert item.updated_at >= old_updated
+        assert item.updated_at > old_updated
 
     def test_exhausted_by_end_date_marks_complete(self):
         """If next_due exceeds end_date, item becomes complete with a timestamp."""
@@ -412,7 +415,7 @@ class TestAdvanceAllOverdueRecurring:
 
         db.add_list(lst)
         assert advance_all_overdue_recurring(db) == 1
-        assert overdue.missed_recurrences == 1
+        assert overdue.missed_recurrences == 2
         assert normal.missed_recurrences == 0
         assert future.missed_recurrences == 0
 
@@ -776,3 +779,228 @@ class TestCycleCompletedRecurring:
         count = advance_all_overdue_recurring(db)
         assert count == 1
         assert item.complete is False
+
+
+class _Days:
+    """Repeating tasks through simulated days, as the application runs
+    them: a look once an hour, and one a second after midnight."""
+
+    START = date(2026, 11, 12)  # a Thursday
+
+    def __init__(self, monkeypatch) -> None:
+        self.now = datetime.combine(self.START, time(0, 0, 1))
+        world = self
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return world.now
+
+        class Today(date):
+            @classmethod
+            def today(cls):
+                return world.now.date()
+
+        monkeypatch.setattr(models, "datetime", Clock)
+        monkeypatch.setattr(models, "date", Today)
+        monkeypatch.setattr(models, "_now_timestamp", lambda: int(world.now.timestamp() * 1000))
+        self.database = Database()
+        self.list = create_todo_list("Tasks")
+        self.database.add_list(self.list)
+
+    def task(self, kind: str, **fields) -> TodoItem:
+        fields.setdefault("due_date", self.START)
+        fields.setdefault("updated_at", int(self.now.timestamp() * 1000))
+        item = TodoItem(reminder="Task", recurrence_type=kind, **fields)
+        self.list.add_item(item)
+        return item
+
+    def at(self, day: int, hour: int, minute: int = 0) -> None:
+        """Let the hours go by with the application running."""
+        target = datetime.combine(self.START + timedelta(days=day), time(hour, minute, 1))
+        while self.now < target:
+            self.now = min(target, (self.now + timedelta(hours=1)).replace(minute=0, second=1))
+            advance_all_overdue_recurring(self.database)
+
+    def off_until(self, day: int, hour: int) -> None:
+        self.now = datetime.combine(self.START + timedelta(days=day), time(hour, 0, 1))
+        advance_all_overdue_recurring(self.database)
+
+    def day(self, item: TodoItem) -> int:
+        assert item.due_date is not None
+        return (item.due_date - self.START).days
+
+
+@pytest.fixture
+def days(monkeypatch):
+    return _Days(monkeypatch)
+
+
+class TestThroughTheDays:
+    """No occurrence is skipped (#135)."""
+
+    @pytest.mark.parametrize("due_time", [None, time(15)])
+    @pytest.mark.parametrize("done_at", [14, 17, None])
+    def test_a_daily_task_is_due_every_day(self, days, due_time, done_at):
+        item = days.task("daily", due_time=due_time)
+        for day in range(5):
+            days.at(day, 10)
+            assert (days.day(item), item.complete) == (day, False)
+            if done_at is not None:
+                days.at(day, done_at)
+                assert days.day(item) == day
+                item.set_complete(True)
+                days.at(day, 23, 59)
+                assert item.complete
+        assert item.missed_recurrences == (4 if done_at is None else 0)
+
+    def test_every_other_day_stays_every_other_day(self, days):
+        item = days.task("daily", recurrence_interval=2, due_time=time(15))
+        for day in (0, 2, 4, 6):
+            days.at(day, 14)
+            assert (days.day(item), item.complete) == (day, False)
+            item.set_complete(True)
+
+    @pytest.mark.parametrize(("off_until", "due", "missed"), [(3, 2, 1), (4, 4, 2), (9, 8, 4)])
+    def test_the_application_being_off_changes_nothing(self, days, off_until, due, missed):
+        """At the occurrence it would be at had the application run."""
+        ran = days.task("daily", recurrence_interval=2, due_time=time(15))
+        days.at(off_until, 10)
+        assert (days.day(ran), ran.missed_recurrences) == (due, missed)
+
+        ran.mark_deleted()
+        days.now = datetime.combine(days.START, time(10))
+        was_off = days.task("daily", recurrence_interval=2, due_time=time(15))
+        days.off_until(off_until, 10)
+        assert (days.day(was_off), was_off.missed_recurrences) == (due, missed)
+
+    def test_done_then_off_it_comes_back_where_it_should_be(self, days):
+        item = days.task("daily", due_time=time(15))
+        days.at(0, 14)
+        item.set_complete(True)
+        days.off_until(4, 10)
+        assert (days.day(item), item.complete, item.missed_recurrences) == (4, False, 3)
+
+    def test_a_weekly_task_left_open_is_overdue_until_the_next(self, days):
+        item = days.task("weekly", due_time=time(15))
+        days.at(6, 23)
+        assert (days.day(item), item.missed_recurrences) == (0, 0)
+        assert models.is_overdue(item.due_date, item.due_time)
+        days.at(7, 1)
+        assert (days.day(item), item.missed_recurrences) == (7, 1)
+
+    def test_a_weekly_task_done_late_leaves_the_next_open(self, days):
+        item = days.task("weekly", due_time=time(15))
+        days.at(2, 11)
+        item.set_complete(True)
+        days.at(2, 23)
+        assert item.complete and days.day(item) == 0
+        days.at(3, 1)
+        assert (days.day(item), item.complete, item.missed_recurrences) == (7, False, 0)
+
+    def test_done_late_on_the_day_of_the_next_it_does_not_hold_it_up(self, days):
+        """Completed in the moment before the application moved it on."""
+        item = days.task("daily", due_time=time(15))
+        days.at(0, 23)
+        days.now = datetime.combine(days.START + timedelta(days=1), time(0, 0, 0))
+        item.set_complete(True)
+        days.at(1, 1)
+        assert (days.day(item), item.complete) == (1, False)
+
+    def test_the_last_day_is_open_until_it_is_over(self, days):
+        item = days.task(
+            "daily", due_time=time(15), recurrence_end_date=days.START + timedelta(days=1)
+        )
+        days.at(1, 23)
+        assert (days.day(item), item.complete) == (1, False)
+        days.at(2, 1)
+        assert item.complete
+        assert item.missed_recurrences == 2
+
+    def test_an_end_passed_with_the_application_off(self, days):
+        item = days.task("daily", recurrence_end_date=days.START + timedelta(days=2))
+        days.off_until(9, 10)
+        assert item.complete
+        assert item.missed_recurrences == 3
+
+    @pytest.mark.parametrize(
+        ("kind", "start", "following"),
+        [
+            ("monthly", date(2026, 11, 12), date(2026, 12, 12)),
+            ("monthly", date(2026, 10, 31), date(2026, 11, 30)),
+            ("monthly", date(2026, 12, 31), date(2027, 1, 31)),
+            ("yearly", date(2026, 12, 31), date(2027, 12, 31)),
+            ("yearly", date(2028, 2, 29), date(2029, 2, 28)),
+        ],
+    )
+    def test_done_on_time_at_the_end_of_a_month(self, days, kind, start, following):
+        item = days.task(kind, due_date=start)
+        days.now = datetime.combine(start, time(14))
+        item.set_complete(True)
+        days.now = datetime.combine(start + timedelta(days=1), time(0, 0, 1))
+        advance_all_overdue_recurring(days.database)
+        assert (item.due_date, item.complete) == (following, False)
+
+    def test_a_task_years_behind(self, days):
+        item = days.task("monthly", due_date=date(2015, 1, 31))
+        days.off_until(0, 10)
+        assert item.due_date == date(2026, 10, 31)
+
+
+class TestWhenTheMoveIsDated:
+    """A move to another occurrence is dated when it was due, not when
+    this device made it: sync keeps the later change."""
+
+    @staticmethod
+    def _ms(day: int, hour: int = 0) -> int:
+        when = datetime.combine(_Days.START + timedelta(days=day), time(hour))
+        return int(when.timestamp() * 1000)
+
+    def test_a_task_left_open(self, days):
+        item = days.task("daily")
+        days.off_until(3, 18)
+        assert item.updated_at == self._ms(3)
+
+    def test_a_task_done(self, days):
+        item = days.task("weekly")
+        days.at(0, 14)
+        item.set_complete(True)
+        days.off_until(2, 18)
+        assert days.day(item) == 7
+        assert item.updated_at == self._ms(1)
+
+    def test_the_repeats_running_out(self, days):
+        item = days.task("daily", recurrence_end_date=days.START + timedelta(days=1))
+        days.off_until(5, 18)
+        assert item.complete
+        assert item.updated_at == self._ms(2)
+
+    def test_a_task_done_on_the_day_of_its_next_occurrence(self, days):
+        item = days.task("daily")
+        days.at(0, 23)
+        days.now = datetime.combine(days.START + timedelta(days=1), time(0, 0, 0))
+        item.complete, item.completed_at, item.updated_at = True, self._ms(1), self._ms(0, 23)
+        days.off_until(1, 0)
+        assert (days.day(item), item.complete, item.updated_at) == (1, False, self._ms(1))
+
+    def test_a_task_overdue_but_not_yet_due_again_is_not_changed(self, days):
+        item = days.task("weekly")
+        before = item.updated_at
+        days.off_until(3, 18)
+        assert not advance_overdue_recurring(item)
+        assert item.updated_at == before
+
+    def test_never_before_the_change_it_follows(self, days):
+        item = days.task("daily")
+        item.updated_at = self._ms(3, 9)
+        days.off_until(3, 18)
+        assert item.updated_at == self._ms(3, 9) + 1
+
+    def test_it_is_told_from_an_edit(self, days):
+        item = days.task("daily")
+        days.off_until(1, 18)
+        assert models.has_just_moved_on(item)
+        item.mark_updated()
+        assert not models.has_just_moved_on(item)
+        item.recurrence_type, item.updated_at = None, self._ms(1)
+        assert not models.has_just_moved_on(item)
