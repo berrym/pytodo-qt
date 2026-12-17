@@ -349,6 +349,16 @@ Explicit priority markers and urgency vocabulary.
 | 87 | `low priority clean up old files` | reminder="clean up old files", priority=low |
 | 88 | `important email the investor` | reminder="email the investor", priority=high |
 
+A priority word is the priority only where it stands apart from the name, as a tag is one only with its sign. Where each word counts is its `position` in `core/intents/en.yaml`:
+
+| Position | Words | Read as the priority |
+|---|---|---|
+| `anywhere` | `p1`, `p:high`, `asap`, `high priority`, `when possible` | wherever they stand |
+| `edge` | `urgent`, `important`, `someday`, `no rush`, `must do` | as the last words, as the first words before a verb ("urgent fix ..."), or as a clause of their own |
+| `apart` | `high`, `low`, `critical`, `standard` and the rest | as the whole first or last clause ("low: call bob", "call bob, low") |
+
+Elsewhere the word stays in the name: "buy a high chair", "urgent care tomorrow". Such a word at either end of the name is suggested ("High?"), and the suggestion sets it. The × of a priority chip keeps the word in the name.
+
 ## M. Conditional & Constraint Expressions (10)
 
 Conditions, deadlines, availability checks, and fallback logic stored as structured metadata. Recognition is immediate; execution matures incrementally via calendar queries and scheduling engine.

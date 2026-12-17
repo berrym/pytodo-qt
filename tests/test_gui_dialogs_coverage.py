@@ -868,6 +868,27 @@ class TestAddTodoDialogQuickActions:
         dialog._apply_quick_action(EntityKind.PRIORITY, "high priority")
         assert dialog._smart_input.get_text() == "fix bug high priority"
 
+    def test_priority_preset_is_taken_out_again(self, app):
+        from pytodo_qt.core.nlp_parser import EntityKind
+
+        dialog = AddTodoDialog()
+        dialog._smart_input.set_text("fix bug")
+        dialog._apply_quick_action(EntityKind.PRIORITY, "high priority")
+        (span,) = dialog._smart_input.get_parse_result().spans
+        dialog._smart_input._on_chip_removed(span.start, span.end)
+        assert dialog._smart_input.get_text() == "fix bug"
+
+    def test_tag_preset_leaves_a_kept_word_alone(self, app):
+        from pytodo_qt.core.nlp_parser import EntityKind
+
+        dialog = AddTodoDialog()
+        dialog._smart_input.set_text("mark message urgent")
+        (span,) = dialog._smart_input.get_parse_result().spans
+        dialog._smart_input._on_chip_removed(span.start, span.end)
+        dialog._apply_quick_action(EntityKind.TAG, "@work", append_only=True)
+        result = dialog._smart_input.get_parse_result()
+        assert (result.reminder, result.priority) == ("mark message urgent", None)
+
     def test_date_preset_replaces_existing(self, app):
         from pytodo_qt.core.nlp_parser import EntityKind
 

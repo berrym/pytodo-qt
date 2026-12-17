@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
     from ..core.config import ConfigManager
     from ..core.models import Database
+    from ..core.nlp_parser import EntitySpan
 
 # Typed app keys (shared with server.py, defined here to avoid circular imports)
 database_key: web.AppKey[Database] = web.AppKey("database")
@@ -888,6 +889,9 @@ async def handle_create_item(request: web.Request) -> web.Response:
     Add Todo: subtasks written inline ("pack: socks, charger") are created
     as child items. The response is the parent item.
 
+    ``priority_words`` carries what was decided in the add sheet for
+    words that may be a priority (see :func:`_priority_words`).
+
     The page gives the item its id (``id``, a UUID) and may deliver the
     same add more than once: its answer was lost, or it gave the request
     up while the server was silent. An id is created once. A later
@@ -928,12 +932,15 @@ async def handle_create_item(request: web.Request) -> web.Response:
 
     # NLP parsing: extract fields from natural language, then let explicit
     # body fields override.
+    priority_words = _priority_words(body)
+    if priority_words is None:
+        return _error(400, "Invalid priority_words")
     advance_reminder_parsed = False
     subtask_reminders: list[str] = []
     if body.get("parse_nlp"):
         from ..core.nlp_parser import parse as nlp_parse
 
-        result = nlp_parse(reminder)
+        result = nlp_parse(reminder, priority_words=priority_words)
         item = create_todo_item(result.reminder)
         if result.due_date is not None:
             item.due_date = result.due_date
@@ -1447,6 +1454,30 @@ async def handle_get_trash(request: web.Request) -> web.Response:
 # ---------------------------------------------------------------------------
 
 
+def _priority_words(body: dict[str, Any]) -> dict[str, bool] | None:
+    """Read ``priority_words`` from a request: the words as typed, with
+    true to read them as the priority and false to keep them in the
+    name. None if it is not such a mapping."""
+    words = body.get("priority_words")
+    if words is None:
+        return {}
+    if not isinstance(words, dict) or not all(isinstance(yes, bool) for yes in words.values()):
+        return None
+    return words
+
+
+def _span_json(span: EntitySpan) -> dict[str, Any]:
+    return {
+        "start": span.start,
+        "end": span.end,
+        "text": span.text,
+        "kind": span.kind.value,
+        "display": span.display,
+        "confidence": span.confidence,
+        "matched": span.matched,
+    }
+
+
 async def handle_parse(request: web.Request) -> web.Response:
     """POST /api/parse — Parse natural language text into structured fields."""
     body = await _required_body(request)
@@ -1456,10 +1487,13 @@ async def handle_parse(request: web.Request) -> web.Response:
     text = body.get("text", "").strip()
     if not text:
         return _error(400, "Text is required")
+    priority_words = _priority_words(body)
+    if priority_words is None:
+        return _error(400, "Invalid priority_words")
 
     from ..core.nlp_parser import parse as nlp_parse
 
-    result = nlp_parse(text)
+    result = nlp_parse(text, priority_words=priority_words)
 
     return web.json_response(
         {
@@ -1483,17 +1517,8 @@ async def handle_parse(request: web.Request) -> web.Response:
             "conditions": result.conditions if result.conditions else [],
             "remind_before_days": result.remind_before_days,
             "reminder_cadence": result.reminder_cadence,
-            "spans": [
-                {
-                    "start": s.start,
-                    "end": s.end,
-                    "kind": s.kind.value,
-                    "display": s.display,
-                    "confidence": s.confidence,
-                    "matched": s.matched,
-                }
-                for s in result.spans
-            ],
+            "spans": [_span_json(s) for s in result.spans],
+            "priority_suggestions": [_span_json(s) for s in result.priority_suggestions],
         }
     )
 

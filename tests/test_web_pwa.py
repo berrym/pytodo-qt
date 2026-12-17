@@ -1371,6 +1371,27 @@ class TestTextOnFills:
                     ratio = self._contrast(text, fill)
                     assert ratio >= 4.5, (theme, ink, ground, round(ratio, 2))
 
+    def test_priority_chip_controls(self):
+        """A suggested chip has no tint: its text and dashed border are
+        on the sheet itself. Both controls are above the 24 px of WCAG
+        2.5.8."""
+        css = self._css()
+        suggested = css.split("\n.entity-chip.suggested {")[1].split("}")[0]
+        assert "background: transparent;" in suggested
+        assert "border: 1px dashed currentColor;" in suggested
+        assert "min-height: 32px;" in suggested
+        remove = css.split("\n.entity-chip-remove {")[1].split("}")[0]
+        assert "color: inherit;" in remove
+        assert "min-width: 32px;" in remove
+        assert "min-height: 32px;" in remove
+        for theme, v in self._themes().items():
+            shade = float(v["chip-shade"].rstrip("%")) / 100
+            r, g, b, _ = self._rgba(v["entity-priority"])
+            text = (r * (1 - shade), g * (1 - shade), b * (1 - shade), 1.0)
+            for ground in ("bg", "bg-secondary", "bg-card"):
+                ratio = self._contrast(text, self._rgba(v[ground]))
+                assert ratio >= 4.5, (theme, ground, round(ratio, 2))
+
     def test_selected_row_of_the_list_picker(self):
         """On its tint the secondary color falls to 4.3:1."""
         css = self._css()

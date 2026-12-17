@@ -249,6 +249,138 @@ class TestSmartInputWidget:
 
 
 # ---------------------------------------------------------------------------
+# TestPriorityChips
+# ---------------------------------------------------------------------------
+
+
+class TestPriorityChips:
+    """The × keeps a priority word in the name; a suggestion sets it."""
+
+    def _widget(self, qtbot, text: str) -> SmartInputWidget:
+        widget = SmartInputWidget()
+        qtbot.addWidget(widget)
+        widget.set_text(text)
+        widget.get_parse_result()
+        return widget
+
+    def _state(self, widget: SmartInputWidget) -> tuple[str, int | None, list[str]]:
+        result = widget.get_parse_result()
+        return result.reminder, result.priority, [c.text() for c in widget._chips()]
+
+    def _click(self, chip: EntityChip, *, on_remove: bool = False) -> None:
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtTest import QTest
+
+        chip.resize(chip.sizeHint())
+        x = chip.width() - 5 if on_remove else 5
+        QTest.mouseClick(chip, Qt.MouseButton.LeftButton, pos=QPoint(x, chip.height() // 2))
+
+    def test_remove_keeps_the_word_and_can_be_undone(self, qtbot) -> None:
+        widget = self._widget(qtbot, "mark message urgent")
+        assert self._state(widget) == ("mark message", 1, ["High  \u00d7"])
+        self._click(widget._chips()[0], on_remove=True)
+        assert widget.get_text() == "mark message urgent"
+        assert self._state(widget) == ("mark message urgent", None, ["High?"])
+        self._click(widget._chips()[0])
+        assert self._state(widget) == ("mark message", 1, ["High  \u00d7"])
+
+    def test_a_suggestion_is_set_with_a_click_anywhere(self, qtbot) -> None:
+        widget = self._widget(qtbot, "fix crash high")
+        assert self._state(widget) == ("fix crash high", None, ["High?"])
+        self._click(widget._chips()[0], on_remove=True)
+        assert self._state(widget) == ("fix crash", 1, ["High  \u00d7"])
+        assert widget.get_text() == "fix crash high"
+
+    def test_the_decision_holds_while_the_text_grows(self, qtbot) -> None:
+        widget = self._widget(qtbot, "mark message urgent")
+        self._click(widget._chips()[0], on_remove=True)
+        widget.set_text("mark the message urgent @work")
+        assert self._state(widget)[:2] == ("mark the message urgent", None)
+
+    def test_the_decision_goes_with_the_word(self, qtbot) -> None:
+        widget = self._widget(qtbot, "mark message urgent")
+        self._click(widget._chips()[0], on_remove=True)
+        widget.set_text("mark message")
+        widget.get_parse_result()
+        widget.set_text("deploy fix urgent")
+        assert self._state(widget)[:2] == ("deploy fix", 1)
+
+    def test_a_preset_is_taken_out_of_the_text(self, qtbot) -> None:
+        widget = self._widget(qtbot, "fix bug")
+        widget.set_preset_priority("high priority")
+        widget.set_text("fix bug high priority")
+        widget.get_parse_result()
+        self._click(widget._chips()[0], on_remove=True)
+        assert widget.get_text() == "fix bug"
+
+    def test_a_preset_holds_over_the_same_words_kept(self, qtbot) -> None:
+        widget = self._widget(qtbot, "buy high priority stamps")
+        self._click(widget._chips()[0], on_remove=True)
+        assert widget.get_parse_result().priority is None
+        widget.set_preset_priority("high priority")
+        widget.set_text("buy high priority stamps high priority")
+        assert self._state(widget)[:2] == ("buy high priority stamps", 1)
+
+    def test_from_the_keyboard(self, qtbot) -> None:
+        from PyQt6.QtTest import QTest
+
+        widget = self._widget(qtbot, "mark message urgent")
+        with qtbot.waitActive(widget):
+            widget.show()
+            widget.activateWindow()
+        widget._text_edit.setFocus()
+        accepted: list[bool] = []
+        widget.accepted.connect(lambda: accepted.append(True))
+
+        QTest.keyClick(widget._text_edit, Qt.Key.Key_Tab)
+        assert widget.get_text() == "mark message urgent"
+        assert widget._chips()[0].hasFocus()
+        QTest.keyClick(widget._chips()[0], Qt.Key.Key_Delete)
+        assert self._state(widget) == ("mark message urgent", None, ["High?"])
+        assert widget._chips()[0].hasFocus()
+        QTest.keyClick(widget._chips()[0], Qt.Key.Key_Return)
+        assert self._state(widget) == ("mark message", 1, ["High  \u00d7"])
+        assert not accepted
+
+    def test_a_chip_says_what_it_does(self, qtbot) -> None:
+        widget = self._widget(qtbot, "fix crash high")
+        chip = widget._chips()[0]
+        assert chip.accessibleName() == "High?"
+        assert chip.accessibleDescription() == 'Click to read "high" as the priority: High'
+        self._click(chip)
+        chip = widget._chips()[0]
+        assert chip.accessibleName() == "High"
+        assert (
+            chip.accessibleDescription() == '\u00d7 keeps "high" in the name and sets no priority'
+        )
+
+    def test_chip_contrast(self, qtbot, monkeypatch) -> None:
+        """Every kind's text on its tints of 15/255 and 30/255."""
+        from pytodo_qt.gui.styles.themes import DARK_COLORS, LIGHT_COLORS, Theme
+        from pytodo_qt.gui.widgets import smart_input
+
+        def luminance(rgb: list[float]) -> float:
+            c = [v / 255 for v in rgb]
+            c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+        for theme, palette in ((Theme.LIGHT, LIGHT_COLORS), (Theme.DARK, DARK_COLORS)):
+            monkeypatch.setattr(smart_input, "get_current_theme", lambda theme=theme: theme)
+            for key in smart_input._ENTITY_KEY_BY_KIND.values():
+                color = smart_input._hex_to_rgb(palette[key])
+                ink = smart_input._hex_to_rgb(smart_input._chip_text_color(palette[key]))
+                for ground in ("window", "base"):
+                    under = smart_input._hex_to_rgb(palette[ground])
+                    for tint in (15 / 255, 30 / 255):
+                        fill = [
+                            c * tint + u * (1 - tint) for c, u in zip(color, under, strict=True)
+                        ]
+                        high, low = sorted((luminance([*ink]), luminance(fill)), reverse=True)
+                        ratio = (high + 0.05) / (low + 0.05)
+                        assert ratio >= 4.5, (theme, key, ground, round(ratio, 2))
+
+
+# ---------------------------------------------------------------------------
 # TestAdvanceReminderChip
 # ---------------------------------------------------------------------------
 

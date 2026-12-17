@@ -9,7 +9,13 @@ from datetime import time
 
 import pytest
 
-from pytodo_qt.core.intents import clear_cache, get_intents, load_intents, set_language
+from pytodo_qt.core.intents import (
+    _priority_positions,
+    clear_cache,
+    get_intents,
+    load_intents,
+    set_language,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +89,18 @@ class TestTypes:
         d = load_intents("en")
         for phrase, level in d["priority_phrases"].items():
             assert isinstance(level, int), f"{phrase} level is {type(level)}"
+
+    def test_every_priority_word_has_a_position(self) -> None:
+        d = load_intents("en")
+        position = d["priority_position"]
+        assert set(position) == {*d["priority_tokens"], *d["priority_phrases"]}
+        assert position["p:high"] == "anywhere"
+        assert position["urgent"] == "edge"
+        assert position["critical"] == "apart"
+
+    def test_unknown_priority_position_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="edges"):
+            _priority_positions({"urgent": {"level": 1, "position": "edges"}})
 
     def test_recurrence_tokens_are_tuples(self) -> None:
         d = load_intents("en")

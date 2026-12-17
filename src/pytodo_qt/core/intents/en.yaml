@@ -11,51 +11,109 @@ language: en
 # Priority
 # ---------------------------------------------------------------------------
 
+# Most of these words also describe things: "a high chair", "coding
+# standards", "critical illness". `position` says where a word or phrase
+# is read as the priority; elsewhere it stays in the name.
+#
+#   anywhere  Wherever it stands: it has no other meaning.
+#   edge      As the last words of the text, unless one of `not_after`
+#             comes before them; as the first words, where one of
+#             `task_verbs` follows; and as for `apart`.
+#   apart     Only as the whole first or last clause: "low: call bob",
+#             "call bob, low". A word without a `position` is read so.
+#
+# `any_word_follows: true` lifts the need for a verb at the start, for a
+# word that cannot describe the next one ("someday").
+
 priority:
   fuzzy_threshold: 80
   min_length: 4
   tokens:
     # level 1 — high / urgent
-    p1: {level: 1}
-    urgent: {level: 1}
-    important: {level: 1, synonyms: [vital, crucial, critical, essential, pressing]}
-    asap: {level: 1}
+    p1: {level: 1, position: anywhere, synonyms: ["p:1", "p:high"]}
+    asap: {level: 1, position: anywhere}
+    urgent: {level: 1, position: edge}
+    important: {level: 1, position: edge}
+    vital: {level: 1, synonyms: [crucial, critical, essential, pressing]}
     high: {level: 1}
     mandatory: {level: 1}
     # level 2 — normal / medium
-    p2: {level: 2}
+    p2: {level: 2, position: anywhere, synonyms: ["p:2", "p:normal", "p:medium"]}
     normal: {level: 2, synonyms: [medium, moderate, standard]}
     routine: {level: 2}
     # level 3 — low / minor
-    p3: {level: 3}
-    low: {level: 3, synonyms: [minor, trivial, someday, optional]}
+    p3: {level: 3, position: anywhere, synonyms: ["p:3", "p:low"]}
+    low: {level: 3, synonyms: [minor, trivial, optional]}
+    someday: {level: 3, position: edge, any_word_follows: true}
   phrases:
-    "high priority": {level: 1}
-    "highest priority": {level: 1}
-    "top priority": {level: 1}
-    "high prio": {level: 1}
-    "high importance": {level: 1}
-    "really important": {level: 1}
-    "very important": {level: 1}
-    "most important": {level: 1}
-    "super important": {level: 1}
-    "must do": {level: 1}
-    "do first": {level: 1}
-    "time sensitive": {level: 1}
-    "priority one": {level: 1}
-    "priority 1": {level: 1}
-    "priority two": {level: 2}
-    "priority 2": {level: 2}
-    "priority three": {level: 3}
-    "priority 3": {level: 3}
-    "low priority": {level: 3}
-    "low prio": {level: 3}
-    "lowest priority": {level: 3}
-    "not important": {level: 3}
-    "not urgent": {level: 3}
-    "no rush": {level: 3}
-    "can wait": {level: 3}
-    "when possible": {level: 3}
+    "high priority": {level: 1, position: anywhere}
+    "highest priority": {level: 1, position: anywhere}
+    "top priority": {level: 1, position: anywhere}
+    "high prio": {level: 1, position: anywhere}
+    "high importance": {level: 1, position: anywhere}
+    "priority one": {level: 1, position: anywhere}
+    "priority 1": {level: 1, position: anywhere}
+    "normal priority": {level: 2, position: anywhere}
+    "medium priority": {level: 2, position: anywhere}
+    "priority two": {level: 2, position: anywhere}
+    "priority 2": {level: 2, position: anywhere}
+    "priority three": {level: 3, position: anywhere}
+    "priority 3": {level: 3, position: anywhere}
+    "low priority": {level: 3, position: anywhere}
+    "low prio": {level: 3, position: anywhere}
+    "lowest priority": {level: 3, position: anywhere}
+    "must do": {level: 1, position: edge}
+    "do first": {level: 1, position: edge}
+    "time sensitive": {level: 1, position: edge}
+    "no rush": {level: 3, position: edge}
+    "can wait": {level: 3, position: edge}
+    "it can wait": {level: 3, position: edge}
+    "when possible": {level: 3, position: anywhere}
+  # Words before a priority word that belong to it: "very important".
+  emphasis: [really, very, most, super, so, extremely]
+  # The same, turning it into a low priority: "not urgent".
+  negation: [not]
+  # Openings that say something of the task: "it's urgent", "this is
+  # important". Taken together with the priority word.
+  statements:
+    - "it's"
+    - "its"
+    - "it is"
+    - "that's"
+    - "that is"
+    - "this is"
+  # After one of these, the last word of the text completes the phrase
+  # and is no priority: "discuss what is important", "check the urgent".
+  not_after: [
+    a, an, the, my, your, our, their, his, her, its,
+    is, are, was, were, be, been, isn't, aren't, what's,
+    more, less, as, too, equally, how, if, what, whether, why,
+    about, and, at, by, for, from, in, of, on, or, than, to, with,
+    anything, everything, nothing, something,
+  ]
+  # Words a task begins with. "urgent fix the login" has a priority and
+  # a task; "urgent care" has a name.
+  task_verbs: [
+    add, answer, apply, approve, arrange, ask, assemble, assign, attend,
+    back, backup, bake, book, bring, build, buy, call, cancel, change,
+    charge, chase, check, choose, clean, clear, close, collect, compare,
+    complete, confirm, contact, cook, copy, correct, create, cut, debug,
+    decide, defrost, delete, deliver, deploy, discuss, do, download,
+    draft, drive, drop, email, empty, fax, feed, file, fill, finalize,
+    find, finish, fix, follow, get, give, go, grab, help, hire, install,
+    investigate, invite, invoice, join, keep, learn, leave, look, mail,
+    make, meet, message, move, mow, notify, open, order, organize, pack,
+    paint, pay, phone, pick, plan, plant, post, practice, prepare, print,
+    process, publish, purchase, push, put, read, rebuild, record, refill,
+    register, release, remember, remind, remove, renew, rent, repair,
+    replace, reply, report, request, reschedule, research, reserve,
+    reset, resolve, respond, restart, restore, return, review, revise,
+    run, save, scan, schedule, see, sell, send, set, setup, ship, shop,
+    sign, solve, sort, start, stop, store, study, submit, switch, take,
+    talk, tell, test, text, tidy, transfer, translate, turn, update,
+    upgrade, upload, vacuum, verify, visit, wash, watch, water, wipe,
+    work, wrap, write,
+  ]
 
 # ---------------------------------------------------------------------------
 # Recurrence

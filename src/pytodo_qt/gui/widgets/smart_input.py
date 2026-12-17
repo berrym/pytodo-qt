@@ -7,6 +7,7 @@ entity chips, and tag auto-completion.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from PyQt6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
@@ -35,7 +36,7 @@ from ...core.nlp_parser import (
     advance_reminder_label,
     parse,
 )
-from ..styles.themes import font_px, get_colors
+from ..styles.themes import Theme, font_px, get_colors, get_current_theme
 
 # ---------------------------------------------------------------------------
 # Entity colors — sourced from the canonical theme palette in
@@ -65,6 +66,20 @@ def _get_entity_colors() -> dict[EntityKind, str]:
     """Return entity color map for the active theme."""
     palette = get_colors()
     return {kind: palette[key] for kind, key in _ENTITY_KEY_BY_KIND.items()}
+
+
+# How much darker than its color a chip's text is in the light theme, as
+# on the web page. Written straight on a tint of itself over the window,
+# the color of most kinds is between 3.6:1 and 4.4:1.
+_LIGHT_CHIP_SHADE = 0.25
+
+
+def _chip_text_color(color: str) -> str:
+    """Return the color of a chip's text and border in the active theme."""
+    if get_current_theme() is Theme.DARK:
+        return color
+    r, g, b = (round(c * (1 - _LIGHT_CHIP_SHADE)) for c in _hex_to_rgb(color))
+    return f"#{r:02x}{g:02x}{b:02x}"
 
 
 # ---------------------------------------------------------------------------
@@ -125,7 +140,11 @@ class EntityChip(QLabel):
     setToolTip for hover text. No container widgets, no layout nesting.
 
     Click on "×" suffix removes the entity. For uncertain matches (confidence < 0.90),
-    clicking the chip body accepts the match.
+    clicking the chip body accepts the match. A ``suggested`` chip stands for a
+    word that is still part of the name and may have been meant as the entity;
+    it has no "×", and a click anywhere accepts it.
+
+    From the keyboard, Space or Enter accepts and Delete or Backspace removes.
     """
 
     removed = pyqtSignal(int, int)  # start, end offsets
@@ -135,12 +154,17 @@ class EntityChip(QLabel):
         self,
         span: EntitySpan,
         parent: QWidget | None = None,
+        *,
+        suggested: bool = False,
     ) -> None:
         super().__init__(parent)
         self._span = span
-        self._uncertain = span.confidence < _CONFIDENCE_THRESHOLD
+        self._suggested = suggested
+        self._uncertain = suggested or span.confidence < _CONFIDENCE_THRESHOLD
 
-        if self._uncertain and span.matched:
+        if suggested:
+            display = f"{span.display}?"
+        elif self._uncertain and span.matched:
             # Show matched term inline so user sees why it was flagged
             display = f'{span.display}? \u2190 "{span.matched}"  \u00d7'
         elif self._uncertain:
@@ -150,8 +174,16 @@ class EntityChip(QLabel):
         self.setText(display)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAccessibleName(display.removesuffix("\u00d7").strip())
 
-        if self._uncertain and span.matched:
+        if suggested:
+            tip = self.tr('Click to read "{word}" as the priority: {level}').format(
+                word=span.text, level=span.display
+            )
+            self.setToolTip(tip)
+            self.setAccessibleDescription(tip)
+        elif self._uncertain and span.matched:
             pct = round(span.confidence * 100)
             self.setToolTip(
                 f"Fuzzy match ({pct}% confidence)\n"
@@ -159,6 +191,12 @@ class EntityChip(QLabel):
                 f'Matched: "{span.matched}"\n\n'
                 f"Click to accept \u2022 \u00d7 to remove"
             )
+        elif span.kind is EntityKind.PRIORITY and span.text:
+            tip = self.tr('\u00d7 keeps "{word}" in the name and sets no priority').format(
+                word=span.text
+            )
+            self.setToolTip(tip)
+            self.setAccessibleDescription(tip)
 
         self._apply_style()
 
@@ -166,42 +204,54 @@ class EntityChip(QLabel):
         colors = _get_entity_colors()
         color = colors.get(self._span.kind, "#888888")
         r, g, b = _hex_to_rgb(color)
+        ink = _chip_text_color(color)
         # Scope to QLabel so tooltip rendering is not affected by cascade
+        focused = f" QLabel:focus {{ border: 2px solid {ink}; padding: 0px 5px; }}"
         if self._uncertain:
             self.setStyleSheet(
                 f"QLabel {{ background-color: rgba({r}, {g}, {b}, 15); "
-                f"color: {color}; "
-                f"border: 1px dashed rgba({r}, {g}, {b}, 128); "
+                f"color: {ink}; "
+                f"border: 1px dashed {ink}; "
                 "border-radius: 8px; padding: 1px 6px; "
-                f"font-size: {font_px(11)}px; font-weight: bold; }}"
+                f"font-size: {font_px(11)}px; font-weight: bold; }}" + focused
             )
         else:
             self.setStyleSheet(
                 f"QLabel {{ background-color: rgba({r}, {g}, {b}, 30); "
-                f"color: {color}; "
+                f"color: {ink}; "
                 f"border: 1px solid rgba({r}, {g}, {b}, 97); "
                 "border-radius: 8px; padding: 1px 6px; "
-                f"font-size: {font_px(11)}px; font-weight: bold; }}"
+                f"font-size: {font_px(11)}px; font-weight: bold; }}" + focused
             )
 
     def mousePressEvent(self, ev: QMouseEvent | None) -> None:  # noqa: N802
         if ev is None:
             return
         # Right ~16px is the "×" remove zone
-        if ev.position().x() > self.width() - 18:
+        if not self._suggested and ev.position().x() > self.width() - 18:
             self.removed.emit(self._span.start, self._span.end)
             return
-        # Body click — accept uncertain match
-        if self._uncertain:
+        self._accept()
+
+    def keyPressEvent(self, ev: QKeyEvent | None) -> None:  # noqa: N802
+        if ev is None:
+            return
+        if ev.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # Handled here even with nothing to accept: Enter must not
+            # reach the dialog and add the task.
+            self._accept()
+        elif ev.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and not self._suggested:
+            self.removed.emit(self._span.start, self._span.end)
+        else:
+            super().keyPressEvent(ev)
+
+    def _accept(self) -> None:
+        """Accept a suggestion or an uncertain match."""
+        if self._suggested:
+            self.confirmed.emit(self._span.start, self._span.end)
+        elif self._uncertain:
             self._uncertain = False
-            self._span = EntitySpan(
-                self._span.start,
-                self._span.end,
-                self._span.kind,
-                self._span.display,
-                1.0,
-                self._span.matched,
-            )
+            self._span = replace(self._span, confidence=1.0)
             self.setText(f"{self._span.display}  \u00d7")
             self.setToolTip("")
             self._apply_style()
@@ -289,6 +339,12 @@ class SmartInputWidget(QWidget):
         self._accepted_spans: set[tuple[int, int]] = (
             set()
         )  # (start, end) of confirmed fuzzy matches
+        # What was decided on the chips for words that may be a priority,
+        # by the words as typed: True reads them as the priority, False
+        # keeps them in the name.
+        self._priority_words: dict[str, bool] = {}
+        # Priority words put into the text from a menu, not typed.
+        self._preset_priority = ""
         # True when whatever hosts the input has a due date to give a
         # task whose text names none (a calendar cell).
         self._due_date_supplied = False
@@ -309,6 +365,9 @@ class SmartInputWidget(QWidget):
         self._text_edit.setAcceptRichText(False)
         self._text_edit.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._text_edit.setFixedHeight(32)
+        # One line of text has no use for a tab; the chips and the
+        # buttons below are reached with it.
+        self._text_edit.setTabChangesFocus(True)
         self._text_edit.setAccessibleName(
             self.tr(
                 "Smart task input — type a task with optional date, time, tag, priority, or recurrence"
@@ -438,21 +497,17 @@ class SmartInputWidget(QWidget):
             text = self._text_edit.toPlainText()
         except RuntimeError:
             return  # widget destroyed; nothing to do
-        self._parse_result = parse(text)
+        # A decision holds while its words are in the text.
+        typed = " ".join(text.split()).lower()
+        self._priority_words = {w: yes for w, yes in self._priority_words.items() if w in typed}
+        self._parse_result = parse(text, priority_words=self._priority_words)
 
         self._label_advance_reminder()
 
         # Apply accepted state — user already confirmed these fuzzy matches
         for i, span in enumerate(self._parse_result.spans):
             if (span.start, span.end) in self._accepted_spans and span.confidence < 1.0:
-                self._parse_result.spans[i] = EntitySpan(
-                    span.start,
-                    span.end,
-                    span.kind,
-                    span.display,
-                    1.0,
-                    span.matched,
-                )
+                self._parse_result.spans[i] = replace(span, confidence=1.0)
 
         # Update highlighter
         try:
@@ -481,6 +536,10 @@ class SmartInputWidget(QWidget):
 
     def _update_chips(self) -> None:
         """Rebuild entity chips from current parse result."""
+        # The chip used from the keyboard is replaced by the new one for
+        # the same word.
+        focused = next((c for c in self._chips() if c.hasFocus()), None)
+
         # Clear existing chips
         while self._chip_layout.count() > 1:  # Keep the stretch
             item = self._chip_layout.takeAt(0)
@@ -488,17 +547,55 @@ class SmartInputWidget(QWidget):
             if widget:
                 widget.deleteLater()
 
-        for span in self._parse_result.spans:
-            if not span.display:
-                continue
-            chip = EntityChip(span, self._chip_container)
+        suggestions = self._parse_result.priority_suggestions
+        entities = [(span, False) for span in self._parse_result.spans if span.display]
+        entities += [(span, True) for span in suggestions]
+        for span, suggested in sorted(entities, key=lambda entity: entity[0].start):
+            chip = EntityChip(span, self._chip_container, suggested=suggested)
             chip.removed.connect(self._on_chip_removed)
             chip.confirmed.connect(self._on_chip_confirmed)
             # Insert before the stretch
             self._chip_layout.insertWidget(self._chip_layout.count() - 1, chip)
 
+        # Tab goes from the text through the chips, then on.
+        before: QWidget = self._text_edit
+        for chip in self._chips():
+            QWidget.setTabOrder(before, chip)
+            before = chip
+
+        if focused is not None:
+            start = focused._span.start
+            heir = next((c for c in self._chips() if c._span.start == start), self._text_edit)
+            heir.show()  # One not shown yet cannot take the focus.
+            heir.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _chips(self) -> list[EntityChip]:
+        """The chips shown, in order."""
+        items = [self._chip_layout.itemAt(i) for i in range(self._chip_layout.count())]
+        widgets = [item.widget() for item in items if item is not None]
+        return [w for w in widgets if isinstance(w, EntityChip)]
+
+    def _priority_at(self, start: int, end: int) -> EntitySpan | None:
+        """The priority, or the suggestion of one, at these offsets."""
+        result = self._parse_result
+        for span in (*result.spans, *result.priority_suggestions):
+            if span.kind is EntityKind.PRIORITY and (span.start, span.end) == (start, end):
+                return span
+        return None
+
     def _on_chip_removed(self, start: int, end: int) -> None:
-        """Remove entity text from input when chip X is clicked."""
+        """Take an entity back when its chip's × is used.
+
+        The words of a priority are kept in the name, where they may
+        belong ("mark message urgent"); those of another entity, and a
+        priority put in from the menu, are removed from the text.
+        """
+        priority = self._priority_at(start, end)
+        if priority is not None and priority.text.lower() != self._preset_priority:
+            self._priority_words[priority.text.lower()] = False
+            self._do_parse()
+            return
+
         text = self._text_edit.toPlainText()
 
         # Check for leading prefix word (due, by, on, before)
@@ -516,7 +613,11 @@ class SmartInputWidget(QWidget):
         self._text_edit.setPlainText(new_text)
 
     def _on_chip_confirmed(self, start: int, end: int) -> None:
-        """Mark a fuzzy match as accepted so re-parse preserves it."""
+        """Mark a fuzzy match as accepted so re-parse preserves it, or
+        read a suggested word as the priority."""
+        priority = self._priority_at(start, end)
+        if priority is not None:
+            self._priority_words[priority.text.lower()] = True
         self._accepted_spans.add((start, end))
         # Re-parse to rebuild chips with confirmed state
         self._do_parse()
@@ -537,6 +638,15 @@ class SmartInputWidget(QWidget):
     def set_text(self, text: str) -> None:
         self._accepted_spans.clear()
         self._text_edit.setPlainText(text)
+
+    def set_preset_priority(self, words: str) -> None:
+        """Say that the text was given these priority words from a menu.
+
+        Their chip's × then takes them out of the text again, and an
+        earlier decision to keep the same words in the name is dropped.
+        """
+        self._preset_priority = words.lower()
+        self._priority_words.pop(self._preset_priority, None)
 
     def set_due_date_supplied(self, supplied: bool) -> None:
         """Say whether a task whose text names no date gets one anyway."""

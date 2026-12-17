@@ -2042,6 +2042,27 @@ body {
 .entity-chip.condition {
   --chip-ink: var(--danger);
 }
+/* A word left in the name that may have been meant as the priority.
+   Without a tint: it is not set. */
+.entity-chip.suggested {
+  min-height: 32px;
+  border: 1px dashed currentColor;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.entity-chip-remove {
+  min-width: 32px;
+  min-height: 32px;
+  margin: -3px -8px -3px 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
 
 .add-meta-row {
   display: flex;

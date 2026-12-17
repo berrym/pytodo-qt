@@ -59,6 +59,15 @@ def load_intents(lang: str = "en") -> dict[str, Any]:
     pri = raw["priority"]
     result["priority_tokens"] = _expand_priority_tokens(pri["tokens"])
     result["priority_phrases"] = _expand_priority_phrases(pri["phrases"])
+    result["priority_position"] = _priority_positions({**pri["tokens"], **pri["phrases"]})
+    result["priority_any_word_follows"] = {
+        str(word) for word, entry in pri["tokens"].items() if entry.get("any_word_follows")
+    }
+    result["priority_emphasis"] = _word_set(pri.get("emphasis"))
+    result["priority_negation"] = _word_set(pri.get("negation"))
+    result["priority_statements"] = _word_lists(pri.get("statements"))
+    result["priority_not_after"] = _word_set(pri.get("not_after"))
+    result["task_verbs"] = _word_set(pri.get("task_verbs"))
 
     # --- Recurrence ---
     rec = raw["recurrence"]
@@ -215,6 +224,22 @@ def _expand_priority_tokens(tokens: dict[str, Any]) -> dict[str, int]:
 def _expand_priority_phrases(phrases: dict[str, Any]) -> dict[str, int]:
     """Expand priority phrases into a flat {phrase: level} dict."""
     return {phrase: entry["level"] for phrase, entry in phrases.items()}
+
+
+def _priority_positions(entries: dict[str, Any]) -> dict[str, str]:
+    """Where each priority word or phrase is read as one, synonyms included.
+
+    Raises ValueError for a position the parser does not know.
+    """
+    result: dict[str, str] = {}
+    for text, entry in entries.items():
+        position = entry.get("position", "apart")
+        if position not in ("anywhere", "edge", "apart"):
+            msg = f"Priority entry {text!r} has an unknown position: {position!r}"
+            raise ValueError(msg)
+        for name in (text, *entry.get("synonyms", [])):
+            result[name] = position
+    return result
 
 
 def _expand_recurrence_tokens(tokens: dict[str, Any]) -> dict[str, tuple[str, int]]:
