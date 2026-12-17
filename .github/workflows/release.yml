@@ -1,8 +1,22 @@
 name: Build Release Executables
 
+# A published release gets the installers attached to it. Every other run
+# builds and tests the same installers and publishes nothing: one started
+# by hand, and one for each change to what the installers are made from,
+# which the tests in ci.yml do not build.
 on:
   release:
     types: [published]
+  push:
+    branches: [master, main]
+    paths: &installer_paths
+      - uv.lock
+      - pyproject.toml
+      - packaging/**
+      - .github/workflows/release.yml
+  pull_request:
+    branches: [master, main]
+    paths: *installer_paths
   workflow_dispatch:
     inputs:
       version:
@@ -50,7 +64,23 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0
+          # appstream: appimagetool checks the AppStream metadata with it
+          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0 appstream
+
+      # The version in the file names: the tag of a release, the version
+      # given to a run by hand, and pyproject.toml's for any other run.
+      - name: Set the version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          GIVEN_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          VERSION="${RELEASE_TAG:-$GIVEN_VERSION}"
+          if [ -z "$VERSION" ]; then
+            VERSION="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"], end="")')"
+          fi
+          echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
+          echo "Version ${VERSION#v}"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
@@ -82,7 +112,7 @@ jobs:
         run: |
           choco install imagemagick -y
           $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-          magick convert src/pytodo_qt/gui/icons/pytodo-qt-256.png `
+          magick src/pytodo_qt/gui/icons/pytodo-qt-256.png `
             -define icon:auto-resize=256,128,64,48,32,16 `
             src/pytodo_qt/gui/icons/pytodo-qt.ico
 
@@ -106,9 +136,6 @@ jobs:
 
           # Create icns file
           iconutil -c icns pytodo-qt.iconset -o src/pytodo_qt/gui/icons/pytodo-qt.icns
-
-          # Create 256x256 PNG for consistency
-          sips -z 256 256 pytodo-qt.svg.png --out src/pytodo_qt/gui/icons/pytodo-qt-256.png
 
       - name: Build executable (non-macOS)
         if: runner.os != 'macOS'
@@ -180,8 +207,6 @@ jobs:
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
-          VERSION="${{ github.event.inputs.version || github.ref_name }}"
-          VERSION="${VERSION#v}"
           PACKAGE_NAME="pytodo-qt-${VERSION}-linux-${{ matrix.arch }}"
           mkdir -p "${PACKAGE_NAME}"
           # Copy the entire onedir output
@@ -207,8 +232,6 @@ jobs:
       - name: Build AppImage (Linux)
         if: runner.os == 'Linux'
         run: |
-          VERSION="${{ github.event.inputs.version || github.ref_name }}"
-          VERSION="${VERSION#v}"
           APPIMAGE_NAME="pytodo-qt-${VERSION}-linux-${{ matrix.arch }}.AppImage"
 
           # Map matrix arch to AppImage naming convention
@@ -224,6 +247,7 @@ jobs:
 
           # Stage the AppDir
           mkdir -p AppDir/usr/share/applications \
+                   AppDir/usr/share/metainfo \
                    AppDir/usr/share/icons/hicolor/256x256/apps
 
           # PyInstaller onedir output, untouched
@@ -232,8 +256,16 @@ jobs:
           # Desktop entry — both at AppDir root (appimagetool hard
           # requirement) and at the FHS path so desktop integration
           # works once the AppImage is installed by user tooling.
-          cp packaging/linux/pytodo-qt.desktop AppDir/pytodo-qt.desktop
+          # The root copy has the name of the AppStream metadata:
+          # appimagetool looks for <root desktop entry>.appdata.xml, and
+          # AppStream wants that file named after the component's id.
+          APP_ID=io.github.berrym.pytodo_qt
+          cp packaging/linux/pytodo-qt.desktop "AppDir/${APP_ID}.desktop"
           cp packaging/linux/pytodo-qt.desktop AppDir/usr/share/applications/pytodo-qt.desktop
+
+          # AppStream metadata — appimagetool has it checked and stops
+          # the build on an error or a warning in it.
+          cp "packaging/linux/${APP_ID}.appdata.xml" AppDir/usr/share/metainfo/
 
           # Icon — root copy (appimagetool requirement) + FHS hicolor
           # path + .DirIcon symlink (AppImage convention).
@@ -275,8 +307,6 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 15
         run: |
-          VERSION="${{ github.event.inputs.version || github.ref_name }}"
-          VERSION="${VERSION#v}"
           PACKAGE_NAME="pytodo-qt-${VERSION}-macos-${{ matrix.arch }}"
           # dmgbuild writes the .DS_Store directly via the ds_store
           # Python module instead of driving Finder via AppleScript.
@@ -299,8 +329,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $version = if ("${{ github.event.inputs.version }}") { "${{ github.event.inputs.version }}" } else { $env:GITHUB_REF_NAME -replace '^v', '' }
-          $packageName = "pytodo-qt-${version}-windows-${{ matrix.arch }}"
+          $packageName = "pytodo-qt-${env:VERSION}-windows-${{ matrix.arch }}"
           # Copy (don't rename) the onedir output so the Inno Setup
           # build below can still reference it at dist\pytodo-qt\.
           Copy-Item -Recurse -Path "dist\pytodo-qt" -Destination "dist\${packageName}"
@@ -325,9 +354,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $version = if ("${{ github.event.inputs.version }}") { "${{ github.event.inputs.version }}" } else { $env:GITHUB_REF_NAME -replace '^v', '' }
-          iscc /DAppVersion=$version packaging\windows\pytodo-qt.iss
-          $installerName = "pytodo-qt-${version}-windows-x86_64-setup.exe"
+          iscc "/DAppVersion=$env:VERSION" packaging\windows\pytodo-qt.iss
+          $installerName = "pytodo-qt-${env:VERSION}-windows-x86_64-setup.exe"
           if (-not (Test-Path $installerName)) {
             throw "Installer not produced at expected path: $installerName"
           }

@@ -10,7 +10,10 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from pytodo_qt.core.config import AppConfig, AppearanceConfig
+from pytodo_qt.core.database import SCHEMA_VERSION, DatabaseStorage
 from pytodo_qt.core.models import (
     Database,
     TodoItem,
@@ -683,12 +686,14 @@ class TestRecurrenceTimePreservation:
 # Database tests (SQLite)
 # ---------------------------------------------------------------------------
 class TestDatabaseDueTime:
-    def test_save_and_load_item_with_time(self, tmp_path):
-        from pytodo_qt.core.database import DatabaseStorage
+    @pytest.fixture
+    def storage(self, tmp_path):
+        """An empty database, closed after the test."""
+        storage = DatabaseStorage(tmp_path / "test.db")
+        yield storage
+        storage.close()
 
-        db_path = tmp_path / "test.db"
-        storage = DatabaseStorage(db_path)
-
+    def test_save_and_load_item_with_time(self, storage):
         lst = create_todo_list("Test")
         item = create_todo_item("Task", due_date=date(2026, 3, 15), due_time=time(14, 30))
         lst.add_item(item)
@@ -701,12 +706,7 @@ class TestDatabaseDueTime:
         assert loaded.due_time == time(14, 30)
         assert loaded.due_date == date(2026, 3, 15)
 
-    def test_save_and_load_item_without_time(self, tmp_path):
-        from pytodo_qt.core.database import DatabaseStorage
-
-        db_path = tmp_path / "test.db"
-        storage = DatabaseStorage(db_path)
-
+    def test_save_and_load_item_without_time(self, storage):
         lst = create_todo_list("Test")
         item = create_todo_item("Task", due_date=date(2026, 3, 15))
         lst.add_item(item)
@@ -718,11 +718,7 @@ class TestDatabaseDueTime:
         assert loaded is not None
         assert loaded.due_time is None
 
-    def test_schema_version_8(self, tmp_path):
-        from pytodo_qt.core.database import SCHEMA_VERSION, DatabaseStorage
-
-        db_path = tmp_path / "test.db"
-        storage = DatabaseStorage(db_path)
+    def test_schema_version_8(self, storage):
         assert storage.get_schema_version() == SCHEMA_VERSION
 
 

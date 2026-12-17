@@ -19,6 +19,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -5451,26 +5452,37 @@ class TestMultiClientInterop:
 # ===========================================================================
 
 
-def _make_authed_client(db: Database | None = None, tmp_path: str | None = None):
+_authed_servers: list[tuple[WebServer, tempfile.TemporaryDirectory]] = []
+
+
+@pytest.fixture(autouse=True)
+def _close_authed_servers():
+    """Close the device database of each server that _make_authed_client
+    made, and delete its directory."""
+    yield
+    while _authed_servers:
+        ws, directory = _authed_servers.pop()
+        if ws.device_store is not None:
+            ws.device_store.close()
+        directory.cleanup()
+
+
+def _make_authed_client(db: Database | None = None):
     """Create a WebServer with per-device auth via ConfigManager.
 
     Returns (WebServer, device_token) where device_token is a valid
     per-device token created via PIN pairing.
     """
-    import tempfile
-
     if db is None:
         db = _make_db_with_data()
-    if tmp_path is None:
-        tmp_path = tempfile.mkdtemp()
-    from pathlib import Path
-
-    config_dir = Path(tmp_path)
+    directory = tempfile.TemporaryDirectory()
+    config_dir = Path(directory.name)
     cm = ConfigManager(config_dir=config_dir, data_dir=config_dir)
     cm.ensure_directories()
     config = cm.config
     config.web.enabled = True
     ws = WebServer(database=db, config=config.web, config_manager=cm)
+    _authed_servers.append((ws, directory))
     ws.create_app()
     # Pair a device to get a valid token
     pin = ws.pairing_pin
