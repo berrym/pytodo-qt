@@ -76,9 +76,9 @@ class TestPrivateListModel:
 
 
 class TestDatabaseSyncFiltering:
-    """Tests for to_dict_for_sync excluding private lists."""
+    """Tests for to_dict_for_device excluding private lists."""
 
-    def test_to_dict_for_sync_excludes_private(self):
+    def test_to_dict_for_device_excludes_private(self):
         """Test that private lists are excluded from sync data."""
         db = Database()
 
@@ -94,7 +94,7 @@ class TestDatabaseSyncFiltering:
         db.add_list(private_list)
 
         # Get sync data
-        sync_data = db.to_dict_for_sync()
+        sync_data = db.to_dict_for_device(set(db.lists))
 
         # Only shared list should be in sync data
         assert len(sync_data["lists"]) == 1
@@ -128,7 +128,7 @@ class TestDatabaseSyncFiltering:
         private_list2.private = True
         db.add_list(private_list2)
 
-        sync_data = db.to_dict_for_sync()
+        sync_data = db.to_dict_for_device(set(db.lists))
 
         assert len(sync_data["lists"]) == 0
 
@@ -152,14 +152,14 @@ class TestDatabaseSyncFiltering:
         db.set_active_list(private.id)
         unknown = db.focus_sessions[2]
         everyone = {shared.id, private.id, unknown.list_id}
-        for sent in (db.to_dict_for_sync(), db.to_dict_for_device(everyone)):
-            text = json.dumps(sent)
-            assert list(sent["lists"]) == [str(shared.id)]
-            assert sent["focus_sessions"] == [db.focus_sessions[0].to_dict()]
-            assert sent["active_list_id"] is None
-            for hidden in (private.id, *private.items, *(s.id for s in db.focus_sessions[1:])):
-                assert str(hidden) not in text
-            assert str(unknown.list_id) not in text
+        sent = db.to_dict_for_device(everyone)
+        text = json.dumps(sent)
+        assert list(sent["lists"]) == [str(shared.id)]
+        assert sent["focus_sessions"] == [db.focus_sessions[0].to_dict()]
+        assert sent["active_list_id"] is None
+        for hidden in (private.id, *private.items, *(s.id for s in db.focus_sessions[1:])):
+            assert str(hidden) not in text
+        assert str(unknown.list_id) not in text
 
     def test_a_list_not_for_a_device_is_not_told_by_its_id(self):
         db, shared, _private = self._with_sessions()
@@ -171,7 +171,7 @@ class TestDatabaseSyncFiltering:
     def test_the_sessions_of_a_list_shared_again_are_sent(self):
         db, shared, private = self._with_sessions()
         private.private = False
-        sent = db.to_dict_for_sync()
+        sent = db.to_dict_for_device(set(db.lists))
         assert sent["focus_sessions"] == [s.to_dict() for s in db.focus_sessions[:2]]
         assert set(sent["lists"]) == {str(shared.id), str(private.id)}
 

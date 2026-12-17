@@ -412,7 +412,7 @@ def test_the_application_answers_while_a_question_is_open_and_after_it(run, mana
         server = AsyncServer(host="127.0.0.1", port=0)
         with with_identity(server_module):
             await server.start(
-                get_sync_data=lambda: theirs,
+                get_sync_data=lambda _fingerprint: theirs,
                 on_sync_received=lambda *_: None,
                 may_sync=lambda _fingerprint: True,
             )
@@ -876,7 +876,9 @@ class TestASaveThatFails:
 class TestTheSyncDialog:
     @pytest.fixture
     def dialog(self, window, world):
-        dialog = SyncDialog(window, "pull", Database(), DeviceApprovals(world.storage))
+        dialog = SyncDialog(
+            window, "pull", Database(), DeviceApprovals(world.storage), world.storage
+        )
         dialog.host_edit.setText("192.0.2.7")
         dialog.port_spin.setValue(5364)
         # At the address is a device that was approved.

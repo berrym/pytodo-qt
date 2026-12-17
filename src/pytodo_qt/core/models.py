@@ -444,11 +444,7 @@ class Database:
             "focus_sessions": [s.to_dict() for s in self.focus_sessions],
         }
 
-    def to_dict_for_sync(self) -> dict[str, Any]:
-        """Convert to dictionary for sync, excluding private lists."""
-        return self._to_dict_of(set(self.lists))
-
-    def _to_dict_of(self, list_ids: set[UUID]) -> dict[str, Any]:
+    def to_dict_for_device(self, allowed_list_ids: set[UUID]) -> dict[str, Any]:
         """What another device is sent of these lists, the private ones
         among them left out.
 
@@ -456,8 +452,10 @@ class Database:
         included. A session of a list that is not on record is one of
         those: the list may have been a private one, here or on the
         device the session came from.
+
+        Which lists a device may have is decided in list_sharing.
         """
-        sent = {k: v for k, v in self.lists.items() if k in list_ids and not v.private}
+        sent = {k: v for k, v in self.lists.items() if k in allowed_list_ids and not v.private}
         active = self.active_list_id
         return {
             "schema_version": self.schema_version,
@@ -465,17 +463,6 @@ class Database:
             "lists": {str(k): v.to_dict() for k, v in sent.items()},
             "focus_sessions": [s.to_dict() for s in self.focus_sessions if s.list_id in sent],
         }
-
-    def to_dict_for_device(self, allowed_list_ids: set[UUID]) -> dict[str, Any]:
-        """Convert to dictionary for sync with a specific device.
-
-        Args:
-            allowed_list_ids: Set of list IDs that should be included
-
-        Returns:
-            Dictionary with only the allowed lists
-        """
-        return self._to_dict_of(allowed_list_ids)
 
     def to_json(self) -> str:
         """Serialize to JSON string."""

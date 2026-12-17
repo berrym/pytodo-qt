@@ -52,7 +52,7 @@ def world(tmp_path):
         devices=lambda: {
             device.name
             for device in storage.get_all_devices()
-            if plans.id in storage.get_syncable_list_ids_for_device(device.id)
+            if plans.id not in storage.get_withheld_list_ids(device.id)
         },
     )
     storage.close()
@@ -84,14 +84,18 @@ class TestGroupsOfAList:
             world.storage.set_groups_for_list(world.plans.id, {UUID(int=1)})
         assert world.storage.get_groups_for_list(world.plans.id) == {world.work.id}
 
-    def test_private_and_deleted_lists_go_to_no_device(self, world):
+    def test_a_private_list_goes_to_no_device(self, world):
         world.storage.set_groups_for_list(world.plans.id, None)
         world.plans.private = True
         world.storage.save_list(world.plans)
         assert world.devices() == set()
-        world.plans.private, world.plans.deleted = False, True
+
+    def test_a_deleted_list_goes_where_it_went_before(self, world):
+        """Otherwise it would stay there."""
+        before = world.devices()
+        world.plans.deleted = True
         world.storage.save_list(world.plans)
-        assert world.devices() == set()
+        assert world.devices() == before != set()
 
     def test_deleting_the_last_group(self, world):
         world.storage.delete_sync_group(world.work.id)

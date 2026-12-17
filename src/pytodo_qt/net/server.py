@@ -71,7 +71,7 @@ class AsyncServer:
     sync_lock_timeout: float = 5.0  # Timeout for acquiring sync lock
     _server: asyncio.Server | None = None
     _sessions: dict[tuple[str, int], ClientSession] = field(default_factory=dict)
-    _get_sync_data: Callable[[], bytes] | None = None
+    _get_sync_data: Callable[[str], bytes] | None = None
     _on_sync_received: Callable[[bytes, str], None] | None = None
     _on_client_connected: Callable[[str, str], None] | None = None
     _on_client_disconnected: Callable[[str], None] | None = None
@@ -84,7 +84,7 @@ class AsyncServer:
 
     async def start(
         self,
-        get_sync_data: Callable[[], bytes] | None = None,
+        get_sync_data: Callable[[str], bytes] | None = None,
         on_sync_received: Callable[[bytes, str], None] | None = None,
         on_client_connected: Callable[[str, str], None] | None = None,
         on_client_disconnected: Callable[[str], None] | None = None,
@@ -98,8 +98,10 @@ class AsyncServer:
                 Without it, none may.
             on_sync_refused: Callback when a device that may not sync asks
                 to (host, fingerprint)
-            get_sync_data: Callback to get current sync data as bytes
-            on_sync_received: Callback when sync data is received
+            get_sync_data: Callback to get what the device with this
+                fingerprint is sent
+            on_sync_received: Callback when sync data is received (data,
+                fingerprint)
             on_client_connected: Callback when client connects (address, fingerprint)
             on_client_disconnected: Callback when client disconnects
         """
@@ -401,7 +403,7 @@ class AsyncServer:
                 data = b"{}"
                 if self._get_sync_data:
                     try:
-                        data = self._get_sync_data()
+                        data = self._get_sync_data(session.peer_fingerprint or "")
                     except Exception as e:
                         logger.log.exception("Error getting sync data: %s", e)
 
@@ -563,7 +565,7 @@ class AsyncServer:
 async def start_server(
     host: str = "0.0.0.0",
     port: int = 5364,
-    get_sync_data: Callable[[], bytes] | None = None,
+    get_sync_data: Callable[[str], bytes] | None = None,
     on_sync_received: Callable[[bytes, str], None] | None = None,
 ) -> AsyncServer:
     """Create and start an async server."""

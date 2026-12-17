@@ -5,7 +5,6 @@ Dialog for synchronization operations.
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING
 
 from PyQt6.QtWidgets import (
@@ -22,6 +21,8 @@ from PyQt6.QtWidgets import (
 from qasync import asyncSlot
 
 from ...core.config import get_config
+from ...core.database import DatabaseStorage
+from ...core.list_sharing import data_for_device
 from ...core.logger import Logger
 from ...core.models import Database
 from ...net.client import AsyncClient
@@ -44,6 +45,7 @@ class SyncDialog(QDialog):
         operation: str = "pull",
         database: Database | None = None,
         approvals: DeviceApprovals | None = None,
+        storage: DatabaseStorage | None = None,
     ):
         """Initialize sync dialog.
 
@@ -52,10 +54,13 @@ class SyncDialog(QDialog):
             operation: "pull" or "push"
             database: Database instance for sync operations
             approvals: Which devices may sync. Without it, none may.
+            storage: Where it is kept which lists a device may have.
+                Without it, nothing can be pushed.
         """
         super().__init__(parent)
         self._operation = operation
         self._database = database
+        self._storage = storage
         self._approvals = approvals
         self._client = AsyncClient(self, may_sync=approvals.may_sync if approvals else None)
         self._sync_result: bytes | None = None
@@ -198,14 +203,14 @@ class SyncDialog(QDialog):
             self._report_failure(self.tr(f"Could not pull from {host}:{port}"), fingerprint)
 
     async def _do_push(self, host: str, port: int, fingerprint: str) -> None:
-        """Perform sync push operation (excludes private lists)."""
-        if self._database is None:
+        """Perform sync push operation."""
+        if self._database is None or self._storage is None:
             messages.warning(self, self.tr("Error"), self.tr("No database available for push"))
             return
 
         self.status_label.setText(self.tr(f"Pushing to {host}:{port}..."))
 
-        data = json.dumps(self._database.to_dict_for_sync()).encode("utf-8")
+        data = data_for_device(self._database, self._storage, fingerprint)
         success = await self._client.sync_push(host, port, data, fingerprint=fingerprint)
 
         if success:

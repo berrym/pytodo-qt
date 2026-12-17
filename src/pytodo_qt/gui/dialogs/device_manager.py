@@ -6,7 +6,6 @@ Dialog for managing known devices and sync groups.
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
@@ -36,6 +35,7 @@ from PyQt6.QtWidgets import (
 from qasync import asyncSlot
 
 from ...core.database import DatabaseStorage
+from ...core.list_sharing import data_for_device, merge_from_device
 from ...core.logger import Logger
 from ...core.models import Database, Device, create_sync_group
 from ...core.offline_queue import OfflineQueue
@@ -1202,11 +1202,11 @@ class DeviceManagerDialog(QDialog):
                 return
             merged_count = 0
             if pull_ok:
-                merged_count, _, _ = self._merge_sync_data(data, peer.name)
+                merged_count = self._merge_sync_data(data, peer.fingerprint, peer.name)
                 self.sync_data_received.emit(data)
 
-            # Push (excludes private lists)
-            push_data = json.dumps(self._database.to_dict_for_sync()).encode("utf-8")
+            # Push
+            push_data = self._get_sync_data(peer.fingerprint)
             push_ok = await self._client.sync_push(
                 peer.address, peer.port, push_data, fingerprint=peer.fingerprint
             )
@@ -1520,11 +1520,11 @@ class DeviceManagerDialog(QDialog):
                 return
             merged_count = 0
             if success:
-                merged_count, _, _ = self._merge_sync_data(data, device.name)
+                merged_count = self._merge_sync_data(data, peer.fingerprint, device.name)
                 self.sync_data_received.emit(data)
 
-            # Push (filtered by sync rules for this device)
-            push_data = self._get_sync_data_for_device(device)
+            # Push
+            push_data = self._get_sync_data(peer.fingerprint)
             push_success = await self._client.sync_push(
                 peer.address, peer.port, push_data, fingerprint=peer.fingerprint
             )
@@ -1719,11 +1719,11 @@ class DeviceManagerDialog(QDialog):
                     refused_by.append(device.name or peer.name)
                     continue
                 if pull_ok:
-                    self._merge_sync_data(data, device.name)
+                    self._merge_sync_data(data, peer.fingerprint, device.name)
                     self.sync_data_received.emit(data)
 
-                # Push (filtered by sync rules for this device)
-                push_data = self._get_sync_data_for_device(device)
+                # Push
+                push_data = self._get_sync_data(peer.fingerprint)
                 push_ok = await self._client.sync_push(
                     peer.address, peer.port, push_data, fingerprint=peer.fingerprint
                 )
@@ -2105,86 +2105,28 @@ class DeviceManagerDialog(QDialog):
                 return peer
         return None
 
-    def _get_sync_data_for_device(self, device: Device) -> bytes:
-        """Get sync data filtered for a specific device based on sync rules.
-
-        Args:
-            device: The target device
-
-        Returns:
-            JSON-encoded sync data filtered to lists that should sync to this device
-        """
+    def _get_sync_data(self, fingerprint: str) -> bytes:
+        """What the device with this fingerprint is sent."""
         if self._database is None or self._storage is None:
             return b"{}"
+        return data_for_device(self._database, self._storage, fingerprint)
 
-        # Get list IDs that should sync to this device
-        allowed_list_ids = self._storage.get_syncable_list_ids_for_device(device.id)
+    def _merge_sync_data(self, data: bytes, fingerprint: str, peer_name: str) -> int:
+        """Merge received sync data into local database.
 
-        # Generate filtered sync data
-        return json.dumps(self._database.to_dict_for_device(allowed_list_ids)).encode("utf-8")
-
-    def _merge_sync_data(self, data: bytes, peer_name: str = "") -> tuple[int, int, int]:
-        """Merge received sync data into local database."""
-        if self._database is None:
-            return 0, 0, 0
+        Returns:
+            How many items were merged
+        """
+        if self._database is None or self._storage is None:
+            return 0
 
         try:
-            remote_db = Database.from_dict(json.loads(data.decode("utf-8")))
-            merged = 0
-            local_newer = 0
-            identical = 0
-
-            for list_id, remote_list in remote_db.lists.items():
-                if list_id in self._database.lists:
-                    local_list = self._database.lists[list_id]
-                    # List-level metadata LWW
-                    if remote_list.updated_at > local_list.updated_at:
-                        if remote_list.name != local_list.name:
-                            local_list.name = self._database.resolve_name_collision(
-                                remote_list.name, peer_name
-                            )
-                        local_list.deleted = remote_list.deleted
-                        local_list.updated_at = remote_list.updated_at
-                        merged += 1
-                    for item_id, remote_item in remote_list.items.items():
-                        if item_id in local_list.items:
-                            local_item = local_list.items[item_id]
-                            if remote_item.updated_at > local_item.updated_at:
-                                local_list.items[item_id] = remote_item
-                                merged += 1
-                            elif remote_item.updated_at < local_item.updated_at:
-                                local_newer += 1
-                            elif remote_item.to_dict() != local_item.to_dict():
-                                local_list.items[item_id] = remote_item
-                                merged += 1
-                            else:
-                                identical += 1
-                        else:
-                            local_list.items[item_id] = remote_item
-                            merged += 1
-                else:
-                    remote_list.name = self._database.resolve_name_collision(
-                        remote_list.name, peer_name
-                    )
-                    self._database.lists[list_id] = remote_list
-                    merged += len(remote_list.items)
-
-            # Merge focus sessions (append-only)
-            import contextlib
-
-            local_session_ids = {s.id for s in self._database.focus_sessions}
-            for session in remote_db.focus_sessions:
-                if session.id not in local_session_ids:
-                    self._database.focus_sessions.append(session)
-                    if self._storage is not None:
-                        with contextlib.suppress(Exception):
-                            self._storage.save_focus_session(session)
-                    merged += 1
-
-            return merged, local_newer, identical
+            return merge_from_device(
+                self._database, self._storage, data, fingerprint, peer_name
+            ).merged
         except Exception as e:
             logger.log.exception("Error merging sync data: %s", e)
-            return 0, 0, 0
+            return 0
 
     def _populate_sync_group_menu(self) -> None:
         """Populate the sync group dropdown menu."""

@@ -6,7 +6,6 @@ Refactored main window using modular components.
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 import time
 from collections.abc import Callable
@@ -47,6 +46,7 @@ from PyQt6.QtWidgets import (
 from ..core import settings
 from ..core.config import get_config, get_config_manager
 from ..core.database import DatabaseStorage
+from ..core.list_sharing import MergeCounts, data_for_device, merge_from_device
 from ..core.logger import Logger
 from ..core.meeting_link import detect_meeting_link
 from ..core.models import Database, Device, PendingSync, TodoItem, TodoList
@@ -1919,7 +1919,7 @@ class MainWindow(QMainWindow):
             pull_ok = pull_result.success
             if pull_ok:
                 _, _, _, changed = self._merge_sync_data_internal(
-                    pull_result.data, device.name or peer.hostname
+                    pull_result.data, device.fingerprint, device.name or peer.hostname
                 )
                 self._record_unseen_changes(changed)
 
@@ -1934,11 +1934,7 @@ class MainWindow(QMainWindow):
                 self.status_bar_widget.set_sync_status("error")
                 return
 
-            # Push (filtered by sync rules)
-            allowed_list_ids = self._storage.get_syncable_list_ids_for_device(device.id)
-            push_data = json.dumps(self._database.to_dict_for_device(allowed_list_ids)).encode(
-                "utf-8"
-            )
+            push_data = data_for_device(self._database, self._storage, device.fingerprint)
             push_op = create_push_operation(
                 peer.address,
                 peer.port,
@@ -2023,10 +2019,7 @@ class MainWindow(QMainWindow):
             peer_label = device.name or device.fingerprint[:19]
             try:
                 self.status_bar_widget.set_sync_status("syncing")
-                allowed_list_ids = self._storage.get_syncable_list_ids_for_device(device.id)
-                push_data = json.dumps(self._database.to_dict_for_device(allowed_list_ids)).encode(
-                    "utf-8"
-                )
+                push_data = data_for_device(self._database, self._storage, device.fingerprint)
                 push_op = create_push_operation(
                     peer.address,
                     peer.port,
@@ -2107,7 +2100,7 @@ class MainWindow(QMainWindow):
                 pull_ok = pull_result.success
                 if pull_ok:
                     _, _, _, changed = self._merge_sync_data_internal(
-                        pull_result.data, device.name or peer.hostname
+                        pull_result.data, device.fingerprint, device.name or peer.hostname
                     )
                     self._record_unseen_changes(changed)
 
@@ -2122,11 +2115,7 @@ class MainWindow(QMainWindow):
                     self.status_bar_widget.set_sync_status("error")
                     continue
 
-                # Push (filtered by sync rules)
-                allowed_list_ids = self._storage.get_syncable_list_ids_for_device(device.id)
-                push_data = json.dumps(self._database.to_dict_for_device(allowed_list_ids)).encode(
-                    "utf-8"
-                )
+                push_data = data_for_device(self._database, self._storage, device.fingerprint)
                 push_op = create_push_operation(
                     peer.address,
                     peer.port,
@@ -2215,9 +2204,9 @@ class MainWindow(QMainWindow):
         self._refresh_ui(background=True)
         self._auto_scheduler.notify_change()
 
-    def _get_sync_data(self) -> bytes:
-        """Get database as bytes for sync (excludes private lists)."""
-        return json.dumps(self._database.to_dict_for_sync()).encode("utf-8")
+    def _get_sync_data(self, peer_fingerprint: str) -> bytes:
+        """What a device that pulls is sent."""
+        return data_for_device(self._database, self._storage, peer_fingerprint)
 
     def _on_sync_received(self, data: bytes, peer_fingerprint: str = "") -> None:
         """Handle received sync data from incoming push."""
@@ -2229,10 +2218,11 @@ class MainWindow(QMainWindow):
                 if device:
                     peer_name = device.name
             merged, local_newer, identical, changed = self._merge_sync_data_internal(
-                data, peer_name
+                data, peer_fingerprint, peer_name
             )
             self._record_unseen_changes(changed)
-            if merged > 0:
+            # A new list without items is a change, though no item was merged.
+            if merged > 0 or changed:
                 from ..core.models import advance_all_overdue_recurring
 
                 advance_all_overdue_recurring(self._database)
@@ -2250,83 +2240,17 @@ class MainWindow(QMainWindow):
             self.status_bar_widget.set_sync_status("error")
             logger.log.exception("Error processing sync data: %s", e)
 
-    def _record_unseen_changes(self, changed_list_ids: set[UUID]) -> None:
+    def _record_unseen_changes(self, changed_list_ids: frozenset[UUID]) -> None:
         """Record lists with unviewed sync changes, excluding the active list."""
         self._unseen_changes |= changed_list_ids
         if self._database.active_list_id:
             self._unseen_changes.discard(self._database.active_list_id)
 
     def _merge_sync_data_internal(
-        self, data: bytes, peer_name: str = ""
-    ) -> tuple[int, int, int, set[UUID]]:
-        """Internal merge logic.
-
-        Returns:
-            (merged_count, local_newer_count, identical_count, changed_list_ids)
-        """
-        from ..core.models import keep_recurrence_day
-
-        remote_db = Database.from_dict(json.loads(data.decode("utf-8")))
-        merged_count = 0
-        local_newer_count = 0
-        identical_count = 0
-        changed_list_ids: set[UUID] = set()
-
-        for list_id, remote_list in remote_db.lists.items():
-            if list_id in self._database.lists:
-                local_list = self._database.lists[list_id]
-                # List-level metadata LWW
-                if remote_list.updated_at > local_list.updated_at:
-                    if remote_list.name != local_list.name:
-                        local_list.name = self._database.resolve_name_collision(
-                            remote_list.name, peer_name
-                        )
-                    local_list.deleted = remote_list.deleted
-                    local_list.updated_at = remote_list.updated_at
-                    merged_count += 1
-                    changed_list_ids.add(list_id)
-                for item_id, remote_item in remote_list.items.items():
-                    if item_id in local_list.items:
-                        local_item = local_list.items[item_id]
-                        keep_recurrence_day(local_item, remote_item)
-                        if remote_item.updated_at > local_item.updated_at:
-                            local_list.items[item_id] = remote_item
-                            merged_count += 1
-                            changed_list_ids.add(list_id)
-                        elif remote_item.updated_at < local_item.updated_at:
-                            local_newer_count += 1
-                        elif remote_item.to_dict() != local_item.to_dict():
-                            # Same timestamp but different data (e.g. new fields
-                            # from schema upgrade) — adopt remote version
-                            local_list.items[item_id] = remote_item
-                            merged_count += 1
-                            changed_list_ids.add(list_id)
-                        else:
-                            identical_count += 1
-                    else:
-                        local_list.items[item_id] = remote_item
-                        merged_count += 1
-                        changed_list_ids.add(list_id)
-            else:
-                remote_list.name = self._database.resolve_name_collision(
-                    remote_list.name, peer_name
-                )
-                self._database.lists[list_id] = remote_list
-                merged_count += len(remote_list.items)
-                changed_list_ids.add(list_id)
-
-        # Merge focus sessions (append-only — unique by UUID)
-        import contextlib
-
-        local_session_ids = {s.id for s in self._database.focus_sessions}
-        for session in remote_db.focus_sessions:
-            if session.id not in local_session_ids:
-                self._database.focus_sessions.append(session)
-                with contextlib.suppress(Exception):
-                    self._storage.save_focus_session(session)
-                merged_count += 1
-
-        return merged_count, local_newer_count, identical_count, changed_list_ids
+        self, data: bytes, fingerprint: str, peer_name: str = ""
+    ) -> MergeCounts:
+        """Merge what the device with this fingerprint sent."""
+        return merge_from_device(self._database, self._storage, data, fingerprint, peer_name)
 
     def _load_database(self) -> None:
         """Load the database from SQLite."""
@@ -4916,15 +4840,11 @@ class MainWindow(QMainWindow):
                     continue
                 if pull_result.success:
                     _, _, _, changed = self._merge_sync_data_internal(
-                        pull_result.data, device.name or peer.hostname
+                        pull_result.data, device.fingerprint, device.name or peer.hostname
                     )
                     self._record_unseen_changes(changed)
 
-                # Push (filtered by sync rules)
-                allowed_list_ids = self._storage.get_syncable_list_ids_for_device(device.id)
-                push_data = json.dumps(self._database.to_dict_for_device(allowed_list_ids)).encode(
-                    "utf-8"
-                )
+                push_data = data_for_device(self._database, self._storage, device.fingerprint)
                 push_op = create_push_operation(
                     peer.address,
                     peer.port,
@@ -5066,7 +4986,7 @@ class MainWindow(QMainWindow):
                     self._approvals.seen(fingerprint, f"{host}:{port}")
                     dev = self._storage.get_device_by_fingerprint(fingerprint)
                     merged, local_newer, _, changed = self._merge_sync_data_internal(
-                        result.data, (dev.name if dev else "") or host
+                        result.data, fingerprint, (dev.name if dev else "") or host
                     )
                     self._record_unseen_changes(changed)
                     self._save_database()
@@ -5109,8 +5029,7 @@ class MainWindow(QMainWindow):
         asyncio.ensure_future(do_pull())
 
     def _do_sync_push(self, host: str, port: int, fingerprint: str) -> None:
-        """Perform sync push to the device found at the specified host
-        (excludes private lists)."""
+        """Perform sync push to the device found at the specified host."""
         name = announced(fingerprint)[0] or host
 
         async def do_push():
@@ -5119,7 +5038,7 @@ class MainWindow(QMainWindow):
             self.status_bar_widget.set_sync_status("syncing")
             try:
                 logger.log.debug("Menu push: connecting to %s:%d", host, port)
-                data = json.dumps(self._database.to_dict_for_sync()).encode("utf-8")
+                data = data_for_device(self._database, self._storage, fingerprint)
                 push_op = create_push_operation(host, port, data, fingerprint=fingerprint)
                 result = await self._sync_queue.execute(push_op)
                 if result.success:
@@ -5150,7 +5069,11 @@ class MainWindow(QMainWindow):
     def _on_sync_pull(self) -> None:
         """Handle sync pull action."""
         dialog = SyncDialog(
-            self, operation="pull", database=self._database, approvals=self._approvals
+            self,
+            operation="pull",
+            database=self._database,
+            approvals=self._approvals,
+            storage=self._storage,
         )
         if dialog.exec() == SyncDialog.DialogCode.Accepted:
             fingerprint = dialog.get_peer_fingerprint()
@@ -5158,18 +5081,18 @@ class MainWindow(QMainWindow):
                 self._approvals.seen(fingerprint, dialog.get_last_address())
 
             result = dialog.get_sync_result()
-            if result:
-                peer_name = ""
-                if fingerprint:
-                    dev = self._storage.get_device_by_fingerprint(fingerprint)
-                    if dev:
-                        peer_name = dev.name
-                self._merge_sync_data(result, peer_name)
+            if result and fingerprint:
+                dev = self._storage.get_device_by_fingerprint(fingerprint)
+                self._merge_sync_data(result, fingerprint, dev.name if dev else "")
 
     def _on_sync_push(self) -> None:
         """Handle sync push action."""
         dialog = SyncDialog(
-            self, operation="push", database=self._database, approvals=self._approvals
+            self,
+            operation="push",
+            database=self._database,
+            approvals=self._approvals,
+            storage=self._storage,
         )
         if dialog.exec() == SyncDialog.DialogCode.Accepted:
             fingerprint = dialog.get_peer_fingerprint()
@@ -5178,11 +5101,11 @@ class MainWindow(QMainWindow):
 
             self.status_bar_widget.set_sync_status("success")
 
-    def _merge_sync_data(self, data: bytes, peer_name: str = "") -> None:
+    def _merge_sync_data(self, data: bytes, fingerprint: str, peer_name: str = "") -> None:
         """Merge received sync data into local database."""
         try:
             merged, local_newer, identical, changed = self._merge_sync_data_internal(
-                data, peer_name
+                data, fingerprint, peer_name
             )
             self._record_unseen_changes(changed)
             self._reconcile_board_columns()

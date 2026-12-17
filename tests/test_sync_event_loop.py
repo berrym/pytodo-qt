@@ -37,7 +37,7 @@ def test_a_sync(run):
         server = AsyncServer(host="127.0.0.1", port=0)
         with with_identity(server_module):
             await server.start(
-                get_sync_data=lambda: theirs,
+                get_sync_data=lambda _fingerprint: theirs,
                 on_sync_received=lambda data, _fingerprint: received.append(data),
                 may_sync=lambda _fingerprint: True,
             )

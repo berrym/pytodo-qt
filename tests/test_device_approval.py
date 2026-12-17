@@ -119,7 +119,7 @@ async def serving(may_sync, key=THERE, data=b'{"lists": {}}'):
     """A running server, and what reached it."""
     seen = SimpleNamespace(asked=0, received=[], refused=[], connected=[], port=0)
 
-    def answer():
+    def answer(_fingerprint):
         seen.asked += 1
         return data
 
@@ -931,9 +931,9 @@ class TestAnAddressThatIsTypedIn:
     @pytest.mark.parametrize("operation", ["pull", "push"])
     @pytest.mark.parametrize("choice", ["Approve", "Not Now", "Block"])
     async def test_it_asks_who_is_there_first(
-        self, qtbot, approvals, database, announce, answer, operation, choice
+        self, qtbot, approvals, storage, database, announce, answer, operation, choice
     ):
-        dialog = SyncDialog(None, operation, database, approvals)
+        dialog = SyncDialog(None, operation, database, approvals, storage)
         qtbot.addWidget(dialog)
         answer.choose(choice)
         async with serving(yes) as there:
@@ -950,7 +950,7 @@ class TestAnAddressThatIsTypedIn:
         self, qtbot, approvals, storage, database, announce, answer, operation
     ):
         known(storage, "normal", approved=True)
-        dialog = SyncDialog(None, operation, database, approvals)
+        dialog = SyncDialog(None, operation, database, approvals, storage)
         qtbot.addWidget(dialog)
         async with serving(lambda _fingerprint: False) as there:
             dialog.host_edit.setText("127.0.0.1")

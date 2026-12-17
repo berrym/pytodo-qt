@@ -1771,25 +1771,22 @@ class DatabaseStorage:
         )
         return [UUID(row["list_id"]) for row in cursor]
 
-    def get_syncable_list_ids_for_device(self, device_id: UUID) -> set[UUID]:
-        """Get list IDs that should sync to a specific device.
+    def get_withheld_list_ids(self, device_id: UUID) -> set[UUID]:
+        """Get the IDs of the lists that do not sync with a device.
 
-        A list syncs to a device if it is not private, and it either syncs
-        with every device or with a group the device is in.
-
-        Returns:
-            Set of list IDs that should sync to this device
+        A list does not if it is private, or if it syncs with groups only
+        and the device is in none of them. Deleted lists follow the same
+        rule: a device that has the list has to learn that it was deleted.
         """
         cursor = self.connection.execute(
             """
-            SELECT id FROM lists
-            WHERE private = 0 AND deleted = 0 AND (
-                id NOT IN (SELECT list_id FROM selected_group_lists)
-                OR id IN (
-                    SELECT lr.list_id FROM list_sync_rules lr
-                    JOIN device_groups dg ON dg.group_id = lr.group_id
-                    WHERE dg.device_id = ?
-                )
+            SELECT id FROM lists WHERE private != 0
+            UNION
+            SELECT list_id FROM selected_group_lists
+            WHERE list_id NOT IN (
+                SELECT lr.list_id FROM list_sync_rules lr
+                JOIN device_groups dg ON dg.group_id = lr.group_id
+                WHERE dg.device_id = ?
             )
             """,
             (str(device_id),),

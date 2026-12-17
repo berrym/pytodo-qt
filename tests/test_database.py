@@ -386,7 +386,7 @@ class TestWebAddedIds:
         db, item = self._db_with_an_item()
         db.web_added_ids = {item.id: 1795000000000}
         allowed = set(db.lists)
-        for shared in (db.to_dict(), db.to_dict_for_sync(), db.to_dict_for_device(allowed)):
+        for shared in (db.to_dict(), db.to_dict_for_device(allowed)):
             assert "web_added_ids" not in shared
             assert str(1795000000000) not in str(shared)
 
@@ -500,7 +500,7 @@ class TestWebChangeIds:
         db, first, _second = self._db()
         db.web_change_ids = {first.id: ["a-change-of-the-page"]}
         allowed = set(db.lists)
-        for shared in (db.to_dict(), db.to_dict_for_sync(), db.to_dict_for_device(allowed)):
+        for shared in (db.to_dict(), db.to_dict_for_device(allowed)):
             assert "web_change_ids" not in shared
             assert "a-change-of-the-page" not in str(shared)
 

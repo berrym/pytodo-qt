@@ -35,6 +35,7 @@ Approval by a person: nothing is sent to a device, and nothing is taken from it,
 - A blocked device is refused in the same way, without a notice. It is not told that it is blocked.
 - "Trusted" devices are approved ones that may also sync by themselves.
 - Another key is another device: the approval does not pass to a new fingerprint.
+- An approved device gets and changes only the lists that sync with it. What it sends of a private list, or of one for groups it is not in, is left out, and it is not told so. An item or a focus session it sends under another list than the one it belongs to here is left out too. `core/list_sharing.py` decides this for every sync.
 
 Versions up to 0.3.11b8 recorded every device that connected as "Normal". Such a device is asked about once.
 

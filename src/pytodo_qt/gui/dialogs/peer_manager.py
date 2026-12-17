@@ -5,7 +5,6 @@ Dialog for managing discovered peers and connections.
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
@@ -27,6 +26,7 @@ from PyQt6.QtWidgets import (
 from qasync import asyncSlot
 
 from ...core.database import DatabaseStorage
+from ...core.list_sharing import data_for_device, merge_from_device
 from ...core.logger import Logger
 from ...core.models import Database
 from ...net.client import AsyncClient
@@ -299,13 +299,13 @@ class PeerManagerDialog(QDialog):
                 self._approvals.show_refused(self, peer.name)
                 return
             if pull_success:
-                merged_count, local_newer, _ = self._merge_sync_data(data, peer.name)
+                merged_count, local_newer = self._merge_sync_data(data, peer.fingerprint, peer.name)
                 self.sync_data_received.emit(data)
 
-            # Then, push to peer (excludes private lists)
-            if self._database is not None:
+            # Then, push to peer
+            if self._database is not None and self._storage is not None:
                 self._set_busy(True, f"Pushing to {peer.name}...")
-                push_data = json.dumps(self._database.to_dict_for_sync()).encode("utf-8")
+                push_data = data_for_device(self._database, self._storage, peer.fingerprint)
                 logger.log.debug("Calling client.sync_push(%s, %d)", peer.address, peer.port)
                 push_success = await self._client.sync_push(
                     peer.address, peer.port, push_data, fingerprint=peer.fingerprint
@@ -371,79 +371,28 @@ class PeerManagerDialog(QDialog):
         finally:
             self._set_busy(False)
 
-    def _merge_sync_data(self, data: bytes, peer_name: str = "") -> tuple[int, int, int]:
+    def _merge_sync_data(self, data: bytes, fingerprint: str, peer_name: str) -> tuple[int, int]:
         """Merge received sync data into local database.
 
         Returns:
-            Tuple of (merged_count, local_newer_count, identical_count)
+            Tuple of (merged_count, local_newer_count)
         """
-        if self._database is None:
+        if self._database is None or self._storage is None:
             logger.log.warning("No database available for merge")
-            return 0, 0, 0
+            return 0, 0
 
         try:
-            remote_db = Database.from_dict(json.loads(data.decode("utf-8")))
-            merged_count = 0
-            local_newer_count = 0
-            identical_count = 0
-
-            for list_id, remote_list in remote_db.lists.items():
-                if list_id in self._database.lists:
-                    local_list = self._database.lists[list_id]
-                    # List-level metadata LWW
-                    if remote_list.updated_at > local_list.updated_at:
-                        if remote_list.name != local_list.name:
-                            local_list.name = self._database.resolve_name_collision(
-                                remote_list.name, peer_name
-                            )
-                        local_list.deleted = remote_list.deleted
-                        local_list.updated_at = remote_list.updated_at
-                        merged_count += 1
-                    for item_id, remote_item in remote_list.items.items():
-                        if item_id in local_list.items:
-                            local_item = local_list.items[item_id]
-                            if remote_item.updated_at > local_item.updated_at:
-                                local_list.items[item_id] = remote_item
-                                merged_count += 1
-                            elif remote_item.updated_at < local_item.updated_at:
-                                local_newer_count += 1
-                            elif remote_item.to_dict() != local_item.to_dict():
-                                local_list.items[item_id] = remote_item
-                                merged_count += 1
-                            else:
-                                identical_count += 1
-                        else:
-                            local_list.items[item_id] = remote_item
-                            merged_count += 1
-                else:
-                    remote_list.name = self._database.resolve_name_collision(
-                        remote_list.name, peer_name
-                    )
-                    self._database.lists[list_id] = remote_list
-                    merged_count += len(remote_list.items)
-
-            # Merge focus sessions (append-only)
-            import contextlib
-
-            local_session_ids = {s.id for s in self._database.focus_sessions}
-            for session in remote_db.focus_sessions:
-                if session.id not in local_session_ids:
-                    self._database.focus_sessions.append(session)
-                    if self._storage is not None:
-                        with contextlib.suppress(Exception):
-                            self._storage.save_focus_session(session)
-                    merged_count += 1
-
+            counts = merge_from_device(self._database, self._storage, data, fingerprint, peer_name)
             logger.log.info(
                 "Merge result: %d merged, %d local newer, %d identical",
-                merged_count,
-                local_newer_count,
-                identical_count,
+                counts.merged,
+                counts.local_newer,
+                counts.identical,
             )
-            return merged_count, local_newer_count, identical_count
+            return counts.merged, counts.local_newer
         except Exception as e:
             logger.log.exception("Error merging sync data: %s", e)
-            return 0, 0, 0
+            return 0, 0
 
     @asyncSlot()
     async def _on_manual_connect(self) -> None:

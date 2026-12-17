@@ -326,6 +326,8 @@ pytodo-qt uses a secure peer-to-peer protocol for syncing between instances:
 
 To sync two devices for the first time, start the sync on one of them and approve the other there. The other one then shows a notice: approve the first one in it, and sync again. Both show the fingerprints of the two devices; approve only if they are the same on both. A device you block is refused without a notice. To change your mind, open the Device Manager in the Sync menu.
 
+A private list, and a list set to sync with groups another device is not in, is neither sent to that device nor changed by it, whichever of the two started the sync. These settings are not synced: a device that already has a list keeps its copy.
+
 Identity keys are stored in your system keyring (GNOME Keyring, macOS Keychain, Windows Credential Locker).
 
 ## Development

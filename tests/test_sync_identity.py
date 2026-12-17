@@ -47,7 +47,7 @@ class Peer:
         self.asked = 0
         self.received: list[bytes] = []
 
-    def answer(self) -> bytes:
+    def answer(self, _fingerprint: str) -> bytes:
         self.asked += 1
         return b'{"lists": {}}'
 
@@ -166,7 +166,8 @@ class TestTheDeviceThatWasMeant:
         anna = Device(fingerprint=ANNA.fingerprint(), name="Anna", trust_level="trusted")
         storage = MagicMock()
         storage.get_all_devices.return_value = [anna]
-        storage.get_syncable_list_ids_for_device.return_value = {lst.id}
+        storage.get_device_by_fingerprint.return_value = anna
+        storage.get_withheld_list_ids.return_value = set()
         queue = SyncQueue(client_with(BEN))
         await queue.start()
         window = SimpleNamespace(

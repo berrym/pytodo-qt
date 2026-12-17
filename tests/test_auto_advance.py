@@ -1257,7 +1257,8 @@ class TestTheDayOfTheMonthInSync:
         sent.update(changes)
         window = MagicMock()
         window._database = here
-        MainWindow._merge_sync_data_internal(window, json.dumps(data).encode(), "Old")
+        window._storage.get_withheld_list_ids.return_value = set()
+        MainWindow._merge_sync_data_internal(window, json.dumps(data).encode(), "old-key", "Old")
         merged = todo_list.items[local.id]
         assert merged.reminder == changes.get("reminder", local.reminder)
         return merged

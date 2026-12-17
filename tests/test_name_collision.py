@@ -93,6 +93,7 @@ class TestMergeNameCollision:
         window._save_database = MagicMock()
         window._refresh_ui = MagicMock()
         window._storage = MagicMock()
+        window._storage.get_withheld_list_ids.return_value = set()
         window.status_bar_widget = MagicMock()
         # Route _resolve_active_list_if_unset through the real class method
         # so tests that drive _refresh_ui exercise the actual resolver
@@ -116,7 +117,9 @@ class TestMergeNameCollision:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "Mac")
+        merged, _, _, _ = MainWindow._merge_sync_data_internal(
+            window, remote_data, "mac-key", "Mac"
+        )
 
         assert merged == 1
         # List should keep original name
@@ -138,7 +141,9 @@ class TestMergeNameCollision:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "Mac")
+        merged, _, _, _ = MainWindow._merge_sync_data_internal(
+            window, remote_data, "mac-key", "Mac"
+        )
 
         assert merged == 1
         added = db.get_list(remote_list.id)
@@ -158,7 +163,7 @@ class TestMergeNameCollision:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        MainWindow._merge_sync_data_internal(window, remote_data)
+        MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         added = db.get_list(remote_list.id)
         assert added is not None
@@ -188,7 +193,9 @@ class TestMergeNameCollision:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "Mac")
+        merged, _, _, _ = MainWindow._merge_sync_data_internal(
+            window, remote_data, "mac-key", "Mac"
+        )
 
         assert merged == 1  # New item added
         # Name should NOT be changed — same UUID means same list
@@ -210,7 +217,7 @@ class TestMergeNameCollision:
         data1 = json.dumps(remote_db1.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        MainWindow._merge_sync_data_internal(window, data1, "Mac")
+        MainWindow._merge_sync_data_internal(window, data1, "mac-key", "Mac")
 
         # Now db has "Shopping" and "Shopping (from Mac)"
         # Second remote list with same name
@@ -219,7 +226,7 @@ class TestMergeNameCollision:
         remote_db2.add_list(remote_list2)
         data2 = json.dumps(remote_db2.to_dict()).encode("utf-8")
 
-        MainWindow._merge_sync_data_internal(window, data2, "Mac")
+        MainWindow._merge_sync_data_internal(window, data2, "mac-key", "Mac")
 
         added2 = db.get_list(remote_list2.id)
         assert added2 is not None
@@ -259,7 +266,7 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data)
+        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         assert merged >= 1
         assert local_list.deleted is True
@@ -282,7 +289,7 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data)
+        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         assert merged >= 1
         assert local_list.deleted is False
@@ -304,7 +311,7 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data)
+        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         assert merged >= 1
         assert local_list.name == "Groceries"
@@ -328,7 +335,9 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "Mac")
+        merged, _, _, _ = MainWindow._merge_sync_data_internal(
+            window, remote_data, "mac-key", "Mac"
+        )
 
         assert merged >= 1
         assert local_list.name == "Groceries (from Mac)"
@@ -350,7 +359,7 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        MainWindow._merge_sync_data_internal(window, remote_data)
+        MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         assert local_list.updated_at > original_ts
         assert local_list.updated_at == remote_list.updated_at
@@ -375,7 +384,7 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        _, local_newer, _, _ = MainWindow._merge_sync_data_internal(window, remote_data)
+        _, local_newer, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         assert local_list.name == "Shopping"
         assert local_list.deleted is False
@@ -395,7 +404,7 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        MainWindow._merge_sync_data_internal(window, remote_data)
+        MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         assert local_list.name == "Shopping"
 
@@ -421,7 +430,7 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data)
+        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         assert merged >= 1
         assert local_list.items[item.id].reminder == "Oat Milk"
@@ -450,7 +459,7 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data)
+        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         assert merged >= 2  # List metadata + item
         assert local_list.deleted is True
@@ -474,7 +483,7 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        MainWindow._merge_sync_data_internal(window, remote_data)
+        MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         # Name unchanged, should NOT get collision suffix
         assert local_list.name == "Shopping"
@@ -500,7 +509,7 @@ class TestMergeListMetadataLWW:
 
         window = self._make_merge_window(db)
         window._config.database.active_list = "Shopping"
-        MainWindow._merge_sync_data_internal(window, remote_data)
+        MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
         MainWindow._refresh_ui(window)
 
         assert active_list.deleted is True
@@ -524,7 +533,7 @@ class TestMergeListMetadataLWW:
 
         window = self._make_merge_window(db)
         window._config.database.active_list = "Shopping"
-        MainWindow._merge_sync_data_internal(window, remote_data)
+        MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
         MainWindow._refresh_ui(window)
 
         assert only_list.deleted is True
@@ -553,7 +562,7 @@ class TestMergeListMetadataLWW:
         window = self._make_merge_window(db)
         window._config.database.active_list = "My Tasks"
 
-        MainWindow._merge_sync_data_internal(window, remote_data)
+        MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
         assert db.active_list_id is None  # merge alone does not select
 
         MainWindow._refresh_ui(window)
@@ -582,7 +591,7 @@ class TestMergeListMetadataLWW:
         window = self._make_merge_window(db)
         window._config.database.active_list = "Gamma"  # no such list
 
-        MainWindow._merge_sync_data_internal(window, remote_data)
+        MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
         MainWindow._refresh_ui(window)
 
         assert db.active_list_id == remote_a.id

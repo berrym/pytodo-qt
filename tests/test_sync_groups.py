@@ -783,11 +783,8 @@ class TestListSyncRulesLogic:
         storage.save_list(lst)
 
         # No rules - should sync to both devices
-        syncable1 = storage.get_syncable_list_ids_for_device(device1.id)
-        syncable2 = storage.get_syncable_list_ids_for_device(device2.id)
-
-        assert lst.id in syncable1
-        assert lst.id in syncable2
+        assert lst.id not in storage.get_withheld_list_ids(device1.id)
+        assert lst.id not in storage.get_withheld_list_ids(device2.id)
 
     def test_list_with_rules_only_syncs_to_group_devices(self, storage):
         """Test lists with rules only sync to devices in those groups."""
@@ -808,11 +805,8 @@ class TestListSyncRulesLogic:
         storage.set_groups_for_list(lst.id, {group.id})
 
         # Check filtering
-        syncable_in_group = storage.get_syncable_list_ids_for_device(device_in_group.id)
-        syncable_not_in_group = storage.get_syncable_list_ids_for_device(device_not_in_group.id)
-
-        assert lst.id in syncable_in_group
-        assert lst.id not in syncable_not_in_group
+        assert lst.id not in storage.get_withheld_list_ids(device_in_group.id)
+        assert lst.id in storage.get_withheld_list_ids(device_not_in_group.id)
 
     def test_private_list_never_syncs(self, storage):
         """Test private lists never sync to any device."""
@@ -823,9 +817,7 @@ class TestListSyncRulesLogic:
         storage.save_device(device)
         storage.save_list(lst)
 
-        syncable = storage.get_syncable_list_ids_for_device(device.id)
-
-        assert lst.id not in syncable
+        assert lst.id in storage.get_withheld_list_ids(device.id)
 
     def test_list_with_multiple_group_rules(self, storage):
         """Test list with rules for multiple groups."""
@@ -851,12 +843,12 @@ class TestListSyncRulesLogic:
         storage.set_groups_for_list(lst.id, {group1.id, group2.id})
 
         # Both device1 and device2 should get it, but not device3
-        assert lst.id in storage.get_syncable_list_ids_for_device(device1.id)
-        assert lst.id in storage.get_syncable_list_ids_for_device(device2.id)
-        assert lst.id not in storage.get_syncable_list_ids_for_device(device3.id)
+        assert lst.id not in storage.get_withheld_list_ids(device1.id)
+        assert lst.id not in storage.get_withheld_list_ids(device2.id)
+        assert lst.id in storage.get_withheld_list_ids(device3.id)
 
-    def test_deleted_list_not_synced(self, storage):
-        """Test deleted lists are not synced."""
+    def test_deleted_list_is_synced(self, storage):
+        """Test that a device learns that a list was deleted."""
         device = create_device("fp1", "Device")
         lst = create_todo_list("Deleted List")
         lst.deleted = True
@@ -864,9 +856,7 @@ class TestListSyncRulesLogic:
         storage.save_device(device)
         storage.save_list(lst)
 
-        syncable = storage.get_syncable_list_ids_for_device(device.id)
-
-        assert lst.id not in syncable
+        assert lst.id not in storage.get_withheld_list_ids(device.id)
 
 
 class TestDatabaseToDeviceDict:
