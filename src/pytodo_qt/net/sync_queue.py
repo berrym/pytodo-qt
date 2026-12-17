@@ -64,6 +64,7 @@ class SyncOperation:
     host: str = ""
     port: int = 5364
     data: bytes = b""  # For push operations
+    fingerprint: str | None = None  # The device it has to be, see AsyncClient.connect()
     device_id: UUID | None = None  # Associated device (optional)
     list_ids: list[UUID] = field(default_factory=list)  # Specific lists (optional)
     max_retries: int = 3
@@ -270,7 +271,9 @@ class SyncQueue(QObject):
         """Execute a single sync operation."""
         try:
             if operation.operation_type == SyncOperationType.PULL:
-                success, data = await self._client.sync_pull(operation.host, operation.port)
+                success, data = await self._client.sync_pull(
+                    operation.host, operation.port, fingerprint=operation.fingerprint
+                )
                 if success:
                     return SyncResult(success=True, data=data, status=SyncStatus.SUCCESS)
                 busy = self._client.get_last_busy_response()
@@ -293,7 +296,10 @@ class SyncQueue(QObject):
 
             elif operation.operation_type == SyncOperationType.PUSH:
                 success = await self._client.sync_push(
-                    operation.host, operation.port, operation.data
+                    operation.host,
+                    operation.port,
+                    operation.data,
+                    fingerprint=operation.fingerprint,
                 )
                 if success:
                     return SyncResult(success=True, status=SyncStatus.SUCCESS)
@@ -333,6 +339,7 @@ def create_push_operation(
     data: bytes,
     device_id: UUID | None = None,
     list_ids: list[UUID] | None = None,
+    fingerprint: str | None = None,
 ) -> SyncOperation:
     """Create a push sync operation."""
     return SyncOperation(
@@ -340,6 +347,7 @@ def create_push_operation(
         host=host,
         port=port,
         data=data,
+        fingerprint=fingerprint,
         device_id=device_id,
         list_ids=list_ids or [],
     )
@@ -350,12 +358,14 @@ def create_pull_operation(
     port: int,
     device_id: UUID | None = None,
     list_ids: list[UUID] | None = None,
+    fingerprint: str | None = None,
 ) -> SyncOperation:
     """Create a pull sync operation."""
     return SyncOperation(
         operation_type=SyncOperationType.PULL,
         host=host,
         port=port,
+        fingerprint=fingerprint,
         device_id=device_id,
         list_ids=list_ids or [],
     )

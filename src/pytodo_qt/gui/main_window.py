@@ -1933,7 +1933,9 @@ class MainWindow(QMainWindow):
             self.status_bar_widget.set_sync_status("syncing")
 
             # Pull first
-            pull_op = create_pull_operation(peer.address, peer.port, device_id=device.id)
+            pull_op = create_pull_operation(
+                peer.address, peer.port, device_id=device.id, fingerprint=device.fingerprint
+            )
             pull_result = await self._sync_queue.execute(pull_op)
             pull_ok = pull_result.success
             if pull_ok:
@@ -1956,7 +1958,13 @@ class MainWindow(QMainWindow):
             push_data = json.dumps(self._database.to_dict_for_device(allowed_list_ids)).encode(
                 "utf-8"
             )
-            push_op = create_push_operation(peer.address, peer.port, push_data, device_id=device.id)
+            push_op = create_push_operation(
+                peer.address,
+                peer.port,
+                push_data,
+                device_id=device.id,
+                fingerprint=device.fingerprint,
+            )
             push_result = await self._sync_queue.execute(push_op)
             push_ok = push_result.success
 
@@ -2039,7 +2047,11 @@ class MainWindow(QMainWindow):
                     "utf-8"
                 )
                 push_op = create_push_operation(
-                    peer.address, peer.port, push_data, device_id=device.id
+                    peer.address,
+                    peer.port,
+                    push_data,
+                    device_id=device.id,
+                    fingerprint=device.fingerprint,
                 )
                 result = await self._sync_queue.execute(push_op)
                 if result.success:
@@ -2107,7 +2119,9 @@ class MainWindow(QMainWindow):
                 self.status_bar_widget.set_sync_status("syncing")
 
                 # Pull first
-                pull_op = create_pull_operation(peer.address, peer.port, device_id=device.id)
+                pull_op = create_pull_operation(
+                    peer.address, peer.port, device_id=device.id, fingerprint=device.fingerprint
+                )
                 pull_result = await self._sync_queue.execute(pull_op)
                 pull_ok = pull_result.success
                 if pull_ok:
@@ -2131,7 +2145,11 @@ class MainWindow(QMainWindow):
                     "utf-8"
                 )
                 push_op = create_push_operation(
-                    peer.address, peer.port, push_data, device_id=device.id
+                    peer.address,
+                    peer.port,
+                    push_data,
+                    device_id=device.id,
+                    fingerprint=device.fingerprint,
                 )
                 push_result = await self._sync_queue.execute(push_op)
                 push_ok = push_result.success
@@ -4790,7 +4808,9 @@ class MainWindow(QMainWindow):
 
             try:
                 # Pull
-                pull_op = create_pull_operation(peer.address, peer.port, device_id=device.id)
+                pull_op = create_pull_operation(
+                    peer.address, peer.port, device_id=device.id, fingerprint=device.fingerprint
+                )
                 pull_result = await self._sync_queue.execute(pull_op)
                 if pull_result.success:
                     _, _, _, changed = self._merge_sync_data_internal(
@@ -4804,7 +4824,11 @@ class MainWindow(QMainWindow):
                     "utf-8"
                 )
                 push_op = create_push_operation(
-                    peer.address, peer.port, push_data, device_id=device.id
+                    peer.address,
+                    peer.port,
+                    push_data,
+                    device_id=device.id,
+                    fingerprint=device.fingerprint,
                 )
                 push_result = await self._sync_queue.execute(push_op)
 
@@ -4882,7 +4906,7 @@ class MainWindow(QMainWindow):
             for peer in peers:
                 action = self.pull_peers_menu.addAction(f"{peer.display_name} ({peer.address})")
                 if action:
-                    action.setData((peer.address, peer.port))
+                    action.setData((peer.address, peer.port, peer.fingerprint))
                     action.triggered.connect(lambda checked, a=action: self._on_pull_from_peer(a))
 
     def _populate_push_peers_menu(self) -> None:
@@ -4902,31 +4926,31 @@ class MainWindow(QMainWindow):
             for peer in peers:
                 action = self.push_peers_menu.addAction(f"{peer.display_name} ({peer.address})")
                 if action:
-                    action.setData((peer.address, peer.port))
+                    action.setData((peer.address, peer.port, peer.fingerprint))
                     action.triggered.connect(lambda checked, a=action: self._on_push_to_peer(a))
 
     def _on_pull_from_peer(self, action: QAction) -> None:
         """Handle pull from a specific discovered peer."""
         data = action.data()
         if data:
-            host, port = data
-            self._do_sync_pull(host, port)
+            host, port, fingerprint = data
+            self._do_sync_pull(host, port, fingerprint)
 
     def _on_push_to_peer(self, action: QAction) -> None:
         """Handle push to a specific discovered peer."""
         data = action.data()
         if data:
-            host, port = data
-            self._do_sync_push(host, port)
+            host, port, fingerprint = data
+            self._do_sync_push(host, port, fingerprint)
 
-    def _do_sync_pull(self, host: str, port: int) -> None:
-        """Perform sync pull from specified host."""
+    def _do_sync_pull(self, host: str, port: int, fingerprint: str) -> None:
+        """Perform sync pull from the device found at the specified host."""
 
         async def do_pull():
             self.status_bar_widget.set_sync_status("syncing")
             try:
                 logger.log.debug("Menu pull: connecting to %s:%d", host, port)
-                pull_op = create_pull_operation(host, port)
+                pull_op = create_pull_operation(host, port, fingerprint=fingerprint)
                 result = await self._sync_queue.execute(pull_op)
                 if result.success:
                     # Track the device we synced with
@@ -4979,15 +5003,16 @@ class MainWindow(QMainWindow):
 
         asyncio.ensure_future(do_pull())
 
-    def _do_sync_push(self, host: str, port: int) -> None:
-        """Perform sync push to specified host (excludes private lists)."""
+    def _do_sync_push(self, host: str, port: int, fingerprint: str) -> None:
+        """Perform sync push to the device found at the specified host
+        (excludes private lists)."""
 
         async def do_push():
             self.status_bar_widget.set_sync_status("syncing")
             try:
                 logger.log.debug("Menu push: connecting to %s:%d", host, port)
                 data = json.dumps(self._database.to_dict_for_sync()).encode("utf-8")
-                push_op = create_push_operation(host, port, data)
+                push_op = create_push_operation(host, port, data, fingerprint=fingerprint)
                 result = await self._sync_queue.execute(push_op)
                 if result.success:
                     # Track the device we synced with

@@ -228,7 +228,9 @@ class PeerManagerDialog(QDialog):
 
         try:
             logger.log.debug("Calling client.ping(%s, %d)", peer.address, peer.port)
-            success, latency = await self._client.ping(peer.address, peer.port)
+            success, latency = await self._client.ping(
+                peer.address, peer.port, fingerprint=peer.fingerprint
+            )
             logger.log.debug("Ping returned: success=%s, latency=%s", success, latency)
             if success:
                 messages.information(
@@ -273,7 +275,9 @@ class PeerManagerDialog(QDialog):
         try:
             # First, pull from peer
             logger.log.debug("Calling client.sync_pull(%s, %d)", peer.address, peer.port)
-            pull_success, data = await self._client.sync_pull(peer.address, peer.port)
+            pull_success, data = await self._client.sync_pull(
+                peer.address, peer.port, fingerprint=peer.fingerprint
+            )
             logger.log.debug(
                 "Sync pull returned: success=%s, data_len=%d",
                 pull_success,
@@ -290,7 +294,9 @@ class PeerManagerDialog(QDialog):
                 self._set_busy(True, f"Pushing to {peer.name}...")
                 push_data = json.dumps(self._database.to_dict_for_sync()).encode("utf-8")
                 logger.log.debug("Calling client.sync_push(%s, %d)", peer.address, peer.port)
-                push_success = await self._client.sync_push(peer.address, peer.port, push_data)
+                push_success = await self._client.sync_push(
+                    peer.address, peer.port, push_data, fingerprint=peer.fingerprint
+                )
                 logger.log.debug("Sync push returned: success=%s", push_success)
 
             # Track the device we synced with
@@ -443,7 +449,7 @@ class PeerManagerDialog(QDialog):
         self._set_busy(True, f"Pinging {host}:{port}...")
 
         try:
-            success, latency = await self._client.ping(host, port)
+            success, latency = await self._client.ping(host, port, fingerprint=None)
             if success:
                 messages.information(
                     self,

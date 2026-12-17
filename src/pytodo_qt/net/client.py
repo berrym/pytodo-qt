@@ -22,6 +22,7 @@ from ..crypto import (
     get_or_create_identity,
 )
 from .protocol import (
+    MAX_HANDSHAKE_LENGTH,
     PROTOCOL_VERSION,
     BusyResponse,
     ErrorCode,
@@ -96,15 +97,18 @@ class AsyncClient(QObject):
         """Get the fingerprint of the last connected peer."""
         return self._last_peer_fingerprint
 
-    async def connect(self, host: str, port: int) -> bool:
+    async def connect(self, host: str, port: int, fingerprint: str | None = None) -> bool:
         """Connect to a server.
 
         Args:
             host: Server hostname or IP
             port: Server port
+            fingerprint: The device this has to be. An address found over
+                mDNS is that of whoever announces the fingerprint. None
+                where only the address is known, as when it was typed in.
 
         Returns:
-            True if connection and handshake succeeded
+            True if connection and handshake succeeded, with that device
         """
         logger.log.debug("connect() called: %s:%d", host, port)
         try:
@@ -120,6 +124,18 @@ class AsyncClient(QObject):
             # Perform handshake
             if not await self._perform_handshake():
                 await self.close_connection()
+                return False
+
+            if fingerprint is not None and self._connection.peer_fingerprint != fingerprint:
+                logger.log.warning(
+                    "%s:%d is %s, not the expected %s",
+                    host,
+                    port,
+                    self._connection.peer_fingerprint,
+                    fingerprint,
+                )
+                await self.close_connection()
+                self.sync_failed.emit(f"Another device answered at {host}:{port}")
                 return False
 
             if self._connection.peer_fingerprint:
@@ -159,19 +175,22 @@ class AsyncClient(QObject):
         self.disconnected.emit()
         logger.log.info("Disconnected from server")
 
-    async def sync_pull(self, host: str, port: int) -> tuple[bool, bytes]:
+    async def sync_pull(
+        self, host: str, port: int, fingerprint: str | None = None
+    ) -> tuple[bool, bytes]:
         """Pull sync data from server.
 
         Args:
             host: Server hostname or IP
             port: Server port
+            fingerprint: The device this has to be, see connect()
 
         Returns:
             Tuple of (success, data)
         """
         self._last_connection_error = False
         try:
-            if not await self.connect(host, port):
+            if not await self.connect(host, port, fingerprint):
                 return False, b""
 
             # Send sync request
@@ -223,20 +242,23 @@ class AsyncClient(QObject):
         finally:
             await self.close_connection()
 
-    async def sync_push(self, host: str, port: int, data: bytes) -> bool:
+    async def sync_push(
+        self, host: str, port: int, data: bytes, fingerprint: str | None = None
+    ) -> bool:
         """Push sync data to server.
 
         Args:
             host: Server hostname or IP
             port: Server port
             data: Data to push
+            fingerprint: The device this has to be, see connect()
 
         Returns:
             True if push succeeded
         """
         self._last_connection_error = False
         try:
-            if not await self.connect(host, port):
+            if not await self.connect(host, port, fingerprint):
                 return False
 
             # Send delta push
@@ -283,12 +305,15 @@ class AsyncClient(QObject):
         finally:
             await self.close_connection()
 
-    async def ping(self, host: str, port: int) -> tuple[bool, float]:
+    async def ping(
+        self, host: str, port: int, fingerprint: str | None = None
+    ) -> tuple[bool, float]:
         """Ping a server and measure latency.
 
         Args:
             host: Server hostname or IP
             port: Server port
+            fingerprint: The device this has to be, see connect()
 
         Returns:
             Tuple of (success, latency_ms)
@@ -298,7 +323,7 @@ class AsyncClient(QObject):
         try:
             start = time.monotonic()
 
-            if not await self.connect(host, port):
+            if not await self.connect(host, port, fingerprint):
                 return False, 0.0
 
             ping_msg = create_ping()
@@ -377,6 +402,12 @@ class AsyncClient(QObject):
                 logger.log.error("Server key exchange signature invalid")
                 return False
 
+            # The key that is proven has to be the one the fingerprint is
+            # made of, see the server's side.
+            if peer_bundle.identity_public != self._connection.peer_identity:
+                logger.log.error("Server identity key is not that of its HELLO_ACK")
+                return False
+
             # Perform X25519 exchange
             from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 
@@ -442,7 +473,7 @@ class AsyncClient(QObject):
                 self._connection.reader.readexactly(MessageHeader.HEADER_SIZE),
                 timeout=self._timeout,
             )
-            header = MessageHeader.unpack(header_data)
+            header = MessageHeader.unpack(header_data, MAX_HANDSHAKE_LENGTH)
             payload = await asyncio.wait_for(
                 self._connection.reader.readexactly(header.length),
                 timeout=self._timeout,

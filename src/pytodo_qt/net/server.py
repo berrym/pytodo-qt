@@ -22,6 +22,7 @@ from ..crypto import (
     get_or_create_identity,
 )
 from .protocol import (
+    MAX_HANDSHAKE_LENGTH,
     PROTOCOL_VERSION,
     ErrorCode,
     HelloMessage,
@@ -268,6 +269,15 @@ class AsyncServer:
                 await self._send_error_raw(session, ErrorCode.AUTH_FAILED, "Invalid signature")
                 return False
 
+            # The signature proves that the client has this key. The one of
+            # its HELLO, which its fingerprint is made of, has to be the same:
+            # public keys are sent to anyone, so that one can be another's.
+            if peer_bundle.identity_public != session.peer_identity:
+                await self._send_error_raw(
+                    session, ErrorCode.AUTH_FAILED, "Not the identity key of HELLO"
+                )
+                return False
+
             # Generate our ephemeral key and perform exchange
             from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 
@@ -430,7 +440,7 @@ class AsyncServer:
         """Receive a raw (unencrypted) message."""
         try:
             header_data = await session.reader.readexactly(MessageHeader.HEADER_SIZE)
-            header = MessageHeader.unpack(header_data)
+            header = MessageHeader.unpack(header_data, MAX_HANDSHAKE_LENGTH)
             payload = await session.reader.readexactly(header.length)
             return Message(header=header, payload=payload)
         except asyncio.IncompleteReadError:

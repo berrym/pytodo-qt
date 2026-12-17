@@ -23,6 +23,13 @@ logger = Logger(__name__)
 PROTOCOL_VERSION = 2
 PROTOCOL_MAGIC = b"PTDO"  # 4-byte magic header
 
+# The most bytes a message may hold. Its length is what the other side says
+# it is, and that much is read into memory. Before the handshake is done
+# the other side can be anyone, and no message of a handshake is longer
+# than 128 bytes; an error has a line of text.
+MAX_HANDSHAKE_LENGTH = 1024
+MAX_MESSAGE_LENGTH = 256 * 1024 * 1024
+
 
 class MessageType(IntEnum):
     """Protocol message types."""
@@ -92,8 +99,12 @@ class MessageHeader:
         )
 
     @classmethod
-    def unpack(cls, data: bytes) -> MessageHeader:
-        """Unpack header from bytes."""
+    def unpack(cls, data: bytes, max_length: int = MAX_MESSAGE_LENGTH) -> MessageHeader:
+        """Unpack header from bytes.
+
+        Raises ValueError for a message of more than max_length bytes, so
+        that it is not read.
+        """
         if len(data) < cls.HEADER_SIZE:
             raise ValueError(f"Header too short: {len(data)} bytes")
 
@@ -101,6 +112,9 @@ class MessageHeader:
 
         if magic != PROTOCOL_MAGIC:
             raise ValueError(f"Invalid magic bytes: {magic!r}")
+
+        if length > max_length:
+            raise ValueError(f"Message too long: {length} bytes, at most {max_length}")
 
         return cls(
             length=length,
@@ -117,7 +131,14 @@ class Message:
     payload: bytes
 
     def pack(self) -> bytes:
-        """Pack complete message to bytes."""
+        """Pack complete message to bytes.
+
+        Raises ValueError for a message the other side would not read.
+        """
+        if len(self.payload) > MAX_MESSAGE_LENGTH:
+            raise ValueError(
+                f"Message too long: {len(self.payload)} bytes, at most {MAX_MESSAGE_LENGTH}"
+            )
         return self.header.pack() + self.payload
 
     @classmethod

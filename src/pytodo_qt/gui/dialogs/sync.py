@@ -153,7 +153,8 @@ class SyncDialog(QDialog):
         """Perform sync pull operation."""
         self.status_label.setText(self.tr(f"Pulling from {host}:{port}..."))
 
-        success, data = await self._client.sync_pull(host, port)
+        # The address was typed in: which device is there is not known yet.
+        success, data = await self._client.sync_pull(host, port, fingerprint=None)
         if success:
             self._sync_result = data
             self.status_label.setText(self.tr(f"Pulled {len(data)} bytes"))
@@ -180,7 +181,7 @@ class SyncDialog(QDialog):
         self.status_label.setText(self.tr(f"Pushing to {host}:{port}..."))
 
         data = json.dumps(self._database.to_dict_for_sync()).encode("utf-8")
-        success = await self._client.sync_push(host, port, data)
+        success = await self._client.sync_push(host, port, data, fingerprint=None)
 
         if success:
             self.status_label.setText(self.tr(f"Pushed {len(data)} bytes"))

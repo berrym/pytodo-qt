@@ -1044,7 +1044,9 @@ class DeviceManagerDialog(QDialog):
         self._set_busy(True, f"Pinging {peer.name}...")
 
         try:
-            success, latency = await self._client.ping(peer.address, peer.port)
+            success, latency = await self._client.ping(
+                peer.address, peer.port, fingerprint=peer.fingerprint
+            )
             if success:
                 messages.information(
                     self,
@@ -1079,7 +1081,9 @@ class DeviceManagerDialog(QDialog):
 
         try:
             # Pull
-            pull_ok, data = await self._client.sync_pull(peer.address, peer.port)
+            pull_ok, data = await self._client.sync_pull(
+                peer.address, peer.port, fingerprint=peer.fingerprint
+            )
             merged_count = 0
             if pull_ok:
                 merged_count, _, _ = self._merge_sync_data(data, peer.name)
@@ -1087,7 +1091,9 @@ class DeviceManagerDialog(QDialog):
 
             # Push (excludes private lists)
             push_data = json.dumps(self._database.to_dict_for_sync()).encode("utf-8")
-            push_ok = await self._client.sync_push(peer.address, peer.port, push_data)
+            push_ok = await self._client.sync_push(
+                peer.address, peer.port, push_data, fingerprint=peer.fingerprint
+            )
 
             # Track the device
             fingerprint = self._client.get_last_peer_fingerprint()
@@ -1132,7 +1138,7 @@ class DeviceManagerDialog(QDialog):
         self._set_busy(True, f"Pinging {host}:{port}...")
 
         try:
-            success, latency = await self._client.ping(host, port)
+            success, latency = await self._client.ping(host, port, fingerprint=None)
             if success:
                 messages.information(
                     self,
@@ -1437,7 +1443,9 @@ class DeviceManagerDialog(QDialog):
 
         try:
             # Pull
-            success, data = await self._client.sync_pull(peer.address, peer.port)
+            success, data = await self._client.sync_pull(
+                peer.address, peer.port, fingerprint=peer.fingerprint
+            )
             merged_count = 0
             if success:
                 merged_count, _, _ = self._merge_sync_data(data, self._selected_device.name)
@@ -1446,7 +1454,9 @@ class DeviceManagerDialog(QDialog):
             # Push (filtered by sync rules for this device)
             push_success = False
             push_data = self._get_sync_data_for_device(self._selected_device)
-            push_success = await self._client.sync_push(peer.address, peer.port, push_data)
+            push_success = await self._client.sync_push(
+                peer.address, peer.port, push_data, fingerprint=peer.fingerprint
+            )
 
             # Update device last seen
             self._selected_device.update_seen(f"{peer.address}:{peer.port}")
@@ -1509,7 +1519,9 @@ class DeviceManagerDialog(QDialog):
         self._set_busy(True, f"Testing connection to {self._selected_device.name}...")
 
         try:
-            success, latency = await self._client.ping(host, port)
+            success, latency = await self._client.ping(
+                host, port, fingerprint=self._selected_device.fingerprint
+            )
             if success:
                 # Update last seen
                 self._selected_device.update_seen(f"{host}:{port}")
@@ -1616,14 +1628,18 @@ class DeviceManagerDialog(QDialog):
 
                 try:
                     # Pull
-                    pull_ok, data = await self._client.sync_pull(peer.address, peer.port)
+                    pull_ok, data = await self._client.sync_pull(
+                        peer.address, peer.port, fingerprint=peer.fingerprint
+                    )
                     if pull_ok:
                         self._merge_sync_data(data, device.name)
                         self.sync_data_received.emit(data)
 
                     # Push (filtered by sync rules for this device)
                     push_data = self._get_sync_data_for_device(device)
-                    push_ok = await self._client.sync_push(peer.address, peer.port, push_data)
+                    push_ok = await self._client.sync_push(
+                        peer.address, peer.port, push_data, fingerprint=peer.fingerprint
+                    )
 
                     if pull_ok and push_ok:
                         success_count += 1
@@ -1702,14 +1718,18 @@ class DeviceManagerDialog(QDialog):
 
                 try:
                     # Pull
-                    pull_ok, data = await self._client.sync_pull(peer.address, peer.port)
+                    pull_ok, data = await self._client.sync_pull(
+                        peer.address, peer.port, fingerprint=peer.fingerprint
+                    )
                     if pull_ok:
                         self._merge_sync_data(data, device.name)
                         self.sync_data_received.emit(data)
 
                     # Push (filtered by sync rules for this device)
                     push_data = self._get_sync_data_for_device(device)
-                    push_ok = await self._client.sync_push(peer.address, peer.port, push_data)
+                    push_ok = await self._client.sync_push(
+                        peer.address, peer.port, push_data, fingerprint=peer.fingerprint
+                    )
 
                     if pull_ok and push_ok:
                         success_count += 1

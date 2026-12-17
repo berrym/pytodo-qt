@@ -288,9 +288,9 @@ class TestMessageHeaderEdgeCases:
 
     def test_large_payload_length(self):
         """MessageHeader handles large payload lengths."""
-        header = MessageHeader(length=2**30, msg_type=MessageType.SYNC_RESPONSE, flags=0)
+        header = MessageHeader(length=2**28, msg_type=MessageType.SYNC_RESPONSE, flags=0)
         restored = MessageHeader.unpack(header.pack())
-        assert restored.length == 2**30
+        assert restored.length == 2**28
 
 
 class TestProtocolHelpers:
@@ -842,7 +842,7 @@ class TestSyncQueueRetry:
 
         call_count = 0
 
-        async def mock_sync_pull(host, port):
+        async def mock_sync_pull(host, port, fingerprint=None):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -878,7 +878,7 @@ class TestSyncQueueRetry:
 
         call_count = 0
 
-        async def mock_sync_pull(host, port):
+        async def mock_sync_pull(host, port, fingerprint=None):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
