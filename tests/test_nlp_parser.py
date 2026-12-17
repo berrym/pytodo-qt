@@ -10,8 +10,6 @@ from datetime import date, datetime, time, timedelta
 
 import pytest
 
-import pytest
-
 from pytodo_qt.core.config import TimeBlockConfig
 from pytodo_qt.core.nlp_parser import EntityKind, parse
 
@@ -2293,6 +2291,8 @@ class TestTimeWordsInReminderNames:
     @pytest.mark.parametrize(
         "text",
         [
+            "set up morning routine",
+            "morning call with Bob",
             "buy morning coffee",
             "book the night train",
             "plan evening gown fitting",
@@ -2310,6 +2310,7 @@ class TestTimeWordsInReminderNames:
         assert result.due_date is None
         assert result.due_time is None
         assert result.due_time_block is None
+        assert result.priority is None
 
     def test_an_explicit_block_does_not_consume_a_time_word_in_the_name(self) -> None:
         result = parse("buy morning coffee tomorrow evening", today=TODAY)
@@ -2341,6 +2342,28 @@ class TestTimeWordsInReminderNames:
         assert result.reminder == name
         assert result.due_date == TODAY + timedelta(days=date_offset)
         assert result.due_time_block == block
+
+    @pytest.mark.parametrize(
+        ("text", "name", "block", "priority"),
+        [
+            ("tonight call mom", "call mom", "evening", None),
+            ("call mom tonight about dinner", "call mom about dinner", "evening", None),
+            ("morning call mom", "call mom", "morning", None),
+            ("evening: water the plants", "water the plants", "evening", None),
+            ("call bob morning urgent", "call bob", "morning", 1),
+            ("call bob morning p1", "call bob", "morning", 1),
+        ],
+    )
+    def test_time_words_that_read_as_schedules(
+        self, text: str, name: str, block: str, priority: int | None
+    ) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == name
+        assert result.due_date == TODAY
+        assert result.due_time is None
+        assert result.due_time_block == block
+        assert result.priority == priority
+        assert not result.subtask_reminders
 
 
 class TestMomentPrepositions:

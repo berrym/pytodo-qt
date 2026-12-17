@@ -2375,16 +2375,39 @@ def _extract_dates_and_times(
                 return True
 
         following = tokens[stop]
+        # "Tonight" dates the task on its own, except in the name "Tonight Show".
+        if stop == start + 1 and tokens[start].text == "tonight":
+            return following.text != "show"
+
+        # A leading block can introduce an instruction ("morning call mom").
+        # Prefer the title reading for a noun phrase like "morning call with Bob".
+        if (
+            start == 0
+            and stop + 1 < len(tokens)
+            and following.text in intents["task_verbs"]
+            and tokens[stop + 1].text not in {"with", "for", "of"}
+        ):
+            return True
+
         span = tracker.span_at(following.start)
         if span is not None and span.kind in (
             EntityKind.DATE,
+            EntityKind.PRIORITY,
             EntityKind.TAG,
             EntityKind.RECURRENCE,
             EntityKind.ADVANCE_REMINDER,
         ):
             return True
+        # Edge priorities such as "urgent" are only reserved after dates.
+        # Do not use words such as "routine", which can be part of a title.
+        if (
+            stop + 1 == len(tokens)
+            and intents["priority_position"].get(following.text.rstrip("!?")) == "edge"
+        ):
+            return True
+
         gap = text[tokens[stop - 1].end : following.start]
-        if any(mark in gap for mark in ",;."):
+        if any(mark in gap for mark in _CLAUSE_PUNCTUATION):
             return True
 
         if _parse_time_token(following.text) is not None:
