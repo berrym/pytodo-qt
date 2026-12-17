@@ -486,13 +486,13 @@ class TestWebChangeIds:
             storage.open()
             try:
                 # Brought on to the current version, past 26.
-                assert storage.get_schema_version() == 27
+                assert storage.get_schema_version() == SCHEMA_VERSION
                 loaded = storage.load_database()
                 assert loaded.total_items() == 2
                 assert loaded.web_added_ids == {first.id: 1795000000000}
                 assert loaded.web_change_ids == {}
                 storage._migrate_schema_to_26()
-                assert storage.get_schema_version() == 27
+                assert storage.get_schema_version() == SCHEMA_VERSION
             finally:
                 storage.close()
 
@@ -1599,10 +1599,10 @@ class TestSnoozedReminders:
             raw.close()
             storage = self._storage(tmpdir)
             try:
-                assert storage.get_schema_version() == 27
+                assert storage.get_schema_version() == SCHEMA_VERSION
                 assert storage.get_snoozed_reminders() == {}
                 storage._migrate_schema_to_27()
-                assert storage.get_schema_version() == 27
+                assert storage.get_schema_version() == SCHEMA_VERSION
             finally:
                 storage.close()
 

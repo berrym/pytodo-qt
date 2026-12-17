@@ -381,6 +381,7 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_get("/api/analytics/completion_timing", handle_analytics_completion_timing)
     app.router.add_get("/api/analytics/slip_rate", handle_analytics_slip_rate)
     app.router.add_get("/api/analytics/cycle_time", handle_analytics_cycle_time)
+    app.router.add_get("/api/analytics/reminders", handle_analytics_reminders)
     # Calendar hour-grid segments
     app.router.add_get("/api/calendar/segments", handle_calendar_segments)
     # Board layout presets
@@ -2034,6 +2035,30 @@ async def handle_analytics_cycle_time(request: web.Request) -> web.Response:
             "mean_minutes": result.mean_minutes,
             "median_minutes": result.median_minutes,
             "p90_minutes": result.p90_minutes,
+        }
+    )
+
+
+async def handle_analytics_reminders(request: web.Request) -> web.Response:
+    """GET /api/analytics/reminders — What followed the lead reminders of
+    the last 30 days.
+
+    ``summary`` and ``suggestion`` are sentences to show, each null where
+    there is nothing to say.
+    """
+    analytics = _get_analytics(request)
+    if analytics is None:
+        return _error(503, "Analytics not available")
+    result = analytics.reminder_outcomes()
+    return web.json_response(
+        {
+            "total": result.total,
+            "on_time": result.on_time,
+            "later": result.later,
+            "not_done": result.not_done,
+            "typical_minutes": result.typical_minutes,
+            "summary": result.summary(),
+            "suggestion": result.suggestion(),
         }
     )
 

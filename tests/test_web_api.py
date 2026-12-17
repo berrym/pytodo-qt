@@ -6781,6 +6781,11 @@ class _FakeAnalytics:
         self.last_cycle_time_kwargs = kwargs
         return self._cycle_time_result
 
+    def reminder_outcomes(self):
+        from pytodo_qt.core.reminder_outcomes import ReminderOutcomes
+
+        return ReminderOutcomes(20, 3, 8, 15.0, 15)
+
 
 async def _make_client_with_analytics(
     analytics: _FakeAnalytics | None,
@@ -6796,6 +6801,37 @@ async def _make_client_with_analytics(
 
         app[analytics_key] = analytics
     return TestClient(TestServer(app))
+
+
+class TestAnalyticsReminders:
+    @pytest.mark.asyncio
+    async def test_the_counts_and_the_sentences(self):
+        client = await _make_client_with_analytics(_FakeAnalytics())
+        await client.start_server()
+        try:
+            resp = await client.get("/api/analytics/reminders")
+            assert resp.status == 200
+            data = await resp.json()
+            assert data.pop("summary").startswith("Reminders, last 30 days: 3 of 20 done by")
+            assert data.pop("suggestion").startswith("8 of the 11 tasks")
+            assert data == {
+                "total": 20,
+                "on_time": 3,
+                "later": 8,
+                "not_done": 9,
+                "typical_minutes": 15.0,
+            }
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_no_analytics_returns_503(self):
+        client = await _make_client_with_analytics(None)
+        await client.start_server()
+        try:
+            assert (await client.get("/api/analytics/reminders")).status == 503
+        finally:
+            await client.close()
 
 
 class TestAnalyticsCompletionTiming:

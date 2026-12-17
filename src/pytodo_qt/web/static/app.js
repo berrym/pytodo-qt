@@ -6208,6 +6208,8 @@
     wrap.appendChild(cycleRow);
     _loadCycleTime(cycleText);
 
+    _loadReminderOutcomes(wrap);
+
     calContainer.appendChild(wrap);
   }
 
@@ -6312,6 +6314,27 @@
     } catch (e) {
       row.textContent = "Cycle time unavailable";
     }
+  }
+
+  // What followed the reminders of the last 30 days. The row is added
+  // once there is something to say; with few reminders there is not.
+  async function _loadReminderOutcomes(wrap) {
+    var data;
+    try {
+      data = await api("/analytics/reminders");
+    } catch (e) {
+      return;
+    }
+    if (!data.summary) return;
+    var row = document.createElement("div");
+    row.className = "timeline-stat-row";
+    var text = document.createElement("span");
+    text.textContent = data.suggestion
+      ? data.summary + " " + data.suggestion + " This is set on the desktop."
+      : data.summary;
+    row.appendChild(text);
+    row.appendChild(_metricInfoButton(_REMINDERS_INFO_HTML));
+    wrap.appendChild(row);
   }
 
   function _renderCycleTime(row, data) {
@@ -6442,6 +6465,16 @@
     "when set, or end-of-day (next-day midnight) for all-day items.<br/><br/>" +
     "<b>Slip rate</b> = late ÷ (early + on time + late). Tasks completed " +
     "without a recorded timestamp are excluded from both the count and the rate.";
+
+  var _REMINDERS_INFO_HTML =
+    "<b>Reminders</b><br/>" +
+    "What followed each reminder shown ahead of a task's due time on the " +
+    "computer, in all lists.<br/><br/>" +
+    "<b>Done later</b> &nbsp;after the due time; for a repeating task, " +
+    "before its next one<br/>" +
+    "<b>Typically</b> &nbsp;median time from the reminder to done, given " +
+    "when most times are close to it<br/><br/>" +
+    "Meetings, time blocks and tasks repeating within the day are left out.";
 
   var _CYCLE_INFO_HTML =
     "<b>Cycle Time</b><br/>" +

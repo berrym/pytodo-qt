@@ -337,7 +337,8 @@ class FocusStatsDialog(QDialog):
     # ------------------------------------------------------------------
 
     def _build_insights_section(self) -> QGroupBox | None:
-        """Build the Insights group box. Returns None if no work sessions exist."""
+        """Build the Insights group box. Returns None with nothing to say:
+        no work sessions, and too few reminders."""
         import pandas as pd
 
         all_sessions = self._analytics.sessions()
@@ -348,7 +349,9 @@ class FocusStatsDialog(QDialog):
                 | (all_sessions["session_type"] == "stopwatch")
             ],
         )
-        if work.empty:
+        outcomes = self._analytics.reminder_outcomes()
+        reminders = outcomes.summary()
+        if work.empty and reminders is None:
             return None
 
         group = QGroupBox(self.tr("Insights"))
@@ -358,6 +361,17 @@ class FocusStatsDialog(QDialog):
             lbl = QLabel(text)
             lbl.setWordWrap(True)
             group_layout.addWidget(lbl)
+
+        # What followed the reminders: true of anyone with timed tasks,
+        # whether or not they use the focus timer.
+        if reminders is not None:
+            _add(reminders)
+        if work.empty:
+            earlier = outcomes.suggestion()
+            if earlier is not None:
+                _add(self.tr("<b>Suggestions:</b>"))
+                _add(f"  \u2022 {earlier}")
+            return group
 
         # Completion rate
         completed = int(cast(float, work["completed"].sum()))

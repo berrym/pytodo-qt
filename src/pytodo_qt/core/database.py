@@ -24,6 +24,7 @@ from .models import (
     TodoItem,
     TodoList,
 )
+from .reminder_outcomes import ReminderOutcome, settle
 
 if TYPE_CHECKING:
     pass
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 logger = Logger(__name__)
 
 # Schema version for SQLite database (continues from JSON schema_version=2)
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 # SQL statements for schema creation
 _CREATE_METADATA_TABLE = """
@@ -204,6 +205,21 @@ CREATE TABLE IF NOT EXISTS snoozed_reminders (
 )
 """
 
+# What followed each lead reminder that was shown (#64): when, if ever, the
+# task was done. No text of the task is kept, and a row goes 30 days after
+# its reminder. Times are ms since the epoch. Local to this device, as the
+# log is.
+_CREATE_REMINDER_OUTCOMES_TABLE = """
+CREATE TABLE IF NOT EXISTS reminder_outcomes (
+    item_id TEXT NOT NULL,
+    due_at INTEGER NOT NULL,
+    shown_at INTEGER NOT NULL,
+    done_at INTEGER,
+    done_for INTEGER,
+    PRIMARY KEY (item_id, due_at)
+)
+"""
+
 # The id of every item the web page has added (Database.web_added_ids).
 # No row is ever removed: an id is created once, however late a second
 # delivery of its add arrives.
@@ -288,6 +304,9 @@ class DatabaseStorage:
         # Enable foreign keys and WAL mode
         self._connection.execute("PRAGMA foreign_keys = ON")
         self._connection.execute("PRAGMA journal_mode = WAL")
+        # What is deleted is overwritten with zeros, not left in free
+        # pages, where a copy of the file would keep it.
+        self._connection.execute("PRAGMA secure_delete = ON")
 
         self._create_schema()
         logger.log.info("Opened database: %s", self.db_path)
@@ -344,6 +363,7 @@ class DatabaseStorage:
         conn.execute(_CREATE_NOTIFICATION_LOG_TABLE)
         conn.execute(_CREATE_NOTIFIED_ITEMS_TABLE)
         conn.execute(_CREATE_SNOOZED_REMINDERS_TABLE)
+        conn.execute(_CREATE_REMINDER_OUTCOMES_TABLE)
         conn.execute(_CREATE_WEB_ADDED_ITEMS_TABLE)
         conn.execute(_CREATE_WEB_APPLIED_CHANGES_TABLE)
 
@@ -382,6 +402,7 @@ class DatabaseStorage:
         self._migrate_schema_to_25()
         self._migrate_schema_to_26()
         self._migrate_schema_to_27()
+        self._migrate_schema_to_28()
 
         # Create v6+ indexes (after migration ensures due_date column exists)
         for index_sql in _CREATE_INDEXES_V6:
@@ -852,6 +873,19 @@ class DatabaseStorage:
             return
         self.set_schema_version(27)
         logger.log.info("Migrated schema -> 27: snoozed_reminders")
+
+    def _migrate_schema_to_28(self) -> None:
+        """Migrate schema to version 28 (what followed each lead reminder).
+
+        The reminder_outcomes table is created with the rest of the schema
+        and starts empty. The notification log cannot fill it: it also
+        holds reminders that were consumed without being shown, and not
+        when a repeating task was done.
+        """
+        if self.get_schema_version() >= 28:
+            return
+        self.set_schema_version(28)
+        logger.log.info("Migrated schema -> 28: reminder_outcomes")
 
     def get_schema_version(self) -> int:
         """Get current schema version."""
@@ -1359,6 +1393,8 @@ class DatabaseStorage:
                     for position, change_id in enumerate(dict.fromkeys(change_ids))
                 ],
             )
+
+            self._settle_reminder_outcomes(db)
 
         logger.log.info(
             "Saved database: %d lists, %d total items, %d focus sessions",
@@ -1898,6 +1934,56 @@ class DatabaseStorage:
                 rows,
             )
 
+    def record_reminders_shown(self, reminders: Iterable[tuple[str, int]], shown_at: int) -> None:
+        """Record lead reminders that were shown, each as (item_id, due
+        time), so that what follows them can be counted."""
+        with self.transaction() as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO reminder_outcomes (item_id, due_at, shown_at) "
+                "VALUES (?, ?, ?)",
+                [(item_id, due_at, shown_at) for item_id, due_at in reminders],
+            )
+
+    def _settle_reminder_outcomes(self, db: Database) -> None:
+        """Bring each task's latest reminder up to date with the task.
+
+        Part of saving the items, the one step every way of completing a
+        task goes through: the desktop, the web page and sync.
+        """
+        rows = self.connection.execute(
+            "SELECT item_id, due_at, shown_at, done_at, done_for FROM reminder_outcomes r "
+            "WHERE shown_at = (SELECT MAX(shown_at) FROM reminder_outcomes "
+            "WHERE item_id = r.item_id)"
+        ).fetchall()
+        for row in rows:
+            outcome = ReminderOutcome(*row)
+            item_id = UUID(outcome.item_id)
+            item = next(
+                (lst.items[item_id] for lst in db.lists.values() if item_id in lst.items), None
+            )
+            if item is None:
+                continue
+            settled = settle(outcome, item)
+            key = (outcome.item_id, outcome.due_at)
+            if settled is None:
+                self.connection.execute(
+                    "DELETE FROM reminder_outcomes WHERE item_id = ? AND due_at = ?", key
+                )
+            elif settled != outcome:
+                self.connection.execute(
+                    "UPDATE reminder_outcomes SET done_at = ?, done_for = ? "
+                    "WHERE item_id = ? AND due_at = ?",
+                    (settled.done_at, settled.done_for, *key),
+                )
+
+    def prune_reminder_outcomes(self, before: int) -> int:
+        """Delete the outcomes of reminders shown before ``before``, in ms
+        since the epoch."""
+        cursor = self.connection.execute(
+            "DELETE FROM reminder_outcomes WHERE shown_at < ?", (before,)
+        )
+        return cursor.rowcount
+
     def prune_notification_log(self, before: str) -> int:
         """Delete entries whose occurrence sorts before ``before``.
 
@@ -1916,6 +2002,7 @@ class DatabaseStorage:
             conn.execute("DELETE FROM notification_log")
             conn.execute("DELETE FROM notified_items")
             conn.execute("DELETE FROM snoozed_reminders")
+            conn.execute("DELETE FROM reminder_outcomes")
             conn.execute("DELETE FROM focus_sessions")
             conn.execute("DELETE FROM pending_syncs")
             conn.execute("DELETE FROM list_sync_rules")

@@ -9,14 +9,12 @@ All methods return DataFrames or scalar values. Never writes to the database.
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import NamedTuple, cast
 
 import pandas as pd
 
-# The fewest tasks each group needs, notified and not, before their
-# completion rates are compared in a suggestion.
-_MIN_EFFECTIVENESS_SAMPLE = 5
+from .reminder_outcomes import ReminderOutcome, ReminderOutcomes, count_outcomes
 
 # ---------------------------------------------------------------------------
 # Result types for completion-timing analytics (Step 4 of calendar Gantt
@@ -968,7 +966,7 @@ class AnalyticsService:
         When due_time is missing, the deadline is end-of-day (next-day
         midnight), matching the ALL_DAY semantics in calendar_layout.
         """
-        from datetime import datetime, time
+        from datetime import time
 
         d = date.fromisoformat(due_date_str)
         if due_time_str:
@@ -1157,53 +1155,18 @@ class AnalyticsService:
             p90_minutes=float(cast(float, cycle_minutes.quantile(0.9))),
         )
 
-    def notification_effectiveness(self) -> pd.DataFrame:
-        """Compare notified items vs non-notified: completion rates.
+    def reminder_outcomes(self, now: datetime | None = None) -> ReminderOutcomes:
+        """What followed the lead reminders of the last 30 days.
 
-        An item counts as notified once it has had a notification of its
-        own, however long ago. The notification log cannot answer that:
-        its entries are pruned as they age.
-
-        Returns DataFrame with columns:
-            notified (bool), task_count, completed_count, completion_rate
+        It is not a measure of whether reminders help: a reminder is only
+        given for a task still open when its time comes, so tasks with and
+        without one are not alike. Deleted tasks are left out.
         """
-        cache_key = self._cache_key("notification_effectiveness")
-        cached = self._get_cached(cache_key)
-        if cached is not None:
-            return cached
-
-        query = """
-            SELECT
-                CASE WHEN EXISTS (
-                    SELECT 1 FROM notified_items n WHERE n.item_id = items.id
-                ) THEN 1 ELSE 0 END as notified,
-                complete
-            FROM items
-            WHERE deleted = 0 AND due_date IS NOT NULL
-        """
-        df = pd.read_sql_query(query, self._conn)
-        if df.empty:
-            result = pd.DataFrame(
-                columns=["notified", "task_count", "completed_count", "completion_rate"]
-            )
-            self._set_cached(cache_key, result)
-            return result
-
-        grouped = (
-            df.groupby("notified")
-            .agg(
-                task_count=("complete", "count"),
-                completed_count=("complete", "sum"),
-            )
-            .reset_index()
+        rows = self._conn.execute(
+            "SELECT r.item_id, r.due_at, r.shown_at, r.done_at, r.done_for "
+            "FROM reminder_outcomes r JOIN items i ON i.id = r.item_id WHERE i.deleted = 0"
         )
-        grouped["notified"] = grouped["notified"].astype(bool)
-        grouped["completion_rate"] = (grouped["completed_count"] / grouped["task_count"]).fillna(
-            0.0
-        )
-
-        self._set_cached(cache_key, grouped)
-        return grouped
+        return count_outcomes((ReminderOutcome(*row) for row in rows), now or datetime.now())
 
     def longest_streak(self, daily_goal: int = 1) -> int:
         """Longest consecutive-day streak ever (not just current)."""
@@ -1297,24 +1260,9 @@ class AnalyticsService:
                 f"Current: {current}. Build back to your record!"
             )
 
-        # Notification effectiveness
-        notif = self.notification_effectiveness()
-        if len(notif) == 2:  # noqa: PLR2004
-            notified_row = notif[notif["notified"]]
-            not_notified_row = notif[~notif["notified"]]
-            if not notified_row.empty and not not_notified_row.empty:
-                n_rate = float(notified_row.iloc[0]["completion_rate"])
-                u_rate = float(not_notified_row.iloc[0]["completion_rate"])
-                # A rate over a handful of tasks says nothing: one
-                # notified task that got done would read as 100%.
-                enough = (
-                    int(notified_row.iloc[0]["task_count"]) >= _MIN_EFFECTIVENESS_SAMPLE
-                    and int(not_notified_row.iloc[0]["task_count"]) >= _MIN_EFFECTIVENESS_SAMPLE
-                )
-                if enough and n_rate > u_rate + 0.1:
-                    suggestions.append(
-                        f"Notified tasks complete at {round(n_rate * 100)}% vs "
-                        f"{round(u_rate * 100)}% for non-notified. Notifications are helping!"
-                    )
+        # Earlier reminders
+        earlier = self.reminder_outcomes().suggestion()
+        if earlier is not None:
+            suggestions.append(earlier)
 
         return suggestions

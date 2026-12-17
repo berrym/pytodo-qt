@@ -13,6 +13,7 @@ driven in tests with a fixed clock and no window.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -37,6 +38,7 @@ from ..core.notification_policy import (
     TimedItem,
     evaluate,
 )
+from ..core.reminder_outcomes import OUTCOME_WINDOW, to_ms
 
 logger = Logger(__name__)
 
@@ -134,6 +136,7 @@ class TaskNotifier(QObject):
 
         if result.reminders:
             self._deliver(*self.format_reminders(result.reminders), self.target_of(result))
+            self._record_shown(result.reminders, now)
         # The summary, the report of missed items and the evening
         # preview share one notification: a preview due together with
         # either of the others is a line in it.
@@ -159,8 +162,28 @@ class TaskNotifier(QObject):
             detect_meeting_link(reminder.title) is not None,
         )
 
+    def _record_shown(self, reminders: Iterable[Reminder], now: datetime) -> None:
+        """Record the lead reminders just shown, to count what follows them.
+
+        Left out: an event, which is attended and not ticked off; a time
+        block, which has no due time; and a reminder back from Snooze,
+        recorded when it was first shown.
+        """
+        shown = [
+            (str(r.item_id), to_ms(r.at))
+            for r in reminders
+            if r.kind is Kind.LEAD and not r.is_event and r.block is None and not r.snoozed
+        ]
+        if not shown:
+            return
+        try:
+            self._storage.record_reminders_shown(shown, to_ms(now))
+        except sqlite3.Error:
+            # A count is missed; the rest of the evaluation is delivered.
+            logger.log.exception("Could not record the reminders shown")
+
     def _prune(self, now: datetime) -> None:
-        """Delete old log entries, at most once per day."""
+        """Delete old log entries and outcomes, at most once per day."""
         today = now.date()
         if self._last_pruned == today:
             return
@@ -168,6 +191,7 @@ class TaskNotifier(QObject):
         removed = self._storage.prune_notification_log((today - _LOG_RETENTION).isoformat())
         if removed:
             logger.log.debug("Pruned %d notification log entries", removed)
+        self._storage.prune_reminder_outcomes(to_ms(now - OUTCOME_WINDOW))
 
     # ------------------------------------------------------------------
     # Text
