@@ -41,7 +41,11 @@ function functionText(name) {
   return source.slice(start, end + 5);
 }
 
-const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+// Turns of the event loop, which the stand-ins below take as well, and
+// no length of time: a timer of 0 ms takes about 16 on Windows.
+const settled = async () => {
+  for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+};
 
 const BASE = "https://desktop.local:5364";
 
@@ -112,14 +116,16 @@ function page(options) {
                             delete: () => delete env.kept[ids[at]],
                             continue: () => {
                               at += 1;
-                              setTimeout(step, 0);
+                              setImmediate(step);
                             },
                           }
                         : null;
                     walk.onsuccess();
-                    if (walk.result === null) setTimeout(tx.oncomplete, 0);
+                    if (walk.result === null) {
+                      setImmediate(() => tx.oncomplete());
+                    }
                   };
-                  setTimeout(step, 0);
+                  setImmediate(step);
                   return walk;
                 },
               }),
