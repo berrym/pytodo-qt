@@ -2096,10 +2096,8 @@ class DeviceManagerDialog(QDialog):
                 self.group_table.selectRow(i)
                 break
 
-        # Trigger sync
-        import asyncio
-
-        asyncio.ensure_future(self._on_sync_group())
+        # As a slot: called like a function, it returns nothing to wait for.
+        QTimer.singleShot(0, self._on_sync_group)
 
     def _set_busy(self, busy: bool, message: str = "") -> None:
         """Set UI busy state."""

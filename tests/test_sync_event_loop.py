@@ -12,9 +12,13 @@ from unittest.mock import patch
 import aiohttp
 import pytest
 from aiohttp import web
+from PyQt6.QtWidgets import QMessageBox, QPushButton
 from qasync import QEventLoop
 
+from pytodo_qt.core.database import DatabaseStorage
+from pytodo_qt.core.models import Database, create_device, create_sync_group
 from pytodo_qt.crypto.key_exchange import IdentityKeyPair
+from pytodo_qt.gui.dialogs import device_manager
 from pytodo_qt.net import client as client_module
 from pytodo_qt.net import server as server_module
 from pytodo_qt.net.client import AsyncClient
@@ -65,6 +69,52 @@ def test_a_sync(run):
 
     assert run(sync()) == ((True, theirs), True)
     assert received == [ours]
+
+
+def test_a_group_chosen_in_the_menu(run, qtbot, tmp_path):
+    """A slot that is a coroutine starts by itself and returns nothing."""
+    storage = DatabaseStorage(tmp_path / "test.db")
+    storage.open()
+    group, laptop = create_sync_group("Work"), create_device("laptop-key", "Laptop")
+    storage.save_sync_group(group)
+    storage.save_device(laptop)
+    storage.add_device_to_group(laptop.id, group.id)
+    peer = SimpleNamespace(
+        name="Laptop",
+        hostname="Laptop",
+        display_name="Laptop",
+        address="127.0.0.1",
+        port=1,
+        fingerprint="laptop-key",
+        is_local=False,
+    )
+    discovery = SimpleNamespace(get_peers=lambda: [peer])
+    asked = []
+
+    def question(_parent, _title, text, *_buttons):
+        asked.append(text)
+        return QMessageBox.StandardButton.No
+
+    async def choose(dialog):
+        menus = [button.menu() for button in dialog.findChildren(QPushButton) if button.menu()]
+        (menu,) = menus
+        menu.aboutToShow.emit()
+        (action,) = menu.actions()
+        assert action.isEnabled()
+        action.trigger()
+        while not asked:
+            await asyncio.sleep(0.01)
+
+    with (
+        patch.object(device_manager, "get_discovery_service", return_value=discovery),
+        patch.object(QMessageBox, "question", question),
+    ):
+        dialog = device_manager.DeviceManagerDialog(None, Database(), storage)
+        qtbot.addWidget(dialog)
+        run(choose(dialog))
+    storage.close()
+    (text,) = asked
+    assert "'Work'" in text
 
 
 def test_a_web_request(run):
