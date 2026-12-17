@@ -33,7 +33,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Not ubuntu-latest: a Linux build needs the glibc of the machine
+          # it is made on, or a newer one.
+          - os: ubuntu-24.04
             arch: x86_64
             artifact_name: pytodo-qt-linux-x86_64
           - os: ubuntu-24.04-arm
@@ -64,8 +66,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          # appstream: appimagetool checks the AppStream metadata with it
-          sudo apt-get install -y libegl1 libxkbcommon0 libxcb-cursor0 appstream
+          # The libxcb and libxkbcommon packages: PyInstaller packs the
+          # libraries Qt's X11 plugin needs, if they are installed here.
+          # appstream: appimagetool checks the AppStream metadata with it.
+          sudo apt-get install -y libegl1 appstream \
+            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 \
+            libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0
 
       # The version in the file names: the tag of a release, the version
       # given to a run by hand, and pyproject.toml's for any other run.
@@ -163,6 +169,14 @@ jobs:
       - name: Smoke test — frozen binary launches (Linux)
         if: runner.os == 'Linux'
         run: dist/pytodo-qt/pytodo-qt --version
+
+      # In a container: this machine has the libraries the bundle is
+      # supposed to bring.
+      - name: Smoke test — starts on X11 without this machine's libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ubuntu:24.04 \
+            /repo/packaging/linux/check_x11_start.sh /repo/dist/pytodo-qt
 
       - name: Smoke test — frozen binary launches (macOS)
         if: runner.os == 'macOS'

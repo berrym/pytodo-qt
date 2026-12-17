@@ -112,7 +112,7 @@ Each artifact has a sibling `.sha256` file. Verifying the checksum before instal
 
 #### Linux
 
-Two formats are provided for each architecture (`x86_64` and `arm64`).
+Two formats are provided for each architecture (`x86_64` and `arm64`). Both need glibc 2.38 or later: Ubuntu 24.04, Debian 13, Fedora 39, or anything newer.
 
 **AppImage** — single-file, self-contained, no install required:
 
