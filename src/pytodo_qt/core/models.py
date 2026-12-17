@@ -1064,7 +1064,12 @@ def compute_next_due_datetime(
 
 
 def is_recurrence_ended(item: TodoItem, next_due: date | None = None) -> bool:
-    """Check if a recurring item has reached its end condition."""
+    """Whether completing an open recurring item now would be its last time.
+
+    Asked before the completion is counted. An item that has been counted,
+    or that moves on without being completed, is not asked this: its count
+    is compared with the end count as it is.
+    """
     if not item.is_recurring:
         return True
     if (
@@ -1072,6 +1077,11 @@ def is_recurrence_ended(item: TodoItem, next_due: date | None = None) -> bool:
         and item.recurrence_count + 1 >= item.recurrence_end_count
     ):
         return True
+    return _is_past_end_date(item, next_due)
+
+
+def _is_past_end_date(item: TodoItem, next_due: date | None) -> bool:
+    """Whether an occurrence would come after the item's end date."""
     return (
         item.recurrence_end_date is not None
         and next_due is not None
@@ -1114,7 +1124,8 @@ def advance_overdue_recurring(item: TodoItem) -> bool:
 
     Returns True if the item was modified, False otherwise.
     Does NOT increment recurrence_count (that tracks completions only).
-    Increments missed_recurrences by the occurrences gone by.
+    Increments missed_recurrences by the occurrences gone by. An item to be
+    done a number of times is not ended by missing one, the last included.
 
     The item stays open and overdue until the day of its next occurrence,
     so that completing it late completes the occurrence it was due for.
@@ -1161,7 +1172,7 @@ def advance_overdue_recurring(item: TodoItem) -> bool:
         next_date = next_dt.date()
         next_time = next_dt.time().replace(second=0, microsecond=0)
 
-        if is_recurrence_ended(item, next_date):
+        if _is_past_end_date(item, next_date):
             item.set_complete(True)
             item.missed_recurrences += missed_count
             return True
@@ -1180,12 +1191,10 @@ def advance_overdue_recurring(item: TodoItem) -> bool:
         return False  # The next occurrence is still ahead
 
     moved_to = occurrence_date(*rule, gone_by, day)
-    if is_recurrence_ended(item, moved_to):
+    if item.recurrence_end_date is not None and moved_to > item.recurrence_end_date:
         # Recurrence expired while missed — mark as complete, the day
         # after which it would have gone on
-        missed = 1
-        if item.recurrence_end_date is not None and moved_to > item.recurrence_end_date:
-            missed = _steps_to(*rule, item.recurrence_end_date + timedelta(days=1), day)
+        missed = _steps_to(*rule, item.recurrence_end_date + timedelta(days=1), day)
         item.set_complete(True)
         item.missed_recurrences += missed
         _mark_moved_on(item, occurrence_date(*rule, missed, day), last_change)
@@ -1251,7 +1260,7 @@ def cycle_completed_recurring(item: TodoItem, todo_list: TodoList, day_start_hou
             return False  # Completed late, today — stay complete
         reset_day = min(next_date, last_day + timedelta(days=1))
 
-    if is_recurrence_ended(item, next_date):
+    if _is_past_end_date(item, next_date):
         return False  # Recurrence ended — stay complete permanently
 
     # Cycle to next occurrence — clear completed_at since this is a fresh cycle

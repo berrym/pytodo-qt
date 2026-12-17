@@ -947,6 +947,88 @@ class TestThroughTheDays:
         assert item.due_date == date(2026, 10, 31)
 
 
+class TestDoneANumberOfTimes:
+    """A task to be done N times is done N times (#136)."""
+
+    @staticmethod
+    def _done_on(days, item: TodoItem, when) -> list[int]:
+        """Complete the task at 10:00 on each of the days it is due."""
+        done = []
+        for day in when:
+            days.at(day, 10)
+            if not item.complete and days.day(item) <= day:
+                item.set_complete(True)
+                item.recurrence_count += 1
+                done.append(day)
+        return done
+
+    @pytest.mark.parametrize("times", [1, 2, 5])
+    def test_it_comes_up_that_many_times(self, days, times):
+        item = days.task("daily", recurrence_end_count=times)
+        assert self._done_on(days, item, range(10)) == list(range(times))
+        assert (item.complete, item.recurrence_count) == (True, times)
+        assert item.missed_recurrences == 0
+
+    @pytest.mark.parametrize(("kind", "due"), [("weekly", [0, 7, 14]), ("monthly", [0, 30, 61])])
+    def test_other_repeats_too(self, days, kind, due):
+        item = days.task(kind, recurrence_end_count=3)
+        assert self._done_on(days, item, range(100)) == due
+        assert item.complete
+
+    def test_by_the_minute(self, days):
+        item = days.task(
+            "minutely", recurrence_interval=60, due_time=time(0), recurrence_end_count=3
+        )
+        done = 0
+        for hour in range(1, 12):
+            days.at(0, hour)
+            if not item.complete:
+                item.set_complete(True)
+                item.recurrence_count += 1
+                done += 1
+        assert done == 3
+
+    @pytest.mark.parametrize("done", [0, 2])
+    def test_missing_the_last_one_does_not_end_it(self, days, done):
+        item = days.task("daily", recurrence_end_count=done + 1)
+        self._done_on(days, item, range(done))
+        for day in range(done, done + 4):
+            days.at(day, 12)
+            assert (days.day(item), item.complete) == (day, False)
+        assert self._done_on(days, item, range(done + 4, done + 8)) == [done + 4]
+        assert item.missed_recurrences == 4
+
+    def test_missing_the_last_one_by_the_minute_does_not_end_it(self, days):
+        item = days.task(
+            "minutely", recurrence_interval=60, due_time=time(0), recurrence_end_count=1
+        )
+        days.now += timedelta(hours=5, minutes=30)
+        assert advance_overdue_recurring(item)
+        assert (item.complete, item.due_time, item.missed_recurrences) == (False, time(6), 5)
+
+    def test_the_end_date_still_ends_one_by_the_minute(self, days):
+        item = days.task(
+            "minutely",
+            recurrence_interval=60,
+            due_time=time(22),
+            recurrence_end_count=9,
+            recurrence_end_date=days.START,
+        )
+        days.now += timedelta(hours=22, minutes=30)
+        assert advance_overdue_recurring(item)
+        assert (item.complete, item.due_time) == (False, time(23))
+        days.now += timedelta(hours=1)
+        assert advance_overdue_recurring(item)
+        assert item.complete
+
+    def test_the_end_date_still_ends_it(self, days):
+        end = days.START + timedelta(days=2)
+        done = days.task("daily", recurrence_end_count=9, recurrence_end_date=end)
+        missed = days.task("daily", recurrence_end_count=9, recurrence_end_date=end)
+        assert self._done_on(days, done, range(8)) == [0, 1, 2]
+        assert (missed.complete, missed.missed_recurrences, days.day(missed)) == (True, 3, 2)
+
+
 class TestWhenTheMoveIsDated:
     """A move to another occurrence is dated when it was due, not when
     this device made it: sync keeps the later change."""
