@@ -2253,6 +2253,8 @@ class MainWindow(QMainWindow):
         Returns:
             (merged_count, local_newer_count, identical_count, changed_list_ids)
         """
+        from ..core.models import keep_recurrence_day
+
         remote_db = Database.from_dict(json.loads(data.decode("utf-8")))
         merged_count = 0
         local_newer_count = 0
@@ -2275,6 +2277,7 @@ class MainWindow(QMainWindow):
                 for item_id, remote_item in remote_list.items.items():
                     if item_id in local_list.items:
                         local_item = local_list.items[item_id]
+                        keep_recurrence_day(local_item, remote_item)
                         if remote_item.updated_at > local_item.updated_at:
                             local_list.items[item_id] = remote_item
                             merged_count += 1
@@ -2975,11 +2978,18 @@ class MainWindow(QMainWindow):
                 and item.due_date
                 and item.recurrence_type
             ):
-                from ..core.models import compute_next_due_date, is_recurrence_ended
+                from ..core.models import (
+                    compute_next_due_date,
+                    is_recurrence_ended,
+                    recurrence_day_of,
+                )
                 from .commands import ToggleCompleteRecurringCommand
 
                 next_due = compute_next_due_date(
-                    item.due_date, item.recurrence_type, item.recurrence_interval
+                    item.due_date,
+                    item.recurrence_type,
+                    item.recurrence_interval,
+                    recurrence_day_of(item),
                 )
                 ended = is_recurrence_ended(item, next_due)
                 cmd = ToggleCompleteRecurringCommand(
@@ -3860,11 +3870,18 @@ class MainWindow(QMainWindow):
                     and item.recurrence_count >= item.recurrence_end_count
                 )
                 if not already_exhausted:
-                    from ..core.models import compute_next_due_date, is_recurrence_ended
+                    from ..core.models import (
+                        compute_next_due_date,
+                        is_recurrence_ended,
+                        recurrence_day_of,
+                    )
                     from .commands import ToggleCompleteRecurringCommand
 
                     next_due = compute_next_due_date(
-                        item.due_date, item.recurrence_type, item.recurrence_interval
+                        item.due_date,
+                        item.recurrence_type,
+                        item.recurrence_interval,
+                        recurrence_day_of(item),
                     )
                     ended = is_recurrence_ended(item, next_due)
                     cmd = ToggleCompleteRecurringCommand(

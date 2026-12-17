@@ -286,14 +286,12 @@ class TestMonthlyDateMocked:
             feb = compute_next_due_date(due, "monthly", 1)
         assert feb == date(2026, 2, 28)  # Clamped
 
-        # Now completing the Feb 28 item — but the original due was 31
-        # Key: the function uses current_due.day to determine the target
-        # So if we pass the clamped Feb 28, it becomes "every 28th" not "every 31st"
-        # This is a known trade-off of the advance-in-place model
+        # The day it is meant for is kept beside the due date (recurrence_day)
+        # and given here; without it, the 28th is taken as meant.
         fake_today2 = date(2026, 2, 28)
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today2)):
-            mar = compute_next_due_date(feb, "monthly", 1)
-        assert mar == date(2026, 3, 28)
+            assert compute_next_due_date(feb, "monthly", 1, 31) == date(2026, 3, 31)
+            assert compute_next_due_date(feb, "monthly", 1) == date(2026, 3, 28)
 
 
 # ---------------------------------------------------------------------------

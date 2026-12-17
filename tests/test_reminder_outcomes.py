@@ -14,7 +14,7 @@ import pytest
 from pytodo_qt.core import models
 from pytodo_qt.core.analytics import AnalyticsService
 from pytodo_qt.core.config import PomodoroConfig, TimeBlockConfig
-from pytodo_qt.core.database import DatabaseStorage
+from pytodo_qt.core.database import SCHEMA_VERSION, DatabaseStorage
 from pytodo_qt.core.models import Database, TodoItem, TodoList
 from pytodo_qt.core.notification_policy import PolicySettings
 from pytodo_qt.core.reminder_outcomes import (
@@ -113,6 +113,14 @@ class TestSettleRepeating:
         settled = settle(outcome(), done(item, at(23, 59, day=DAY + timedelta(days=6))))
         assert settled is not None and settled.done_at is not None
         assert settle(outcome(), done(item, at(0, day=DAY + timedelta(days=7)))) == outcome()
+
+    def test_a_monthly_task_after_a_short_month(self):
+        """Due Nov 30 for the 31st: the next is Dec 31, not Dec 30."""
+        due = date(2026, 11, 30)
+        row = outcome(due_at=to_ms(at(15, day=due)), shown_at=to_ms(at(14, 45, day=due)))
+        item = task(due_date=due, recurrence_type="monthly", recurrence_day=31)
+        settled = settle(row, done(item, at(10, day=date(2026, 12, 30))))
+        assert settled is not None and settled.done_at is not None
 
     def test_a_task_that_repeats_by_the_minute_since_then(self):
         item = task(recurrence_type="minutely", recurrence_interval=30)
@@ -485,10 +493,10 @@ class TestStorage:
         raw.close()
         storage.open()
         try:
-            assert storage.get_schema_version() == 28
+            assert storage.get_schema_version() == SCHEMA_VERSION
             assert storage.connection.execute("SELECT * FROM reminder_outcomes").fetchall() == []
             storage._migrate_schema_to_28()
-            assert storage.get_schema_version() == 28
+            assert storage.get_schema_version() == SCHEMA_VERSION
         finally:
             storage.close()
 

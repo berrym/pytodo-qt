@@ -589,6 +589,23 @@ class TestEditDueDateClearsTime:
 # Recurrence time preservation
 # ---------------------------------------------------------------------------
 class TestRecurrenceTimePreservation:
+    def test_undone_after_it_moved_on_it_has_its_day_of_the_month_again(self):
+        """Completed on Nov 30 for the 31st, and undone in December."""
+        from pytodo_qt.gui.commands import ToggleCompleteRecurringCommand
+
+        db, lst = Database(), create_todo_list("Test")
+        item = create_todo_item("Rent", due_date=date(2026, 11, 30), recurrence_type="monthly")
+        item.recurrence_day = 31
+        lst.add_item(item)
+        db.add_list(lst)
+        cmd = ToggleCompleteRecurringCommand(
+            make_window(db), lst.id, item.id, item.due_date, None, 0, False
+        )
+        cmd.redo()
+        item.due_date, item.recurrence_day = date(2026, 12, 31), None
+        cmd.undo()
+        assert (item.due_date, item.recurrence_day) == (date(2026, 11, 30), 31)
+
     def test_recurring_completion_preserves_time(self):
         """When a recurring item completes, the time should stay unchanged."""
         from pytodo_qt.core.models import compute_next_due_date

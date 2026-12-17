@@ -1004,3 +1004,208 @@ class TestWhenTheMoveIsDated:
         assert not models.has_just_moved_on(item)
         item.recurrence_type, item.updated_at = None, self._ms(1)
         assert not models.has_just_moved_on(item)
+
+
+class TestTheDayOfTheMonth:
+    """A short month does not change the day a task is meant for (#135)."""
+
+    @staticmethod
+    def _run(days, item, until: date, *, done: bool) -> list[str]:
+        """The due dates it comes to, the application running each day."""
+        seen = [str(item.due_date)]
+        day = item.due_date
+        while day < until:
+            days.now = datetime.combine(day, time(0, 0, 1))
+            advance_all_overdue_recurring(days.database)
+            if str(item.due_date) != seen[-1]:
+                seen.append(str(item.due_date))
+            if done and item.due_date == day:
+                days.now = datetime.combine(day, time(14))
+                item.set_complete(True)
+            day += timedelta(days=1)
+        return seen
+
+    @pytest.mark.parametrize("done", [True, False])
+    def test_the_31st(self, days, done):
+        item = days.task("monthly", due_date=date(2026, 10, 31), updated_at=0)
+        assert self._run(days, item, date(2027, 4, 2), done=done)[:6] == [
+            "2026-10-31",
+            "2026-11-30",
+            "2026-12-31",
+            "2027-01-31",
+            "2027-02-28",
+            "2027-03-31",
+        ]
+
+    @pytest.mark.parametrize("done", [True, False])
+    def test_the_29th_of_february(self, days, done):
+        item = days.task("yearly", due_date=date(2028, 2, 29), updated_at=0)
+        assert self._run(days, item, date(2032, 2, 29) + timedelta(days=1), done=done)[:5] == [
+            "2028-02-29",
+            "2029-02-28",
+            "2030-02-28",
+            "2031-02-28",
+            "2032-02-29",
+        ]
+
+    def test_it_is_kept_only_while_it_is_needed(self, days):
+        item = days.task("monthly", due_date=date(2026, 10, 31), updated_at=0)
+        assert item.recurrence_day is None
+        self._run(days, item, date(2026, 12, 1), done=False)
+        assert item.recurrence_day == 31
+        self._run(days, item, date(2027, 1, 1), done=False)
+        assert (item.due_date, item.recurrence_day) == (date(2026, 12, 31), None)
+
+    @pytest.mark.parametrize(
+        ("kind", "due", "kept", "meant"),
+        [
+            ("monthly", date(2026, 11, 30), 31, 31),
+            ("monthly", date(2026, 11, 15), 31, None),  # set to another day since
+            ("monthly", date(2026, 12, 30), 31, None),
+            ("monthly", date(2026, 12, 31), 31, None),
+            ("monthly", date(2026, 11, 30), None, None),
+            ("yearly", date(2027, 2, 28), 29, 29),
+            ("weekly", date(2026, 11, 30), 31, None),
+            ("monthly", None, 31, None),
+        ],
+    )
+    def test_when_the_day_kept_counts(self, kind, due, kept, meant):
+        item = TodoItem(recurrence_type=kind, due_date=due, recurrence_day=kept)
+        assert models.recurrence_day_of(item) == meant
+
+    def test_other_repeats_keep_none(self, days):
+        item = days.task("daily", due_date=date(2026, 10, 31), updated_at=0)
+        days.now = datetime(2026, 11, 1, 9)
+        advance_overdue_recurring(item)
+        assert (item.due_date, item.recurrence_day) == (date(2026, 11, 1), None)
+
+    def test_a_date_set_by_hand_is_the_new_day(self, days):
+        item = days.task("monthly", due_date=date(2026, 11, 15), recurrence_day=31, updated_at=0)
+        days.now = datetime(2026, 12, 20, 9)
+        advance_overdue_recurring(item)
+        assert (item.due_date, item.recurrence_day) == (date(2026, 12, 15), None)
+
+    def test_the_application_being_off_over_short_months(self, days):
+        item = days.task("monthly", due_date=date(2026, 10, 31), updated_at=0)
+        days.now = datetime(2027, 3, 5, 9)
+        advance_overdue_recurring(item)
+        assert (item.due_date, item.recurrence_day) == (date(2027, 2, 28), 31)
+        assert item.missed_recurrences == 4
+
+    def test_an_end_date_on_the_31st_has_its_occurrence(self, days):
+        item = days.task(
+            "monthly",
+            due_date=date(2026, 11, 30),
+            recurrence_day=31,
+            recurrence_end_date=date(2026, 12, 30),
+            updated_at=0,
+        )
+        days.now = datetime(2026, 12, 30, 9)
+        assert not advance_overdue_recurring(item)
+        days.now = datetime(2026, 12, 31, 9)
+        assert advance_overdue_recurring(item)
+        assert item.complete and item.missed_recurrences == 1
+
+    def test_the_next_date_shown(self, days):
+        item = days.task("monthly", due_date=date(2026, 11, 30), recurrence_day=31)
+        assert "Dec 31" in models.format_next_occurrence(item)
+
+    def test_it_goes_through_the_file_and_sync(self, tmp_path):
+        from pytodo_qt.core.database import DatabaseStorage
+
+        database, todo_list = Database(), create_todo_list("Tasks")
+        database.add_list(todo_list)
+        item = TodoItem(
+            reminder="Rent",
+            recurrence_type="monthly",
+            due_date=date(2026, 11, 30),
+            recurrence_day=31,
+        )
+        todo_list.add_item(item)
+        assert TodoItem.from_dict(item.to_dict()).recurrence_day == 31
+        storage = DatabaseStorage(tmp_path / "test.db")
+        try:
+            storage.save_database(database)
+            loaded = storage.get_item(item.id)
+            assert loaded is not None and loaded.recurrence_day == 31
+        finally:
+            storage.close()
+
+    def test_a_file_of_the_version_before(self, tmp_path):
+        from pytodo_qt.core.database import DatabaseStorage
+
+        storage = DatabaseStorage(tmp_path / "test.db")
+        storage.open()
+        todo_list = create_todo_list("Tasks")
+        item = TodoItem(reminder="Rent", due_date=date(2026, 11, 30), recurrence_type="monthly")
+        storage.save_list(todo_list)
+        storage.save_item(todo_list.id, item)
+        storage.connection.execute("ALTER TABLE items DROP COLUMN recurrence_day")
+        storage.set_schema_version(28)
+        storage.close()
+        storage.open()
+        try:
+            assert storage.get_schema_version() == 29
+            loaded = storage.get_item(item.id)
+            assert loaded is not None
+            assert (loaded.reminder, loaded.recurrence_day) == ("Rent", None)
+            storage.set_schema_version(28)
+            storage._migrate_schema_to_29()  # run again after an interruption
+            assert storage.get_schema_version() == 29
+        finally:
+            storage.close()
+
+
+class TestTheDayOfTheMonthInSync:
+    """A device on a version before the field sends none."""
+
+    @staticmethod
+    def _merge(local: TodoItem, **changes) -> TodoItem:
+        import json
+        from unittest.mock import MagicMock
+
+        from pytodo_qt.gui.main_window import MainWindow
+
+        here, todo_list = Database(), create_todo_list("Tasks")
+        here.add_list(todo_list)
+        todo_list.add_item(local)
+        data = here.to_dict()
+        sent = data["lists"][str(todo_list.id)]["items"][str(local.id)]
+        del sent["recurrence_day"]
+        sent.update(changes)
+        window = MagicMock()
+        window._database = here
+        MainWindow._merge_sync_data_internal(window, json.dumps(data).encode(), "Old")
+        merged = todo_list.items[local.id]
+        assert merged.reminder == changes.get("reminder", local.reminder)
+        return merged
+
+    @staticmethod
+    def _rent() -> TodoItem:
+        return TodoItem(
+            reminder="Rent",
+            recurrence_type="monthly",
+            due_date=date(2026, 11, 30),
+            recurrence_day=31,
+            updated_at=1000,
+        )
+
+    def test_an_edit_there_does_not_erase_it(self):
+        merged = self._merge(self._rent(), reminder="Rent, flat", updated_at=2000)
+        assert merged.recurrence_day == 31
+
+    def test_the_day_a_device_does_send_is_taken(self):
+        here = self._rent()
+        here.recurrence_day = None
+        assert self._merge(here, recurrence_day=31, updated_at=2000).recurrence_day == 31
+
+    def test_the_item_unchanged_is_the_same(self):
+        assert self._merge(self._rent()).recurrence_day == 31
+
+    def test_a_date_set_there_is_the_new_day(self):
+        merged = self._merge(self._rent(), due_date="2026-12-30", updated_at=2000)
+        assert merged.recurrence_day is None
+
+    def test_another_kind_of_repeat_set_there(self):
+        merged = self._merge(self._rent(), recurrence_type="yearly", updated_at=2000)
+        assert merged.recurrence_day is None

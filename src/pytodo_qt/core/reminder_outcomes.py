@@ -17,7 +17,7 @@ from datetime import datetime, time, timedelta
 from typing import NamedTuple
 
 from .config import LEAD_MINUTES_RANGE
-from .models import TodoItem, occurrence_date
+from .models import TodoItem, occurrence_date, recurrence_day_of
 
 # How far back the outcomes are counted, and how long they are kept.
 OUTCOME_WINDOW = timedelta(days=30)
@@ -62,7 +62,7 @@ def _next_day_ms(outcome: ReminderOutcome, item: TodoItem) -> int:
     kind = item.recurrence_type or "daily"
     if kind == "minutely":  # changed to it since: such a task has no lead reminder
         kind = "daily"
-    following = occurrence_date(due, kind, item.recurrence_interval, 1)
+    following = occurrence_date(due, kind, item.recurrence_interval, 1, recurrence_day_of(item))
     return to_ms(datetime.combine(following, time(0, 0)))
 
 

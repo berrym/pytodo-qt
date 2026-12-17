@@ -544,6 +544,7 @@ class ToggleCompleteRecurringCommand(QUndoCommand):
         self._list_id = list_id
         self._item_id = item_id
         self._old_due_date = old_due_date
+        self._old_recurrence_day: int | None = None
         self._new_due_date = new_due_date
         self._old_count = old_count
         self._ended = recurrence_ended
@@ -559,6 +560,7 @@ class ToggleCompleteRecurringCommand(QUndoCommand):
             return
         self._old_board_column = item.board_column
         self._old_completed_at = item.completed_at
+        self._old_recurrence_day = item.recurrence_day
         item.set_complete(True)
         item.recurrence_count = self._old_count + 1
         # Move to completion column
@@ -581,6 +583,7 @@ class ToggleCompleteRecurringCommand(QUndoCommand):
         item.complete = False
         item.completed_at = self._old_completed_at
         item.due_date = self._old_due_date
+        item.recurrence_day = self._old_recurrence_day
         item.recurrence_count = self._old_count
         item.board_column = self._old_board_column
         item.mark_updated()

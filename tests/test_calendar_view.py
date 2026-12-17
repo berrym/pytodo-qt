@@ -1590,6 +1590,25 @@ class TestRecurrenceProjection:
             f"as FUTURE, got {state}"
         )
 
+    def test_a_monthly_task_is_projected_on_its_own_day(self, qtbot, monkeypatch):
+        """Due Nov 30 for the 31st: Dec 31 is next, and Jan 31 after it."""
+        from pytodo_qt.core.models import create_todo_item
+        from pytodo_qt.gui.widgets import calendar_view
+
+        class Today(date):
+            @classmethod
+            def today(cls):
+                return date(2026, 12, 20)
+
+        cal = calendar_view.CalendarViewWidget()
+        qtbot.addWidget(cal)
+        monkeypatch.setattr(calendar_view, "date", Today)
+        item = create_todo_item("Rent", due_date=date(2026, 11, 30), recurrence_type="monthly")
+        item.recurrence_day = 31
+        scheduled: dict[date, list] = {item.due_date: [item]}
+        cal._project_recurrences_into(scheduled)
+        assert sorted(scheduled) == [date(2026, 11, 30), date(2026, 12, 31), date(2027, 1, 31)]
+
     def test_recurrence_end_count_stops_projection_emit(self, qtbot):
         """Regression for #53: projections must stop being emitted once
         ``recurrence_count >= recurrence_end_count``.

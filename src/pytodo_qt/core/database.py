@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 logger = Logger(__name__)
 
 # Schema version for SQLite database (continues from JSON schema_version=2)
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 # SQL statements for schema creation
 _CREATE_METADATA_TABLE = """
@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS items (
     recurrence_end_count INTEGER,
     recurrence_count INTEGER NOT NULL DEFAULT 0,
     missed_recurrences INTEGER NOT NULL DEFAULT 0,
+    recurrence_day INTEGER,
     time_spent INTEGER NOT NULL DEFAULT 0,
     pomodoro_count INTEGER NOT NULL DEFAULT 0,
     estimated_pomodoros INTEGER NOT NULL DEFAULT 0,
@@ -403,6 +404,7 @@ class DatabaseStorage:
         self._migrate_schema_to_26()
         self._migrate_schema_to_27()
         self._migrate_schema_to_28()
+        self._migrate_schema_to_29()
 
         # Create v6+ indexes (after migration ensures due_date column exists)
         for index_sql in _CREATE_INDEXES_V6:
@@ -887,6 +889,20 @@ class DatabaseStorage:
         self.set_schema_version(28)
         logger.log.info("Migrated schema -> 28: reminder_outcomes")
 
+    def _migrate_schema_to_29(self) -> None:
+        """Migrate schema to version 29 (the day of the month a repeat keeps to).
+
+        Empty for every item there is: that a due date on the 30th was
+        once on the 31st cannot be told from the date.
+        """
+        if self.get_schema_version() >= 29:
+            return
+        columns = [row[1] for row in self.connection.execute("PRAGMA table_info(items)")]
+        if "recurrence_day" not in columns:
+            self.connection.execute("ALTER TABLE items ADD COLUMN recurrence_day INTEGER")
+        self.set_schema_version(29)
+        logger.log.info("Migrated schema -> 29: items.recurrence_day")
+
     def get_schema_version(self) -> int:
         """Get current schema version."""
         cursor = self.connection.execute("SELECT value FROM metadata WHERE key = 'schema_version'")
@@ -1112,6 +1128,7 @@ class DatabaseStorage:
             "recurrence_end_count": item.recurrence_end_count,
             "recurrence_count": item.recurrence_count,
             "missed_recurrences": item.missed_recurrences,
+            "recurrence_day": item.recurrence_day,
             "time_spent": item.time_spent,
             "pomodoro_count": item.pomodoro_count,
             "estimated_pomodoros": item.estimated_pomodoros,
@@ -1299,6 +1316,7 @@ class DatabaseStorage:
             recurrence_end_count=recurrence_end_count,
             recurrence_count=recurrence_count,
             missed_recurrences=missed_recurrences,
+            recurrence_day=row["recurrence_day"],
             time_spent=time_spent,
             pomodoro_count=pomodoro_count,
             estimated_pomodoros=estimated_pomodoros,
