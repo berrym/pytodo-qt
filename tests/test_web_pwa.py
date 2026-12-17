@@ -2052,6 +2052,10 @@ class TestServerNotReached:
         """tests/js/queue_send.test.js, run under Node (#78)."""
         self._node("queue_send.test.js")
 
+    def test_a_list_made_private_is_let_go_of(self):
+        """tests/js/private_lists.test.js, run under Node (#142)."""
+        self._node("private_lists.test.js")
+
     def test_the_undo_keys_are_the_browsers_in_a_text_field(self):
         """tests/js/undo_keys.test.js, run under Node (#138)."""
         self._node("undo_keys.test.js")

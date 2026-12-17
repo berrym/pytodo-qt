@@ -18,6 +18,7 @@ from PyQt6.QtGui import QUndoCommand
 from ..core.models import TodoItem, TodoList
 
 if TYPE_CHECKING:
+    from ..core.models import Database
     from .main_window import MainWindow
 
 
@@ -49,6 +50,29 @@ def _best_incomplete_column(item: TodoItem, todo_list: TodoList) -> str:
             return progress_col
 
     return first_col
+
+
+def lists_changed_by(command: QUndoCommand, database: Database) -> list[TodoList] | None:
+    """The lists a command changes, or None where that cannot be told.
+
+    A command made of others, as a macro is, changes the lists of each of
+    them. A list that is no longer on record cannot be told.
+    """
+    if isinstance(command, AddListCommand):
+        new_list = command._new_list
+        return [database.lists.get(new_list.id, new_list)]
+    list_id = getattr(command, "_list_id", None)
+    if list_id is not None:
+        todo_list = database.lists.get(list_id)
+        return None if todo_list is None else [todo_list]
+    changed: list[TodoList] = []
+    for index in range(command.childCount()):
+        part = command.child(index)
+        lists = None if part is None else lists_changed_by(part, database)
+        if lists is None:
+            return None
+        changed.extend(lists)
+    return changed or None
 
 
 class AddItemCommand(QUndoCommand):

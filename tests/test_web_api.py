@@ -6769,6 +6769,9 @@ class _FakeAnalytics:
             p90_minutes=200.0,
         )
 
+    def of_shared_lists(self):
+        return self
+
     def completion_timing(self, **kwargs):
         self.last_completion_timing_kwargs = kwargs
         return self._completion_timing_result

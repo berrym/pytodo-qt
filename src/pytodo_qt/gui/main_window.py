@@ -1983,13 +1983,18 @@ class MainWindow(QMainWindow):
             self._auto_syncing_devices.discard(device.id)
 
     def _on_undo_index_changed(self) -> None:
-        """Notify auto-sync scheduler and web clients of changes."""
+        """Notify auto-sync scheduler and web clients of changes.
+
+        The web clients are told with a private list open too: the change
+        may be the one that made it private, and the page has then to let
+        go of it. They are told that something changed, not what.
+        """
+        if self._web_server is not None:
+            self._web_server.notify_clients()
         active_list = self._database.active_list
         if active_list and active_list.private:
             return
         self._auto_scheduler.notify_change()
-        if self._web_server is not None:
-            self._web_server.notify_clients()
 
     def _on_auto_push(self) -> None:
         """Handle debounced auto-push: push local data to online trusted peers."""
@@ -3183,6 +3188,10 @@ class MainWindow(QMainWindow):
                 self._database.lists[updated_list.id] = updated_list
                 self._save_database()
                 self._refresh_ui()
+                # Not a step of the undo stack, which tells them of the
+                # others: the list may just have become private.
+                if self._web_server is not None:
+                    self._web_server.notify_clients()
 
                 # Show status message
                 if updated_list.private:

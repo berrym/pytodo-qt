@@ -8784,6 +8784,10 @@
   // ====================================================================
 
   async function refreshLists() {
+    // A list chosen while this is on its way may be newer than the
+    // answer, as one just made here is: it is not left for not being
+    // in it.
+    var chosenBefore = currentListId;
     try {
       var answer = await apiAnswer("/lists");
       // The server refused the device while this was on its way: what
@@ -8791,8 +8795,18 @@
       // after the stores were emptied for the refusal.
       if (pinScreenUp) return;
       var lists = answer.data.lists;
+      var leaves =
+        answer.savedAt === null &&
+        chosenBefore !== null &&
+        chosenBefore === currentListId &&
+        !lists.some(function (lst) {
+          return lst.id === chosenBefore;
+        });
+      if (leaves) leaveList();
       renderLists(lists);
       cacheListsData(lists);
+      if (answer.savedAt === null) forgetListsNotIn(lists);
+      if (leaves) refreshCurrentList();
       // The server's own lists, and its own tasks under them, or no
       // list to have tasks: what is stored and still read is renewed.
       if (answer.savedAt === null && (!currentListId || listIsServers)) {
@@ -8806,6 +8820,108 @@
       if (cached && cached.length > 0) {
         renderLists(cached);
       }
+    }
+  }
+
+  // The server no longer has the chosen list for this page: it was made
+  // private, or deleted. Nothing of it stays on screen, an open task or
+  // menu included; the lists, drawn next, choose another.
+  function leaveList() {
+    currentListId = null;
+    if (listPickerName) listPickerName.textContent = "No lists";
+    closeContextMenu();
+    if (detailSheet && !detailSheet.classList.contains("hidden")) {
+      closeDetailSheet();
+    }
+    showToast("The list you had open is no longer available");
+  }
+
+  // Deletes what is stored here of every list that is not in lists, the
+  // server's own answer. A list made private is not to stay on a device
+  // that read it while it was shared.
+  async function forgetListsNotIn(lists) {
+    var listIds = {};
+    lists.forEach(function (lst) {
+      listIds[lst.id] = true;
+    });
+    if (storedCopies !== null) {
+      Object.keys(storedCopies).forEach(function (listId) {
+        if (!listIds[listId]) delete storedCopies[listId];
+      });
+    }
+    var forgotten = await Promise.all([
+      forgetCopiesNotIn(listIds),
+      forgetAnswersNotIn(listIds),
+    ]);
+    if (!forgotten[0] && !forgotten[1]) return;
+    // What is on screen of all lists together is read again.
+    var view = getRoute().view;
+    if (view === "search") refreshSearch();
+    if (view === "settings") refreshTrash();
+  }
+
+  // The copies in IndexedDB. Resolves to whether there were any.
+  async function forgetCopiesNotIn(listIds) {
+    var db = await openIDB();
+    if (!db) return false;
+    return new Promise(function (resolve) {
+      var any = false;
+      try {
+        var tx = db.transaction("listItems", "readwrite");
+        var walk = tx.objectStore("listItems").openCursor();
+        walk.onsuccess = function () {
+          var cursor = walk.result;
+          if (!cursor) return;
+          if (!listIds[cursor.value.listId]) {
+            any = true;
+            cursor.delete();
+          }
+          cursor.continue();
+        };
+        tx.oncomplete =
+          tx.onerror =
+          tx.onabort =
+            function () {
+              resolve(any);
+            };
+      } catch (e) {
+        resolve(false);
+      }
+    });
+  }
+
+  // The list an address of the server is about, by its id; null for one
+  // about all lists, or none.
+  function listOfAddress(address) {
+    var url = new URL(address);
+    var inPath = /^\/api\/lists\/([^/]+)/.exec(url.pathname);
+    return inPath ? inPath[1] : url.searchParams.get("list_id");
+  }
+
+  // The answers stored by the service worker. Once one about such a
+  // list is found, those about all lists go as well: the tags, the
+  // tasks last deleted. Resolves to whether there was one.
+  async function forgetAnswersNotIn(listIds) {
+    if (typeof caches === "undefined") return false;
+    try {
+      var cache = await caches.open(DATA_CACHE);
+      var requests = await cache.keys();
+      var any = requests.some(function (request) {
+        var listId = listOfAddress(request.url);
+        return listId !== null && !listIds[listId];
+      });
+      if (!any) return false;
+      await Promise.all(
+        requests.map(function (request) {
+          var listId = listOfAddress(request.url);
+          return listId !== null && listIds[listId]
+            ? null
+            : cache.delete(request);
+        }),
+      );
+      return true;
+    } catch (e) {
+      return false; // a store that cannot be reached
     }
   }
 
@@ -8842,13 +8958,15 @@
   async function refreshCurrentList() {
     if (!currentListId) {
       serverItems = [];
-      cachedItems = [];
       serverBoardData = null;
       listNotStored = false;
       boardNotStored = false;
       listPending = false;
       shownListId = null;
-      renderItems([]);
+      showQueuedChanges();
+      // There may be one by now.
+      await refreshLists();
+      if (currentListId) await refreshCurrentList();
       return;
     }
     // Another list may be chosen while this one is read: its answer is
@@ -8895,6 +9013,16 @@
       else readListAgainSoon();
     } catch (e) {
       console.error("Failed to load list:", e);
+      // The server's own word that it has no such list for this page:
+      // made private, or deleted. The stored copy does not stand in for
+      // that. The lists, read next, have the page leave the list.
+      if (e.status === 404 && !e.notTheServers) {
+        if (listId !== currentListId) return;
+        shownListId = listId;
+        showStoredCopy(listId, null, true);
+        await refreshLists();
+        return;
+      }
       // Fall back to IndexedDB cache
       var record = await getCachedListRecord(listId);
       if (listId !== currentListId) return;

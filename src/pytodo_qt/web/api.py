@@ -35,6 +35,8 @@ from ..core.notification_policy import ADVANCE_DAYS_RANGE, AdvanceCadence
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from PyQt6.QtGui import QUndoStack
+
     from ..core.config import ConfigManager
     from ..core.models import Database
     from ..core.nlp_parser import EntitySpan
@@ -1529,11 +1531,12 @@ async def handle_get_tags(request: web.Request) -> web.Response:
 async def handle_status(request: web.Request) -> web.Response:
     """GET /api/status — Return app status info."""
     db: Database = request.app[database_key]
+    lists = [lst for lst in db.active_lists() if not lst.private]
     result: dict[str, Any] = {
         "version": settings.__version__,
-        "list_count": sum(1 for lst in db.lists.values() if not lst.deleted),
-        "total_items": db.total_items(),
-        "total_completed": db.total_completed(),
+        "list_count": len(lists),
+        "total_items": sum(lst.active_item_count() for lst in lists),
+        "total_completed": sum(lst.completed_count() for lst in lists),
     }
     # Include sort tiers if config manager is available
     cm = request.app.get(config_manager_key)
@@ -1838,42 +1841,64 @@ def _find_item_and_list(db: Database, item_id: UUID) -> tuple[TodoItem | None, T
     return None, None
 
 
+def _next_undo_text(db: Database, stack: QUndoStack, *, redo: bool = False) -> str | None:
+    """The text of the change an undo, or a redo, from the page takes
+    back or makes again; None where there is none for it.
+
+    The stack is the desktop's own. A change to a private list, the one
+    that made it private included, is not the page's to see or to take
+    back, and neither is one whose lists cannot be told. Changes are
+    taken back in order, so those before it wait for the desktop.
+    """
+    from ..gui.commands import lists_changed_by
+
+    if not (stack.canRedo() if redo else stack.canUndo()):
+        return None
+    command = stack.command(stack.index() if redo else stack.index() - 1)
+    lists = None if command is None else lists_changed_by(command, db)
+    if lists is None or any(lst.private for lst in lists):
+        return None
+    return stack.redoText() if redo else stack.undoText()
+
+
 async def handle_undo(request: web.Request) -> web.Response:
     """POST /api/undo — Undo the last action."""
+    db: Database = request.app[database_key]
     window = request.app.get(main_window_key)
     if not window:
         return _error(503, "Undo not available")
     stack = window._undo_stack
-    if not stack.canUndo():
+    text = _next_undo_text(db, stack)
+    if text is None:
         return _error(400, "Nothing to undo")
-    text = stack.undoText()
     stack.undo()
     return web.json_response(
         {
             "ok": True,
             "undone": text,
-            "can_undo": stack.canUndo(),
-            "can_redo": stack.canRedo(),
+            "can_undo": _next_undo_text(db, stack) is not None,
+            "can_redo": _next_undo_text(db, stack, redo=True) is not None,
         }
     )
 
 
 async def handle_redo(request: web.Request) -> web.Response:
     """POST /api/redo — Redo the last undone action."""
+    db: Database = request.app[database_key]
     window = request.app.get(main_window_key)
     if not window:
         return _error(503, "Redo not available")
     stack = window._undo_stack
-    if not stack.canRedo():
+    text = _next_undo_text(db, stack, redo=True)
+    if text is None:
         return _error(400, "Nothing to redo")
-    text = stack.redoText()
     stack.redo()
     return web.json_response(
         {
             "ok": True,
             "redone": text,
-            "can_undo": stack.canUndo(),
-            "can_redo": stack.canRedo(),
+            "can_undo": _next_undo_text(db, stack) is not None,
+            "can_redo": _next_undo_text(db, stack, redo=True) is not None,
         }
     )
 
@@ -1890,26 +1915,28 @@ async def handle_undo_state(request: web.Request) -> web.Response:
                 "redo_text": "",
             }
         )
+    db: Database = request.app[database_key]
     stack = window._undo_stack
+    undo_text = _next_undo_text(db, stack)
+    redo_text = _next_undo_text(db, stack, redo=True)
     return web.json_response(
         {
-            "can_undo": stack.canUndo(),
-            "can_redo": stack.canRedo(),
-            "undo_text": stack.undoText(),
-            "redo_text": stack.redoText(),
+            "can_undo": undo_text is not None,
+            "can_redo": redo_text is not None,
+            "undo_text": undo_text or "",
+            "redo_text": redo_text or "",
         }
     )
 
 
 def _get_analytics(request: web.Request):
-    """Get AnalyticsService from direct injection or main window, or None."""
-    direct = request.app.get(analytics_key)
-    if direct is not None:
-        return direct
-    window = request.app.get(main_window_key)
-    if window is not None:
-        return getattr(window, "_analytics", None)
-    return None
+    """The statistics without private lists, from direct injection or the
+    main window, or None."""
+    analytics = request.app.get(analytics_key)
+    if analytics is None:
+        window = request.app.get(main_window_key)
+        analytics = getattr(window, "_analytics", None)
+    return None if analytics is None else analytics.of_shared_lists()
 
 
 def _parse_analytics_filters(request: web.Request) -> dict[str, str | None]:
