@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from ..core.config import ConfigManager
     from ..core.models import Database
     from ..core.nlp_parser import EntitySpan
+    from .device_store import PairedDevice
 
 # Typed app keys (shared with server.py, defined here to avoid circular imports)
 database_key: web.AppKey[Database] = web.AppKey("database")
@@ -48,8 +49,10 @@ config_manager_key: web.AppKey[ConfigManager] = web.AppKey("config_manager")
 ws_clients_key: web.AppKey[set[web.WebSocketResponse]] = web.AppKey("ws_clients")
 web_server_key: web.AppKey[Any] = web.AppKey("web_server")
 device_store_key: web.AppKey[Any] = web.AppKey("device_store")
+# The paired device that a request comes from, set by auth_middleware.
+authenticated_device_key: web.RequestKey[PairedDevice] = web.RequestKey("authenticated_device")
 # Where a WebSocket keeps the id of the paired device that opened it.
-WS_DEVICE_ID = "device_id"
+ws_device_id_key: web.ResponseKey[str] = web.ResponseKey("device_id")
 main_window_key: web.AppKey[Any] = web.AppKey("main_window")
 analytics_key: web.AppKey[Any] = web.AppKey("analytics")
 
@@ -135,7 +138,7 @@ async def auth_middleware(request: web.Request, handler: Callable[..., Any]) -> 
         return web.json_response({"error": "Authentication required", "status": 401}, status=401)
 
     # Stash device on request for downstream handlers
-    request["authenticated_device"] = device
+    request[authenticated_device_key] = device
 
     # Debounced last_seen update
     now = _time.time()
@@ -2234,9 +2237,9 @@ async def handle_websocket(request: web.Request) -> web.WebSocketResponse:
     from .server import static_asset_version
 
     ws = web.WebSocketResponse(heartbeat=30.0)
-    device = request.get("authenticated_device")
+    device = request.get(authenticated_device_key)
     if device is not None:
-        ws[WS_DEVICE_ID] = device.id
+        ws[ws_device_id_key] = device.id
     await ws.prepare(request)
     await ws.send_json({"event": "hello", "page_version": static_asset_version()})
 
@@ -2408,7 +2411,7 @@ async def close_device_sockets(clients: set[web.WebSocketResponse], device_id: s
     WebSocket would go on being told of every change, and the page would
     show its tasks until it next read something.
     """
-    removed = [ws for ws in clients if device_id is None or ws.get(WS_DEVICE_ID) == device_id]
+    removed = [ws for ws in clients if device_id is None or ws.get(ws_device_id_key) == device_id]
     for ws in removed:
         clients.discard(ws)
 
