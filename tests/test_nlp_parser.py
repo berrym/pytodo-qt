@@ -6,7 +6,9 @@ All date-dependent tests use the ``today`` parameter for deterministic results.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
+
+import pytest
 
 from pytodo_qt.core.config import TimeBlockConfig
 from pytodo_qt.core.nlp_parser import EntityKind, parse
@@ -2283,6 +2285,60 @@ class TestPartOfDayPhrasing:
 # ---------------------------------------------------------------------------
 # TestMomentPrepositions
 # ---------------------------------------------------------------------------
+
+
+class TestTimeWordsInReminderNames:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "buy morning coffee",
+            "book the night train",
+            "plan evening gown fitting",
+            "afternoon tea with Ann",
+            "good morning card for mom",
+            "read the midnight library",
+            "buy night light",
+            "plan the noon meeting",
+            "schedule early morning swim lessons",
+        ],
+    )
+    def test_a_time_word_before_its_noun_is_not_a_schedule(self, text: str) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == text
+        assert result.due_date is None
+        assert result.due_time is None
+        assert result.due_time_block is None
+
+    def test_an_explicit_block_does_not_consume_a_time_word_in_the_name(self) -> None:
+        result = parse("buy morning coffee tomorrow evening", today=TODAY)
+        assert result.reminder == "buy morning coffee"
+        assert result.due_date == TODAY + timedelta(days=1)
+        assert result.due_time_block == "evening"
+
+    @pytest.mark.parametrize(
+        "name", ["buy morning coffee", "watch late night show", "watch Tonight Show"]
+    )
+    def test_an_adjective_does_not_change_a_separate_clock_time(self, name: str) -> None:
+        result = parse(f"{name} at 3:30", today=TODAY)
+        assert result.reminder == name
+        assert result.due_time == time(15, 30)
+        assert result.due_time_block is None
+
+    @pytest.mark.parametrize(
+        ("text", "name", "date_offset", "block"),
+        [
+            ("call mom in the morning", "call mom", 0, "morning"),
+            ("call mom tomorrow morning", "call mom", 1, "morning"),
+            ("gym morning", "gym", 0, "morning"),
+        ],
+    )
+    def test_a_separate_time_word_still_schedules_the_reminder(
+        self, text: str, name: str, date_offset: int, block: str
+    ) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == name
+        assert result.due_date == TODAY + timedelta(days=date_offset)
+        assert result.due_time_block == block
 
 
 class TestMomentPrepositions:
