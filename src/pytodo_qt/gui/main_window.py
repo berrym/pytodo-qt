@@ -156,6 +156,8 @@ class MainWindow(QMainWindow):
     # At most this many notifications with buttons stay on screen; the
     # oldest goes when another comes (#60).
     _ACTIONABLE_KEPT = 3
+    # At most this many buttons on an operating system's notification.
+    _OS_BUTTONS = 3
 
     def __init__(self):
         super().__init__()
@@ -2470,11 +2472,13 @@ class MainWindow(QMainWindow):
 
     def _actions_for(self, target: ReminderTarget) -> list[tuple[str, str]]:
         """The buttons of a notification about one task, as (action,
-        label). Open is a click on the text, not a button: three
-        buttons at most, which notification servers show."""
+        label). Open is a click on the text, not a button. Dismiss
+        comes last: it lets the reminder go and leaves the task as it
+        is, as closing the notification does."""
         actions = [("done", self.tr("Done")), ("snooze", self.tr("Snooze"))]
         if target.join:
             actions.append(("join", self.tr("Join")))
+        actions.append(("dismiss", self.tr("Dismiss")))
         return actions
 
     async def _notify_actionable(self, title: str, body: str, target: ReminderTarget) -> None:
@@ -2501,6 +2505,9 @@ class MainWindow(QMainWindow):
             platform=sys.platform,
         )
         if use_os_notification:
+            # A meeting has one too many for a notification server. Dismiss
+            # gives way: the desktop's own close does the same.
+            os_actions = actions[: self._OS_BUTTONS]
             try:
                 from desktop_notifier import Button
 
@@ -2510,7 +2517,7 @@ class MainWindow(QMainWindow):
                     message=body,
                     buttons=[
                         Button(title=label, on_pressed=lambda a=action: act(a))
-                        for action, label in actions
+                        for action, label in os_actions
                     ],
                     on_clicked=lambda: act("open"),
                     on_dismissed=lambda: act("dismiss"),
@@ -2529,6 +2536,7 @@ class MainWindow(QMainWindow):
             actions=actions,
             on_action=act,
             on_click=lambda: act("open"),
+            on_close=lambda: act("dismiss"),
             tag=tag,
         )
         self._actionable.append((tag, None))
