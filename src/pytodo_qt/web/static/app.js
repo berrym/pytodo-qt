@@ -197,21 +197,37 @@
   // Accessibility: keyboard & focus management
   // ====================================================================
 
+  // The inputs that are not typed in: each is changed in one step.
+  var NOT_TYPED_IN =
+    /^(button|checkbox|color|file|image|radio|range|reset|submit)$/;
+
+  // Whether the element is a field that is typed in. The browser has an
+  // undo of its own for what is typed there.
+  function isTypedIn(el) {
+    if (!el) return false;
+    if (el.isContentEditable || el.tagName === "TEXTAREA") return true;
+    return el.tagName === "INPUT" && !NOT_TYPED_IN.test(el.type);
+  }
+
+  // What a key asks of the page: "undo", "redo" or null. Ctrl+Z is
+  // Undo, Ctrl+Shift+Z and Ctrl+Y are Redo (Cmd on a Mac). With Shift
+  // the key is "z" in some browsers and "Z" in others. In a field that
+  // is typed in they are the browser's, for the text: taken from it,
+  // they undid the last change on the server and left the text.
+  function undoKey(e) {
+    if (!(e.ctrlKey || e.metaKey) || isTypedIn(e.target)) return null;
+    var key = (e.key || "").toLowerCase();
+    if (key === "z") return e.shiftKey ? "redo" : "undo";
+    return key === "y" ? "redo" : null;
+  }
+
   // Escape key closes any open sheet or context menu
   document.addEventListener("keydown", function (e) {
-    // Undo/redo: Ctrl+Z / Ctrl+Shift+Z (or Cmd on Mac)
-    if ((e.ctrlKey || e.metaKey) && e.key === "z") {
+    var asked = undoKey(e);
+    if (asked) {
       e.preventDefault();
-      if (e.shiftKey) {
-        onRedo();
-      } else {
-        onUndo();
-      }
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key === "y") {
-      e.preventDefault();
-      onRedo();
+      if (asked === "redo") onRedo();
+      else onUndo();
       return;
     }
     if (e.key !== "Escape") return;
@@ -1336,13 +1352,40 @@
     return fate.outcome;
   }
 
+  // The changes made whose fate is not known yet: a promise of each.
+  var changesUnderWay = [];
+
+  // Resolves once the fate of every change made so far is known, an
+  // edit that still waits in the task sheet included: whether all of
+  // them are kept, by the server or in the queue. An Undo that went
+  // ahead of the change it is meant for took back the one before it.
+  async function changesAreKept() {
+    flushPendingItemFields();
+    var fates = await Promise.all(changesUnderWay);
+    return fates.every(function (fate) {
+      return fate.outcome === "sent" || fate.outcome === "queued";
+    });
+  }
+
+  // Makes a change as putThroughQueue does, and counts it among those
+  // under way until its fate is known.
+  function queueChange(path, opts, step) {
+    var change = putThroughQueue(path, opts, step);
+    changesUnderWay.push(change);
+    function over() {
+      changesUnderWay.splice(changesUnderWay.indexOf(change), 1);
+    }
+    change.then(over, over);
+    return change;
+  }
+
   // Puts a change into the queue, has it sent, and resolves to its
   // fate without saying anything of it: {outcome, message, answer},
   // where outcome is as for sendOrQueue, message the server's reason
   // for a refusal, and answer what the server sent back (for a
   // conflict, with the task as the server has it in "current"). The
   // task sheet tells of its own edits in its own place.
-  async function queueChange(path, opts, step) {
+  async function putThroughQueue(path, opts, step) {
     var before = getOfflineQueue();
     var carrier = enqueueOfflineEdit(path, opts);
     var after = getOfflineQueue();
@@ -7571,13 +7614,18 @@
       input.type = type;
     }
     input.value = value;
-    input.addEventListener("change", function () {
-      onChange(input.value);
-    });
+    // Told once of each value. A field that is only passed through, or
+    // whose text is as it was again, has no change: saved as one, it
+    // left a step for Undo that takes nothing back.
+    var told = input.value;
+    function tell() {
+      if (input.value === told) return;
+      told = input.value;
+      onChange(told);
+    }
+    input.addEventListener("change", tell);
     if (type === "text" || type === "textarea") {
-      input.addEventListener("blur", function () {
-        onChange(input.value);
-      });
+      input.addEventListener("blur", tell);
     }
     div.appendChild(input);
     return div;
@@ -8392,7 +8440,10 @@
     showToast("Redone (offline)");
   }
 
+  // A change that was refused is not there to be taken back, and the
+  // person has been told of it: nothing else is undone in its place.
   async function onUndo() {
+    if (!(await changesAreKept())) return;
     if (undoIsOffline()) {
       offlineUndoAction();
       return;
@@ -8416,6 +8467,7 @@
   }
 
   async function onRedo() {
+    if (!(await changesAreKept())) return;
     if (undoIsOffline()) {
       offlineRedoAction();
       return;
