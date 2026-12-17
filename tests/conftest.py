@@ -127,14 +127,40 @@ def pytest_runtest_teardown(item):
     the next ``processEvents`` then crashes the test run.
 
     Carrying out the deferred deletes here destroys each widget whole,
-    parent first, at a known point between tests.
+    parent first, at a known point between tests. Until then the widgets
+    are kept, see ``qtbot``.
     """
     result = yield
     from PyQt6.QtCore import QCoreApplication, QEvent
 
     if QCoreApplication.instance() is not None:
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    item.stash.get(_KEPT_WIDGETS, []).clear()
     return result
+
+
+_KEPT_WIDGETS = pytest.StashKey[list]()
+
+
+@pytest.fixture
+def qtbot(qtbot, request):
+    """pytest-qt's ``qtbot``, keeping the widgets it is given.
+
+    pytest-qt has a weak reference to each widget only. Once the test
+    function returns, nothing else may refer to one, and the garbage
+    collector can free it before it is closed, again piece by piece. A
+    plot's scene then has a timer pending that visits an item which is
+    gone, and the next ``processEvents`` crashes the test run.
+    """
+    kept = request.node.stash.setdefault(_KEPT_WIDGETS, [])
+    add_widget = qtbot.addWidget
+
+    def keep(widget, **options):
+        add_widget(widget, **options)
+        kept.append(widget)
+
+    qtbot.addWidget = qtbot.add_widget = keep
+    return qtbot
 
 
 @pytest.fixture(scope="session")
