@@ -173,26 +173,18 @@ class ListSyncSettingsDialog(QDialog):
         if self._list is None or self._storage is None:
             return
 
-        # Check if list is private
+        # The groups of a private list are shown as well: they apply again
+        # when the list is no longer private.
+        groups = self._storage.get_groups_for_list(self._list.id)
+        for cb in self._group_checkboxes:
+            cb.setChecked(cb.property("group_id") in (groups or ()))
+
         if self._list.private:
             self._private_radio.setChecked(True)
-            return
-
-        # Get current sync rules
-        rules = self._storage.get_sync_rules_for_list(self._list.id)
-
-        if not rules:
-            # No rules = sync everywhere
+        elif groups is None:
             self._all_devices_radio.setChecked(True)
         else:
-            # Has rules = selected groups only
             self._selected_groups_radio.setChecked(True)
-            rule_group_ids = {rule.group_id for rule in rules}
-
-            for cb in self._group_checkboxes:
-                group_id = cb.property("group_id")
-                if group_id in rule_group_ids:
-                    cb.setChecked(True)
 
     def _on_mode_changed(self, checked: bool) -> None:
         """Handle sync mode change."""
@@ -258,38 +250,28 @@ class ListSyncSettingsDialog(QDialog):
             if not self._list.private:
                 self._list.private = True
                 self._list.mark_updated()
-            # Clear any existing rules
-            self._storage.clear_list_sync_rules(self._list.id)
+            # The groups stay: "Toggle Private" makes the list public again
+            # without this dialog, and it must not sync with more devices
+            # than before.
             logger.log.info("List '%s' set to private", self._list.name)
             self.accept()
             return
 
-        # If was private, make it not private
+        if self._selected_groups_radio.isChecked():
+            groups = {cb.property("group_id") for cb in self._group_checkboxes if cb.isChecked()}
+            self._storage.set_groups_for_list(self._list.id, groups)
+            logger.log.info(
+                "List '%s' set to sync with %d selected group(s)", self._list.name, len(groups)
+            )
+        else:
+            self._storage.set_groups_for_list(self._list.id, None)
+            logger.log.info("List '%s' set to sync with all devices", self._list.name)
+
+        # After its groups are set, so that it is at no time public with
+        # the old ones.
         if self._list.private:
             self._list.private = False
             self._list.mark_updated()
-
-        # Handle sync rules
-        self._storage.clear_list_sync_rules(self._list.id)
-
-        if self._selected_groups_radio.isChecked():
-            # Add rules for selected groups
-            for cb in self._group_checkboxes:
-                if cb.isChecked():
-                    group_id = cb.property("group_id")
-                    self._storage.add_list_sync_rule(self._list.id, group_id)
-                    logger.log.debug(
-                        "Added sync rule: list '%s' -> group %s",
-                        self._list.name,
-                        group_id,
-                    )
-            logger.log.info(
-                "List '%s' set to sync with selected groups",
-                self._list.name,
-            )
-        else:
-            # All devices - no rules needed (default behavior)
-            logger.log.info("List '%s' set to sync with all devices", self._list.name)
 
         self.accept()
 

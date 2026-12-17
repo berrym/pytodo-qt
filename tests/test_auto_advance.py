@@ -1214,7 +1214,7 @@ class TestTheDayOfTheMonth:
             storage.close()
 
     def test_a_file_of_the_version_before(self, tmp_path):
-        from pytodo_qt.core.database import DatabaseStorage
+        from pytodo_qt.core.database import SCHEMA_VERSION, DatabaseStorage
 
         storage = DatabaseStorage(tmp_path / "test.db")
         storage.open()
@@ -1227,7 +1227,7 @@ class TestTheDayOfTheMonth:
         storage.close()
         storage.open()
         try:
-            assert storage.get_schema_version() == 29
+            assert storage.get_schema_version() == SCHEMA_VERSION
             loaded = storage.get_item(item.id)
             assert loaded is not None
             assert (loaded.reminder, loaded.recurrence_day) == ("Rent", None)

@@ -12,7 +12,6 @@ import pytest
 from pytodo_qt.core.database import SCHEMA_VERSION, DatabaseStorage
 from pytodo_qt.core.models import (
     Device,
-    ListSyncRule,
     PendingSync,
     SyncGroup,
     create_device,
@@ -106,28 +105,6 @@ class TestSyncGroupModel:
         assert restored.id == group.id
         assert restored.name == group.name
         assert restored.created_at == group.created_at
-
-
-class TestListSyncRuleModel:
-    """Tests for ListSyncRule model."""
-
-    def test_list_sync_rule_creation(self):
-        """Test creating a list sync rule."""
-        list_id = uuid4()
-        group_id = uuid4()
-        rule = ListSyncRule(list_id=list_id, group_id=group_id)
-
-        assert rule.list_id == list_id
-        assert rule.group_id == group_id
-
-    def test_list_sync_rule_serialization(self):
-        """Test rule serialization round-trip."""
-        rule = ListSyncRule(list_id=uuid4(), group_id=uuid4())
-        data = rule.to_dict()
-        restored = ListSyncRule.from_dict(data)
-
-        assert restored.list_id == rule.list_id
-        assert restored.group_id == rule.group_id
 
 
 class TestPendingSyncModel:
@@ -411,19 +388,6 @@ class TestDatabaseStorageListSyncRules:
             yield storage
             storage.close()
 
-    def test_add_list_sync_rule(self, storage):
-        """Test adding a sync rule for a list."""
-        lst = create_todo_list("Test List")
-        group = create_sync_group("Work")
-        storage.save_list(lst)
-        storage.save_sync_group(group)
-
-        storage.add_list_sync_rule(lst.id, group.id)
-
-        rules = storage.get_sync_rules_for_list(lst.id)
-        assert len(rules) == 1
-        assert rules[0].group_id == group.id
-
     def test_get_lists_for_group(self, storage):
         """Test getting lists that sync to a group."""
         lst1 = create_todo_list("List 1")
@@ -434,32 +398,14 @@ class TestDatabaseStorageListSyncRules:
         storage.save_list(lst2)
         storage.save_sync_group(group)
 
-        storage.add_list_sync_rule(lst1.id, group.id)
-        storage.add_list_sync_rule(lst2.id, group.id)
+        storage.set_groups_for_list(lst1.id, {group.id})
+        storage.set_groups_for_list(lst2.id, {group.id})
 
         list_ids = storage.get_lists_for_group(group.id)
 
         assert len(list_ids) == 2
         assert lst1.id in list_ids
         assert lst2.id in list_ids
-
-    def test_clear_list_sync_rules(self, storage):
-        """Test clearing all sync rules for a list."""
-        lst = create_todo_list("Test")
-        group1 = create_sync_group("Group1")
-        group2 = create_sync_group("Group2")
-
-        storage.save_list(lst)
-        storage.save_sync_group(group1)
-        storage.save_sync_group(group2)
-
-        storage.add_list_sync_rule(lst.id, group1.id)
-        storage.add_list_sync_rule(lst.id, group2.id)
-
-        count = storage.clear_list_sync_rules(lst.id)
-
-        assert count == 2
-        assert len(storage.get_sync_rules_for_list(lst.id)) == 0
 
 
 class TestDatabaseStoragePendingSyncs:
@@ -870,7 +816,7 @@ class TestListSyncRulesLogic:
         storage.add_device_to_group(device_in_group.id, group.id)
 
         # Add rule: list syncs to Work group
-        storage.add_list_sync_rule(lst.id, group.id)
+        storage.set_groups_for_list(lst.id, {group.id})
 
         # Check filtering
         syncable_in_group = storage.get_syncable_list_ids_for_device(device_in_group.id)
@@ -913,8 +859,7 @@ class TestListSyncRulesLogic:
         storage.add_device_to_group(device2.id, group2.id)
 
         # List syncs to both groups
-        storage.add_list_sync_rule(lst.id, group1.id)
-        storage.add_list_sync_rule(lst.id, group2.id)
+        storage.set_groups_for_list(lst.id, {group1.id, group2.id})
 
         # Both device1 and device2 should get it, but not device3
         assert lst.id in storage.get_syncable_list_ids_for_device(device1.id)

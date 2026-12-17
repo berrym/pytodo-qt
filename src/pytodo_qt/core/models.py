@@ -596,31 +596,6 @@ class SyncGroup:
 
 
 @dataclass
-class ListSyncRule:
-    """Rule defining which groups a list syncs to."""
-
-    list_id: UUID = field(default_factory=_uuid_factory)
-    group_id: UUID = field(default_factory=_uuid_factory)
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for serialization."""
-        return {
-            "list_id": str(self.list_id),
-            "group_id": str(self.group_id),
-        }
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> ListSyncRule:
-        """Create from dictionary."""
-        return cls(
-            list_id=UUID(data["list_id"]) if isinstance(data["list_id"], str) else data["list_id"],
-            group_id=UUID(data["group_id"])
-            if isinstance(data["group_id"], str)
-            else data["group_id"],
-        )
-
-
-@dataclass
 class PendingSync:
     """A queued sync operation for an offline device."""
 

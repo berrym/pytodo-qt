@@ -1837,10 +1837,25 @@ class DeviceManagerDialog(QDialog):
         if devices:
             device_warning = f"\n\n{len(devices)} device(s) will be removed from this group."
 
+        # A list that syncs with this group only syncs with no device then,
+        # until its sync settings are changed.
+        list_warning = ""
+        left_out = []
+        for list_id in self._storage.get_lists_for_group(group.id):
+            if self._storage.get_groups_for_list(list_id) == {group.id}:
+                lst = self._storage.get_list(list_id)
+                if lst is not None and not lst.deleted and not lst.private:
+                    left_out.append(lst.name)
+        if left_out:
+            list_warning = (
+                "\n\nThese lists sync only with this group, and will sync with no device: "
+                f"{', '.join(sorted(left_out))}."
+            )
+
         result = QMessageBox.question(
             self,
             self.tr("Delete Group"),
-            self.tr(f"Delete sync group '{group.name}'?{device_warning}"),
+            self.tr(f"Delete sync group '{group.name}'?{device_warning}{list_warning}"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
 

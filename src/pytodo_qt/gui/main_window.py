@@ -3245,11 +3245,15 @@ class MainWindow(QMainWindow):
                 if updated_list.private:
                     msg = self.tr(f'List "{updated_list.name}" is now private')
                 else:
-                    rules = self._storage.get_sync_rules_for_list(updated_list.id)
-                    if rules:
+                    groups = self._storage.get_groups_for_list(updated_list.id)
+                    if groups is None:
+                        msg = self.tr(f'List "{updated_list.name}" syncs to all devices')
+                    elif groups:
                         msg = self.tr(f'List "{updated_list.name}" syncs to selected groups')
                     else:
-                        msg = self.tr(f'List "{updated_list.name}" syncs to all devices')
+                        msg = self.tr(
+                            f'List "{updated_list.name}" syncs to no device: no group is selected'
+                        )
                 self.status_bar_widget.show_message(msg, 3000)
 
     @pyqtSlot(object)

@@ -18,7 +18,6 @@ from .models import (
     Database,
     Device,
     FocusSession,
-    ListSyncRule,
     PendingSync,
     SyncGroup,
     TodoItem,
@@ -32,7 +31,7 @@ if TYPE_CHECKING:
 logger = Logger(__name__)
 
 # Schema version for SQLite database (continues from JSON schema_version=2)
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 # SQL statements for schema creation
 _CREATE_METADATA_TABLE = """
@@ -135,6 +134,19 @@ CREATE TABLE IF NOT EXISTS list_sync_rules (
     PRIMARY KEY (list_id, group_id),
     FOREIGN KEY (list_id) REFERENCES lists(id) ON DELETE CASCADE,
     FOREIGN KEY (group_id) REFERENCES sync_groups(id) ON DELETE CASCADE
+)
+"""
+
+# The lists that sync with selected groups only; every other list syncs
+# with every device. The groups are in list_sync_rules, which can be empty
+# for a list named here: it then syncs with no device.
+#
+# Not a column of lists, and no foreign key: versions through v0.3.11b8
+# replace the row of every list they save. That would reset the column, or
+# delete the row here, and the list would sync with every device again.
+_CREATE_SELECTED_GROUP_LISTS_TABLE = """
+CREATE TABLE IF NOT EXISTS selected_group_lists (
+    list_id TEXT PRIMARY KEY
 )
 """
 
@@ -359,6 +371,7 @@ class DatabaseStorage:
         conn.execute(_CREATE_SYNC_GROUPS_TABLE)
         conn.execute(_CREATE_DEVICE_GROUPS_TABLE)
         conn.execute(_CREATE_LIST_SYNC_RULES_TABLE)
+        conn.execute(_CREATE_SELECTED_GROUP_LISTS_TABLE)
         conn.execute(_CREATE_PENDING_SYNCS_TABLE)
         conn.execute(_CREATE_FOCUS_SESSIONS_TABLE)
         conn.execute(_CREATE_NOTIFICATION_LOG_TABLE)
@@ -405,6 +418,14 @@ class DatabaseStorage:
         self._migrate_schema_to_27()
         self._migrate_schema_to_28()
         self._migrate_schema_to_29()
+        self._migrate_schema_to_30()
+
+        # Each time, not once: an earlier version that had the file open in
+        # between adds rules without the mark.
+        conn.execute(
+            "INSERT OR IGNORE INTO selected_group_lists (list_id) "
+            "SELECT DISTINCT list_id FROM list_sync_rules"
+        )
 
         # Create v6+ indexes (after migration ensures due_date column exists)
         for index_sql in _CREATE_INDEXES_V6:
@@ -903,6 +924,18 @@ class DatabaseStorage:
         self.set_schema_version(29)
         logger.log.info("Migrated schema -> 29: items.recurrence_day")
 
+    def _migrate_schema_to_30(self) -> None:
+        """Migrate schema to version 30 (lists that sync with selected groups only).
+
+        _create_schema fills selected_group_lists from the sync rules there
+        are. A list whose rules an earlier version lost cannot be told from
+        one that syncs with every device.
+        """
+        if self.get_schema_version() >= 30:
+            return
+        self.set_schema_version(30)
+        logger.log.info("Migrated schema -> 30: selected_group_lists")
+
     def get_schema_version(self) -> int:
         """Get current schema version."""
         cursor = self.connection.execute("SELECT value FROM metadata WHERE key = 'schema_version'")
@@ -981,6 +1014,9 @@ class DatabaseStorage:
     def save_list(self, lst: TodoList) -> None:
         """Save a list to the database (insert or update).
 
+        Updated in place: a replaced row takes the list's sync rules with
+        it (ON DELETE CASCADE).
+
         Args:
             lst: TodoList to save
         """
@@ -996,9 +1032,16 @@ class DatabaseStorage:
 
         self.connection.execute(
             """
-            INSERT OR REPLACE INTO lists
+            INSERT INTO lists
             (id, name, created_at, updated_at, deleted, private, board_columns)
             VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at,
+                deleted = excluded.deleted,
+                private = excluded.private,
+                board_columns = excluded.board_columns
             """,
             (
                 str(lst.id),
@@ -1468,12 +1511,28 @@ class DatabaseStorage:
         return self._row_to_device(row) if row else None
 
     def save_device(self, device: Device) -> None:
-        """Save a device (insert or update)."""
+        """Save a device (insert or update).
+
+        Updated in place: a replaced row takes the device's groups and
+        pending syncs with it (ON DELETE CASCADE). A new record of a
+        fingerprint that is already known, by another id, only says when
+        and where the device was seen: its name, trust and groups stay.
+        """
         self.connection.execute(
             """
-            INSERT OR REPLACE INTO devices
+            INSERT INTO devices
             (id, fingerprint, name, first_seen, last_seen, last_address, trust_level)
             VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                fingerprint = excluded.fingerprint,
+                name = excluded.name,
+                first_seen = excluded.first_seen,
+                last_seen = excluded.last_seen,
+                last_address = excluded.last_address,
+                trust_level = excluded.trust_level
+            ON CONFLICT(fingerprint) DO UPDATE SET
+                last_seen = excluded.last_seen,
+                last_address = excluded.last_address
             """,
             (
                 str(device.id),
@@ -1537,17 +1596,29 @@ class DatabaseStorage:
         return self._row_to_sync_group(row) if row else None
 
     def save_sync_group(self, group: SyncGroup) -> None:
-        """Save a sync group (insert or update)."""
+        """Save a sync group (insert or update).
+
+        Updated in place: a replaced row takes the group's devices and
+        lists with it (ON DELETE CASCADE).
+        """
         self.connection.execute(
             """
-            INSERT OR REPLACE INTO sync_groups (id, name, created_at, updated_at)
+            INSERT INTO sync_groups (id, name, created_at, updated_at)
             VALUES (?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at
             """,
             (str(group.id), group.name, group.created_at, group.updated_at),
         )
 
     def delete_sync_group(self, group_id: UUID) -> bool:
-        """Delete a sync group (cascades to device_groups and list_sync_rules)."""
+        """Delete a sync group (cascades to device_groups and list_sync_rules).
+
+        A list that synced with this group only stays in
+        selected_group_lists, so it then syncs with no device.
+        """
         cursor = self.connection.execute("DELETE FROM sync_groups WHERE id = ?", (str(group_id),))
         return cursor.rowcount > 0
 
@@ -1603,12 +1674,36 @@ class DatabaseStorage:
 
     # List sync rule operations
 
-    def get_sync_rules_for_list(self, list_id: UUID) -> list[ListSyncRule]:
-        """Get all sync rules for a list."""
+    def get_groups_for_list(self, list_id: UUID) -> set[UUID] | None:
+        """The groups a list syncs with, or None when it syncs with every device.
+
+        An empty set is "selected groups only" with no group selected: the
+        list syncs with no device.
+        """
+        marked = self.connection.execute(
+            "SELECT 1 FROM selected_group_lists WHERE list_id = ?", (str(list_id),)
+        ).fetchone()
+        if marked is None:
+            return None
         cursor = self.connection.execute(
-            "SELECT * FROM list_sync_rules WHERE list_id = ?", (str(list_id),)
+            "SELECT group_id FROM list_sync_rules WHERE list_id = ?", (str(list_id),)
         )
-        return [self._row_to_list_sync_rule(row) for row in cursor]
+        return {UUID(row["group_id"]) for row in cursor}
+
+    def set_groups_for_list(self, list_id: UUID, group_ids: Iterable[UUID] | None) -> None:
+        """Sync a list with these groups only, or with every device (None)."""
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM list_sync_rules WHERE list_id = ?", (str(list_id),))
+            if group_ids is None:
+                conn.execute("DELETE FROM selected_group_lists WHERE list_id = ?", (str(list_id),))
+                return
+            conn.execute(
+                "INSERT OR IGNORE INTO selected_group_lists (list_id) VALUES (?)", (str(list_id),)
+            )
+            conn.executemany(
+                "INSERT INTO list_sync_rules (list_id, group_id) VALUES (?, ?)",
+                [(str(list_id), str(group_id)) for group_id in set(group_ids)],
+            )
 
     def get_lists_for_group(self, group_id: UUID) -> list[UUID]:
         """Get all list IDs that sync to a group."""
@@ -1617,71 +1712,30 @@ class DatabaseStorage:
         )
         return [UUID(row["list_id"]) for row in cursor]
 
-    def add_list_sync_rule(self, list_id: UUID, group_id: UUID) -> None:
-        """Add a sync rule for a list."""
-        self.connection.execute(
-            "INSERT OR IGNORE INTO list_sync_rules (list_id, group_id) VALUES (?, ?)",
-            (str(list_id), str(group_id)),
-        )
-
-    def remove_list_sync_rule(self, list_id: UUID, group_id: UUID) -> bool:
-        """Remove a sync rule for a list."""
-        cursor = self.connection.execute(
-            "DELETE FROM list_sync_rules WHERE list_id = ? AND group_id = ?",
-            (str(list_id), str(group_id)),
-        )
-        return cursor.rowcount > 0
-
-    def clear_list_sync_rules(self, list_id: UUID) -> int:
-        """Remove all sync rules for a list (makes it sync everywhere)."""
-        cursor = self.connection.execute(
-            "DELETE FROM list_sync_rules WHERE list_id = ?", (str(list_id),)
-        )
-        return cursor.rowcount
-
     def get_syncable_list_ids_for_device(self, device_id: UUID) -> set[UUID]:
         """Get list IDs that should sync to a specific device.
 
-        A list syncs to a device if:
-        1. The list is not private
-        2. AND either:
-           a. The list has no sync rules (syncs everywhere)
-           b. OR the list has a rule for a group the device is in
+        A list syncs to a device if it is not private, and it either syncs
+        with every device or with a group the device is in.
 
         Returns:
             Set of list IDs that should sync to this device
         """
-        # Get all groups this device is in
-        device_groups = self.get_groups_for_device(device_id)
-        device_group_ids = {g.id for g in device_groups}
-
-        # Get all non-private, non-deleted lists
-        cursor = self.connection.execute("SELECT id FROM lists WHERE private = 0 AND deleted = 0")
-        all_list_ids = {UUID(row["id"]) for row in cursor}
-
-        # For each list, check if it should sync to this device
-        syncable_list_ids = set()
-
-        for list_id in all_list_ids:
-            rules = self.get_sync_rules_for_list(list_id)
-
-            if not rules:
-                # No rules = syncs everywhere
-                syncable_list_ids.add(list_id)
-            else:
-                # Has rules - check if any rule group matches device groups
-                rule_group_ids = {r.group_id for r in rules}
-                if rule_group_ids & device_group_ids:  # Intersection
-                    syncable_list_ids.add(list_id)
-
-        return syncable_list_ids
-
-    def _row_to_list_sync_rule(self, row: sqlite3.Row) -> ListSyncRule:
-        """Convert a database row to a ListSyncRule."""
-        return ListSyncRule(
-            list_id=UUID(row["list_id"]),
-            group_id=UUID(row["group_id"]),
+        cursor = self.connection.execute(
+            """
+            SELECT id FROM lists
+            WHERE private = 0 AND deleted = 0 AND (
+                id NOT IN (SELECT list_id FROM selected_group_lists)
+                OR id IN (
+                    SELECT lr.list_id FROM list_sync_rules lr
+                    JOIN device_groups dg ON dg.group_id = lr.group_id
+                    WHERE dg.device_id = ?
+                )
+            )
+            """,
+            (str(device_id),),
         )
+        return {UUID(row["id"]) for row in cursor}
 
     # Pending sync operations
 
@@ -2024,6 +2078,7 @@ class DatabaseStorage:
             conn.execute("DELETE FROM focus_sessions")
             conn.execute("DELETE FROM pending_syncs")
             conn.execute("DELETE FROM list_sync_rules")
+            conn.execute("DELETE FROM selected_group_lists")
             conn.execute("DELETE FROM device_groups")
             conn.execute("DELETE FROM sync_groups")
             conn.execute("DELETE FROM devices")

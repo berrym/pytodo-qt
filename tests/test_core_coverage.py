@@ -240,47 +240,6 @@ class TestMigrateSchema4To5:
             storage.close()
 
 
-class TestRemoveListSyncRule:
-    """Cover lines 848-852: remove_list_sync_rule."""
-
-    def test_remove_existing_rule(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = Path(tmpdir) / "test.db"
-            storage = DatabaseStorage(db_path)
-            storage.open()
-
-            list_id = uuid4()
-            group_id = uuid4()
-
-            # Create a sync group first
-            from pytodo_qt.core.models import SyncGroup
-
-            group = SyncGroup(id=group_id, name="Test Group")
-            storage.save_sync_group(group)
-
-            # Temporarily disable FK constraints to insert a rule
-            storage.connection.execute("PRAGMA foreign_keys = OFF")
-            storage.add_list_sync_rule(list_id, group_id)
-            storage.connection.execute("PRAGMA foreign_keys = ON")
-
-            # Remove it
-            result = storage.remove_list_sync_rule(list_id, group_id)
-            assert result is True
-
-            storage.close()
-
-    def test_remove_nonexistent_rule(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = Path(tmpdir) / "test.db"
-            storage = DatabaseStorage(db_path)
-            storage.open()
-
-            result = storage.remove_list_sync_rule(uuid4(), uuid4())
-            assert result is False
-
-            storage.close()
-
-
 class TestDatabaseStorageDeleteList:
     """Cover line 473-474: _row_to_list fallback for private column."""
 
