@@ -2375,9 +2375,10 @@ def _extract_dates_and_times(
                 return True
 
         following = tokens[stop]
-        # "Tonight" dates the task on its own, except in the name "Tonight Show".
-        if stop == start + 1 and tokens[start].text == "tonight":
-            return following.text != "show"
+        # "Tonight" dates the task on its own, except in a name such as
+        # "Tonight Show".
+        if stop == start + 1 and tokens[start].text in intents["night_words"]:
+            return following.text not in intents["night_word_names"]
 
         # A leading block can introduce an instruction ("morning call mom").
         # Prefer the title reading for a noun phrase like "morning call with Bob".
@@ -2385,7 +2386,7 @@ def _extract_dates_and_times(
             start == 0
             and stop + 1 < len(tokens)
             and following.text in intents["task_verbs"]
-            and tokens[stop + 1].text not in {"with", "for", "of"}
+            and tokens[stop + 1].text not in intents["task_verb_noun_links"]
         ):
             return True
 
@@ -2417,18 +2418,7 @@ def _extract_dates_and_times(
             word.isdigit() or _parse_time_token(word) is not None for word in (first, last)
         ):
             return True
-        if stop + 1 < len(tokens) and following.text in {
-            "at",
-            "by",
-            "before",
-            "after",
-            "between",
-            "from",
-            "to",
-            "through",
-            "till",
-            "until",
-        }:
+        if stop + 1 < len(tokens) and following.text in intents["part_of_day_time_links"]:
             word = tokens[stop + 1].text
             return (
                 word in tod
@@ -2438,15 +2428,19 @@ def _extract_dates_and_times(
         if (
             stop + 1 < len(tokens)
             and _token_to_number(following.text) is not None
-            and tokens[stop + 1].text in {"to", "through", "till", "until"}
+            and tokens[stop + 1].text in intents["range_words"]
         ):
             return True
-        return (
-            stop + 2 < len(tokens)
-            and following.text == "in"
-            and tokens[stop + 1].text == "the"
-            and tokens[stop + 2].text in part_of_day_words
-        )
+        # Another part of day after a lead-in: "morning in the evening".
+        for words in lead_ins:
+            after = stop + len(words)
+            if (
+                after < len(tokens)
+                and [tok.text for tok in tokens[stop:after]] == words
+                and tokens[after].text in part_of_day_words
+            ):
+                return True
+        return False
 
     # Multi-word time_of_day phrases first ("this morning", "this afternoon", etc.)
     for window_size in (3, 2):
