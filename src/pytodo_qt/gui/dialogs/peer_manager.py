@@ -31,7 +31,7 @@ from ...core.logger import Logger
 from ...core.models import Database
 from ...net.client import AsyncClient
 from ...net.discovery import DiscoveredPeer, get_discovery_service
-from .. import messages
+from .. import counted, messages
 from ..device_approvals import DeviceApprovals
 
 if TYPE_CHECKING:
@@ -296,7 +296,7 @@ class PeerManagerDialog(QDialog):
 
             local_newer = 0
             if self._client.was_refused():
-                self._approvals.show_refused(self, peer.name)
+                self._approvals.show_refused(self, peer.name, peer.fingerprint)
                 return
             if pull_success:
                 merged_count, local_newer = self._merge_sync_data(data, peer.fingerprint, peer.name)
@@ -323,7 +323,7 @@ class PeerManagerDialog(QDialog):
                         self.tr("Sync Complete"),
                         self.tr(
                             f"Synced with {peer.name}\n"
-                            f"Merged {merged_count} new items.\n"
+                            f"Merged {counted.items(merged_count)}.\n"
                             f"Pushed {len(push_data)} bytes."
                         ),
                     )
@@ -333,7 +333,7 @@ class PeerManagerDialog(QDialog):
                         self.tr("Sync Complete"),
                         self.tr(
                             f"Synced with {peer.name}\n"
-                            f"{local_newer} local items were newer (kept).\n"
+                            f"{counted.newer_here(local_newer)}\n"
                             f"Pushed {len(push_data)} bytes."
                         ),
                     )
@@ -351,7 +351,9 @@ class PeerManagerDialog(QDialog):
                 messages.warning(
                     self,
                     self.tr("Partial Sync"),
-                    self.tr(f"Pulled {merged_count} items from {peer.name}\nbut push failed."),
+                    self.tr(
+                        f"Pulled {counted.items(merged_count)} from {peer.name}\nbut push failed."
+                    ),
                 )
             elif push_success:
                 messages.warning(

@@ -178,7 +178,9 @@ class SyncDialog(QDialog):
     def _report_failure(self, text: str, fingerprint: str) -> None:
         """Say that nothing was synced, and why if the other device said it."""
         if self._client.was_refused() and self._approvals is not None:
-            self._approvals.show_refused(self, announced(fingerprint)[0] or self._last_host)
+            self._approvals.show_refused(
+                self, announced(fingerprint)[0] or self._last_host, fingerprint
+            )
         else:
             messages.warning(self, self.tr("Sync Failed"), text)
 

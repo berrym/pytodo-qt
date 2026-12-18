@@ -12,6 +12,7 @@ from uuid import UUID
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QFormLayout,
@@ -41,8 +42,8 @@ from ...core.models import Database, Device, create_sync_group
 from ...core.offline_queue import OfflineQueue
 from ...net.client import AsyncClient
 from ...net.discovery import DiscoveredPeer, get_discovery_service
-from .. import messages
-from ..device_approvals import DeviceApprovals, announced
+from .. import counted, messages
+from ..device_approvals import DeviceApprovals, SyncRequest, announced
 from ..styles.themes import get_colors, make_font
 from ..widgets.full_height_scroll_area import FullHeightScrollArea
 
@@ -90,6 +91,10 @@ class DeviceManagerDialog(QDialog):
         self._selected_group_id = None
         # A "Sync All" or "Sync Group" that was asked for and is not over.
         self._bulk_sync_in_flight = False
+        # The devices that asked to sync while this dialog is open and are
+        # still to be asked about.
+        self._to_ask: list[SyncRequest] = []
+        self._asking = False
 
         self._setup_ui()
         # Tall enough for the details of a device below the table, which
@@ -101,7 +106,9 @@ class DeviceManagerDialog(QDialog):
         if approvals is not None:
             # Asked in this dialog, or answered from the notice of a device.
             approvals.changed.connect(self._refresh_all)
-            self.finished.connect(lambda _: approvals.changed.disconnect(self._refresh_all))
+            # A notice of this application cannot be clicked under a dialog.
+            approvals.requested.connect(self._on_sync_requested)
+            self.finished.connect(self._stop_listening)
 
         # Auto-refresh timer for online status
         self._refresh_timer = QTimer(self)
@@ -558,6 +565,39 @@ class DeviceManagerDialog(QDialog):
             # One may have been answered elsewhere while another was asked.
             if request in self._approvals.waiting():
                 await self._approvals.ask(self, request.fingerprint, request.name, request.address)
+
+    def _stop_listening(self) -> None:
+        """Closed: what happens to the devices is no longer shown here."""
+        if self._approvals is not None:
+            self._approvals.changed.disconnect(self._refresh_all)
+            self._approvals.requested.disconnect(self._on_sync_requested)
+        self._to_ask.clear()
+
+    def _on_sync_requested(self, request: SyncRequest) -> None:
+        """A device asked to sync while this dialog is open: ask about it here.
+
+        In a task of its own: this is called while that device is being
+        answered, and it has its answer no sooner than this returns.
+        """
+        self._to_ask.append(request)
+        asyncio.ensure_future(self._ask_about_requests())
+
+    async def _ask_about_requests(self) -> None:
+        """Ask about the devices that asked, one after the other."""
+        if self._asking or self._approvals is None:
+            return
+        self._asking = True
+        try:
+            while self._to_ask:
+                request = self._to_ask.pop(0)
+                if any(r.fingerprint == request.fingerprint for r in self._approvals.waiting()):
+                    # Over a question of this dialog, if one is open.
+                    front = QApplication.activeModalWidget() or self
+                    await self._approvals.ask(
+                        front, request.fingerprint, request.name, request.address
+                    )
+        finally:
+            self._asking = False
 
     def _trust_text(self, device: Device) -> str:
         """The trust level of a device, as shown."""
@@ -1198,7 +1238,7 @@ class DeviceManagerDialog(QDialog):
                 peer.address, peer.port, fingerprint=peer.fingerprint
             )
             if self._client.was_refused():
-                self._approvals.show_refused(self, peer.name)
+                self._approvals.show_refused(self, peer.name, peer.fingerprint)
                 return
             merged_count = 0
             if pull_ok:
@@ -1220,7 +1260,7 @@ class DeviceManagerDialog(QDialog):
                     self.tr("Sync Complete"),
                     self.tr(
                         f"Synced with {peer.name}\n"
-                        f"Merged {merged_count} items, pushed {len(push_data)} bytes."
+                        f"Merged {counted.items(merged_count)}, pushed {len(push_data)} bytes."
                     ),
                 )
             else:
@@ -1516,7 +1556,7 @@ class DeviceManagerDialog(QDialog):
                 peer.address, peer.port, fingerprint=peer.fingerprint
             )
             if self._client.was_refused():
-                self._approvals.show_refused(self, device.name or peer.name)
+                self._approvals.show_refused(self, device.name or peer.name, device.fingerprint)
                 return
             merged_count = 0
             if success:
@@ -1538,7 +1578,7 @@ class DeviceManagerDialog(QDialog):
                     self.tr("Sync Complete"),
                     self.tr(
                         f"Synced with {device.name}\n"
-                        f"Merged {merged_count} items, pushed {len(push_data)} bytes."
+                        f"Merged {counted.items(merged_count)}, pushed {len(push_data)} bytes."
                     ),
                 )
             else:

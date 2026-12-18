@@ -16,6 +16,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QMessageBox, QWidget
 
 from pytodo_qt.core.database import SCHEMA_VERSION, DatabaseStorage
+from pytodo_qt.core.list_sharing import MergeCounts
 from pytodo_qt.core.models import (
     Database,
     Device,
@@ -470,10 +471,41 @@ class TestDevicesThatAsk:
         assert (saved.name, saved.trust_level) == ("Laptop", "blocked")
         assert saved.last_address == "10.0.0.2:5364"
 
+    def test_whoever_shows_them_is_told_of_each_once(self, approvals, announce):
+        requests = []
+        approvals.requested.connect(requests.append)
+        first = approvals.request(THEIRS, "10.0.0.2")
+        approvals.request(THEIRS, "10.0.0.2")
+        assert requests == [first]
+
+    @pytest.mark.parametrize(
+        ("asked", "decide", "wanted"),
+        [
+            (True, lambda a, _d: a.approve(THEIRS, "Laptop"), True),
+            (True, lambda a, _d: a.block(THEIRS, "Laptop"), False),
+            # The one who approves is about to sync with it.
+            (True, lambda a, _d: a.approve(THEIRS, "Laptop", sync_follows=True), False),
+            # It did not ask: nothing waits for its lists.
+            (False, lambda a, _d: a.approve(THEIRS, "Laptop"), False),
+            (True, lambda a, d: a.set_trust(d, "trusted"), True),
+            (True, lambda a, d: a.set_trust(d, "blocked"), False),
+        ],
+    )
+    def test_one_that_is_approved_is_to_be_synced_with(
+        self, approvals, storage, announce, asked, decide, wanted
+    ):
+        device = known(storage, "normal")
+        syncs = []
+        approvals.sync_wanted.connect(syncs.append)
+        if asked:
+            approvals.request(THEIRS, "10.0.0.2")
+        decide(approvals, device)
+        assert syncs == ([THEIRS] if wanted else [])
+
 
 @pytest.fixture
 def answer(monkeypatch):
-    """Answer each question with a button, and keep what was asked."""
+    """Answer each question with a button, and keep what was asked and told."""
     asked = []
     choices: list[str] = []
 
@@ -630,6 +662,21 @@ class TestTheQuestion:
         assert run(asked()) is False
         assert storage.get_device_by_fingerprint(THEIRS) is None
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("ask", "choice", "wanted"),
+        [("ask", "Approve", True), ("ask", "Not Now", False), ("confirm", "Approve", False)],
+    )
+    async def test_a_device_that_asked_is_synced_with_unless_a_sync_follows(
+        self, approvals, answer, ask, choice, wanted
+    ):
+        syncs = []
+        approvals.sync_wanted.connect(syncs.append)
+        approvals.request(THEIRS, "10.0.0.2")
+        answer.choose(choice)
+        await getattr(approvals, ask)(None, THEIRS, "Laptop", "10.0.0.2:5364")
+        assert syncs == ([THEIRS] if wanted else [])
+
 
 def questions(parent) -> list[QMessageBox]:
     """The questions that are open in a window."""
@@ -638,6 +685,107 @@ def questions(parent) -> list[QMessageBox]:
         for child in parent.children()
         if isinstance(child, QMessageBox) and not isinstance(child, Reports)
     ]
+
+
+class TestTheOtherSideRefused:
+    """The message is one of the reports of its window (gui/messages.py)."""
+
+    APPROVED = (
+        Severity.INFORMATION,
+        "Approved",
+        "“Laptop” has approved this computer, and the two have synced.",
+        1,
+    )
+
+    @pytest.fixture
+    def parent(self, qtbot):
+        parent = QWidget()
+        qtbot.addWidget(parent)
+        return parent
+
+    def test_the_message_is_not_waited_for(self, approvals, parent):
+        """While one is waited for inside a sync, no other device is answered."""
+        approvals.show_refused(parent, "<b>Laptop</b>", THEIRS)
+        ((severity, title, text, _times),) = Reports.of(parent).reports()
+        assert (severity, title) == (Severity.WARNING, "Not Approved Yet")
+        assert "“bLaptop/b” has not approved this computer yet" in text
+        assert Reports.of(parent).isVisible()
+        assert Reports.of(parent).textFormat() == Qt.TextFormat.PlainText
+        assert Reports.of(parent).windowModality() == Qt.WindowModality.NonModal
+
+    def test_it_says_so_once_that_device_syncs(self, approvals, parent):
+        approvals.show_refused(parent, "Laptop", THEIRS)
+        approvals.synced_from("another-key")
+        ((severity, title, _text, _times),) = Reports.of(parent).reports()
+        assert (severity, title) == (Severity.WARNING, "Not Approved Yet")
+        approvals.synced_from(THEIRS)
+        assert Reports.of(parent).reports() == [self.APPROVED]
+        assert Reports.of(parent).text() == self.APPROVED[2]
+        assert Reports.of(parent).icon() == QMessageBox.Icon.Information
+
+    def test_said_twice_it_is_one_message_and_that_one_changes(self, approvals, parent):
+        for _ in range(2):
+            approvals.show_refused(parent, "Laptop", THEIRS)
+        assert [times for *_report, times in Reports.of(parent).reports()] == [2]
+        approvals.synced_from(THEIRS)
+        assert Reports.of(parent).reports() == [self.APPROVED]
+
+    def test_the_other_reports_of_the_window_stay(self, approvals, parent):
+        messages.critical(parent, "Sync Error", "Sync failed: no route")
+        approvals.show_refused(parent, "Desktop", "another-key")
+        approvals.show_refused(parent, "Laptop", THEIRS)
+        approvals.synced_from(THEIRS)
+        error, desktop, laptop = Reports.of(parent).reports()
+        assert error == (Severity.ERROR, "Sync Error", "Sync failed: no route", 1)
+        assert (desktop[0], "“Desktop” has not approved" in desktop[2]) == (Severity.WARNING, True)
+        assert laptop == self.APPROVED
+
+    def test_it_stays_while_another_device_of_that_name_has_not_approved(self, approvals, parent):
+        approvals.show_refused(parent, "Laptop", THEIRS)
+        approvals.show_refused(parent, "Laptop", "another-key")
+        approvals.synced_from(THEIRS)
+        ((severity, title, _text, _times),) = Reports.of(parent).reports()
+        assert (severity, title) == (Severity.WARNING, "Not Approved Yet")
+        approvals.synced_from("another-key")
+        assert Reports.of(parent).reports() == [self.APPROVED]
+
+    def test_one_of_that_name_in_another_window_does_not_keep_it(self, qtbot, approvals, parent):
+        other = QWidget()
+        qtbot.addWidget(other)
+        approvals.show_refused(parent, "Laptop", THEIRS)
+        approvals.show_refused(other, "Laptop", "another-key")
+        approvals.synced_from(THEIRS)
+        assert Reports.of(parent).reports() == [self.APPROVED]
+        ((severity, title, _text, _times),) = Reports.of(other).reports()
+        assert (severity, title) == (Severity.WARNING, "Not Approved Yet")
+
+    def test_a_closed_message_is_left_alone(self, approvals, parent):
+        approvals.show_refused(parent, "Laptop", THEIRS)
+        Reports.of(parent).done(0)
+        approvals.synced_from(THEIRS)
+        assert Reports.of(parent).reports() == []
+        assert not Reports.of(parent).isVisible()
+
+    def test_it_changes_once(self, approvals, parent):
+        approvals.show_refused(parent, "Laptop", THEIRS)
+        approvals.synced_from(THEIRS)
+        Reports.of(parent).done(0)
+        approvals.synced_from(THEIRS)
+        assert Reports.of(parent).reports() == []
+
+    def test_a_window_that_is_gone_is_left_alone(self, approvals):
+        parent = QWidget()
+        approvals.show_refused(parent, "Laptop", THEIRS)
+        sip.delete(parent)
+        approvals.synced_from(THEIRS)
+
+    def test_without_a_window_it_changes_too(self, approvals):
+        approvals.show_refused(None, "Laptop", THEIRS)
+        try:
+            approvals.synced_from(THEIRS)
+            assert self.APPROVED in Reports.of(None).reports()
+        finally:
+            Reports.of(None).done(0)
 
 
 def window_with(approvals, storage=None, **more) -> SimpleNamespace:
@@ -651,6 +799,7 @@ def window_with(approvals, storage=None, **more) -> SimpleNamespace:
         _requests_shown=set(),
         _showing_request=False,
         _bulk_sync_in_flight=False,
+        _device_manager=None,
         _ACTIONABLE_KEPT=MainWindow._ACTIONABLE_KEPT,
         _OS_BUTTONS=MainWindow._OS_BUTTONS,
         _shutting_down=False,
@@ -672,6 +821,9 @@ def window_with(approvals, storage=None, **more) -> SimpleNamespace:
         "_group_devices_online",
         "_on_sync_refused",
         "_on_device_answered",
+        "_on_device_manager",
+        "_on_sync_wanted",
+        "_sync_after_approval",
         "_withdraw_actionable",
         "_forget_actionable",
     ):
@@ -802,6 +954,60 @@ class TestTheNotice:
         await settle()
         assert not approvals.may_sync(THEIRS)
 
+    @pytest.mark.asyncio
+    async def test_none_while_the_device_manager_is_open(self, approvals, announce):
+        """A notice of this application cannot be clicked under a dialog."""
+        window = window_with(approvals)
+        window._device_manager = object()
+        window._on_sync_refused("10.0.0.2", THEIRS)
+        await settle()
+        assert self.shown(window) == []
+        assert len(approvals.waiting()) == 1
+        # Put off in the dialog, it waits there.
+        window._device_manager = None
+        await window._notify_sync_request()
+        assert self.shown(window) == []
+
+    @pytest.mark.asyncio
+    async def test_the_next_one_waits_until_the_device_manager_is_closed(self, approvals, announce):
+        window = window_with(approvals)
+        for n in range(2):
+            window._on_sync_refused("10.0.0.2", f"key-{n}")
+        await settle()
+        window._device_manager = object()
+        approvals.block("key-0")
+        await settle()
+        assert self.shown(window) == ["sync-request:key-0"]
+        window._device_manager = None
+        await window._notify_sync_request()
+        assert self.shown(window)[1:] == ["sync-request:key-1"]
+
+    @pytest.mark.asyncio
+    async def test_opening_the_device_manager_takes_it_away(self, approvals, announce):
+        window = window_with(approvals, _database=None, _on_device_sync_received=None)
+        for n in range(2):
+            window._on_sync_refused("10.0.0.2", f"key-{n}")
+        await settle()
+        assert self.shown(window) == ["sync-request:key-0"]
+        dialog = MagicMock()
+        inside = []
+
+        def stay_open():
+            inside.append(window._device_manager)
+            window._on_sync_refused("10.0.0.2", "key-2")
+
+        dialog.exec.side_effect = stay_open
+        with patch("pytodo_qt.gui.main_window.DeviceManagerDialog", return_value=dialog):
+            window._on_device_manager()
+        await settle()
+        assert inside == [dialog]
+        assert window._device_manager is None
+        window._notification_manager.dismiss_tagged.assert_called_once_with("sync-request:key-0")
+        # The one that came before the dialog and had no notice yet gets
+        # it now. The others were shown: in a notice, or in the dialog.
+        assert self.shown(window)[1:] == ["sync-request:key-1"]
+        assert len(approvals.waiting()) == 3
+
 
 class TestTheMainWindow:
     @pytest.mark.parametrize("sync", ["_do_sync_pull", "_do_sync_push"])
@@ -839,7 +1045,7 @@ class TestTheMainWindow:
         with patch.object(
             approvals,
             "show_refused",
-            lambda _w, name: DeviceApprovals.show_refused(approvals, None, name),
+            lambda _w, *what: DeviceApprovals.show_refused(approvals, None, *what),
         ):
             getattr(MainWindow, sync)(window, "10.0.0.2", 5364, THEIRS)
             await settle()
@@ -911,6 +1117,164 @@ class TestTheMainWindow:
         assert options["may_sync"] == approvals.may_sync
         assert options["on_sync_refused"] == window._on_sync_refused
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("found", "went", "said"),
+        [
+            (True, True, "Device approved and synced"),
+            (True, False, "Device approved. Sync again on either device."),
+            # Nothing says at which port it listens.
+            (False, True, "Device approved. Sync again on either device."),
+        ],
+    )
+    async def test_an_approved_device_is_synced_with_at_once(
+        self, approvals, storage, announce, found, went, said
+    ):
+        peer = announce("Laptop", "10.0.0.2") if found else None
+        sync = AsyncMock(return_value=went)
+        window = window_with(approvals, storage, _auto_sync_with_device=sync)
+        approvals.sync_wanted.connect(lambda fingerprint: window._on_sync_wanted(fingerprint))
+        window._on_sync_refused("10.0.0.2", THEIRS)
+        await settle()
+        window._notification_manager.show.call_args.kwargs["on_action"]("approve")
+        await settle()
+        if found:
+            device, where = sync.await_args.args
+            assert (device.fingerprint, where) == (THEIRS, peer)
+        else:
+            sync.assert_not_awaited()
+        assert [call.args[0] for call in window.status_bar_widget.show_message.call_args_list] == [
+            "Device approved",
+            said,
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("approved_there", [True, False])
+    async def test_a_sync_nobody_asked_for_says_whether_it_went_through(
+        self, approvals, storage, announce, approved_there
+    ):
+        device = known(storage, "trusted")
+        queue = SyncQueue(client_with(yes))
+        window = window_with(
+            approvals,
+            storage,
+            _sync_queue=queue,
+            _database=Database(),
+            _auto_syncing_devices=set(),
+            _unseen_changes=set(),
+            _save_database=MagicMock(),
+            _refresh_ui=MagicMock(),
+        )
+        for name in ("_merge_sync_data_internal", "_record_unseen_changes"):
+            setattr(window, name, getattr(MainWindow, name).__get__(window))
+        await queue.start()
+        async with serving(lambda _fingerprint: approved_there) as there:
+            peer = announce("Laptop", port=there.port)
+            with patch("pytodo_qt.gui.main_window.asyncio.sleep", AsyncMock()):
+                went = await MainWindow._auto_sync_with_device(window, device, peer)
+        await queue.stop()
+        assert went is approved_there
+        assert len(there.received) == (1 if approved_there else 0)
+
+    @pytest.mark.asyncio
+    async def test_a_sync_that_only_pulled_did_not_go_through(self, approvals, storage, announce):
+        device = known(storage, "trusted")
+        results = [
+            SyncResult(success=True, data=b'{"lists": {}}'),
+            SyncResult(success=False, status=SyncStatus.FAILED),
+        ]
+        window = window_with(
+            approvals,
+            storage,
+            _sync_queue=SimpleNamespace(execute=AsyncMock(side_effect=results)),
+            _database=Database(),
+            _auto_syncing_devices=set(),
+            _unseen_changes=set(),
+        )
+        for name in ("_merge_sync_data_internal", "_record_unseen_changes"):
+            setattr(window, name, getattr(MainWindow, name).__get__(window))
+        with patch("pytodo_qt.gui.main_window.asyncio.sleep", AsyncMock()):
+            went = await MainWindow._auto_sync_with_device(window, device, announce("Laptop"))
+        assert went is False
+
+    @pytest.mark.asyncio
+    async def test_the_device_that_was_refused_is_told_by_the_sync_that_follows(
+        self, qtbot, approvals, storage, announce, tmp_path
+    ):
+        """Both devices: this one approves, the other one waits."""
+        ours = HERE.fingerprint()
+        theirs = DatabaseStorage(tmp_path / "theirs.db")
+        theirs.open()
+        waiting = DeviceApprovals(theirs)
+        their_window = QWidget()
+        qtbot.addWidget(their_window)
+        waiting.show_refused(their_window, "Desktop", ours)
+        queue = SyncQueue(client_with(approvals.may_sync))
+        window = window_with(
+            approvals,
+            storage,
+            _sync_queue=queue,
+            _database=Database(),
+            _auto_syncing_devices=set(),
+            _unseen_changes=set(),
+            _save_database=MagicMock(),
+            _refresh_ui=MagicMock(),
+        )
+        for name in (
+            "_auto_sync_with_device",
+            "_merge_sync_data_internal",
+            "_record_unseen_changes",
+        ):
+            setattr(window, name, getattr(MainWindow, name).__get__(window))
+        approvals.sync_wanted.connect(lambda fingerprint: window._on_sync_wanted(fingerprint))
+        await queue.start()
+        server = AsyncServer(host="127.0.0.1", port=0)
+        with patch.object(
+            server_module, "get_or_create_identity", return_value=SimpleNamespace(keypair=THERE)
+        ):
+            await server.start(
+                get_sync_data=lambda _fingerprint: b'{"lists": {}}',
+                on_sync_received=lambda _data, fingerprint: waiting.synced_from(fingerprint),
+                may_sync=lambda fingerprint: fingerprint == ours,
+            )
+        assert server._server is not None
+        announce("Laptop", port=server._server.sockets[0].getsockname()[1])
+        pause = asyncio.sleep
+        try:
+            with patch("pytodo_qt.gui.main_window.asyncio.sleep", lambda _delay: pause(0)):
+                window._on_sync_refused("127.0.0.1", THEIRS)
+                await settle()
+                window._notification_manager.show.call_args.kwargs["on_action"]("approve")
+                for _ in range(500):
+                    if window.status_bar_widget.show_message.call_count == 2:
+                        break
+                    await pause(0.01)
+        finally:
+            await server.stop()
+            await queue.stop()
+            theirs.close()
+        assert window.status_bar_widget.show_message.call_args.args == (
+            "Device approved and synced",
+        )
+        assert (
+            Reports.of(their_window).text()
+            == "“Desktop” has approved this computer, and the two have synced."
+        )
+
+    def test_a_sync_that_comes_in_puts_the_message_right(self, qtbot, approvals, storage):
+        known(storage, "trusted")
+        window = window_with(
+            approvals,
+            storage,
+            _merge_sync_data_internal=lambda *_what: MergeCounts(0, 0, 0, frozenset()),
+            _record_unseen_changes=lambda _changed: None,
+        )
+        parent = QWidget()
+        qtbot.addWidget(parent)
+        approvals.show_refused(parent, "Laptop", THEIRS)
+        MainWindow._on_sync_received(window, b"{}", THEIRS)
+        assert "has approved this computer" in Reports.of(parent).text()
+
 
 @pytest.fixture
 def database():
@@ -924,6 +1288,15 @@ def database():
 async def finished(slot):
     """Run a coroutine slot to its end: called by itself, it only starts."""
     await slot.__wrapped__(slot.__self__)
+
+
+async def until(condition):
+    """Let the other tasks run until something has come about."""
+    for _ in range(300):
+        await asyncio.sleep(0.01)
+        if condition():
+            return
+    raise AssertionError("it did not come about")
 
 
 class TestAnAddressThatIsTypedIn:
@@ -1094,11 +1467,126 @@ class TestTheDeviceManager:
         for field in (dialog.device_name_edit, dialog.trust_combo, dialog.update_fp_btn):
             qtbot.waitUntil(lambda field=field: field.height() >= field.sizeHint().height())
 
-    def test_a_closed_dialog_is_left_alone(self, open_dialog, approvals):
+    def test_a_closed_dialog_is_left_alone(self, qtbot, open_dialog, approvals, answer):
         dialog = open_dialog()
         dialog.accept()
         approvals.request(THEIRS, "10.0.0.2")
+        qtbot.wait(50)
         assert dialog.requests_bar.isHidden()
+        assert answer.asked == []
+
+    @pytest.mark.parametrize(
+        ("choice", "approved", "still_waits"),
+        [("Approve", True, False), ("Block", False, False), ("Not Now", False, True)],
+    )
+    @pytest.mark.asyncio
+    async def test_a_device_that_asks_while_it_is_open_is_asked_about(
+        self, open_dialog, approvals, announce, answer, choice, approved, still_waits
+    ):
+        """A notice of this application cannot be clicked under the dialog."""
+        announce("Laptop", "10.0.0.2")
+        dialog = open_dialog()
+        syncs = []
+        approvals.sync_wanted.connect(syncs.append)
+        answer.choose(choice)
+        approvals.request(THEIRS, "10.0.0.2")
+        # Not while the device is being answered.
+        assert answer.asked == []
+        await until(lambda: not dialog._asking and len(answer.asked) == 1)
+        assert "Sync with “Laptop”?" in answer.asked[0].text
+        assert approvals.may_sync(THEIRS) is approved
+        assert syncs == ([THEIRS] if approved else [])
+        assert dialog.requests_bar.isHidden() is not still_waits
+
+    @pytest.mark.asyncio
+    async def test_several_are_asked_about_one_after_the_other(
+        self, open_dialog, approvals, answer
+    ):
+        dialog = open_dialog()
+        answer.choose("Not Now", "Block")
+        for n in range(2):
+            approvals.request(f"key-{n}", "10.0.0.2")
+        await until(lambda: not dialog._asking and len(answer.asked) == 2)
+        await settle()
+        assert ["key-0" in asked.text for asked in answer.asked] == [True, False]
+        assert [request.fingerprint for request in approvals.waiting()] == ["key-0"]
+
+    @pytest.mark.asyncio
+    async def test_the_second_is_asked_about_once_the_first_is_answered(
+        self, open_dialog, approvals, monkeypatch
+    ):
+        """Not two questions over each other."""
+        dialog = open_dialog()
+        asked: list[str] = []
+        answers: asyncio.Queue[None] = asyncio.Queue()
+
+        async def chosen(box):
+            asked.append(box.informativeText())
+            return await answers.get()
+
+        monkeypatch.setattr(messages, "chosen", chosen)
+        for n in range(2):
+            approvals.request(f"key-{n}", "10.0.0.2")
+        await until(lambda: asked)
+        await settle()
+        assert ["key-0" in text for text in asked] == [True]
+        answers.put_nowait(None)
+        await until(lambda: len(asked) == 2)
+        assert "key-1" in asked[1]
+        answers.put_nowait(None)
+        await until(lambda: not dialog._asking)
+
+    @pytest.mark.asyncio
+    async def test_closed_it_asks_about_no_further_one(self, open_dialog, approvals, monkeypatch):
+        """The others wait in the main window's notice."""
+        dialog = open_dialog()
+        asked: list[str] = []
+        answers: asyncio.Queue[None] = asyncio.Queue()
+
+        async def chosen(box):
+            asked.append(box.informativeText())
+            return await answers.get()
+
+        monkeypatch.setattr(messages, "chosen", chosen)
+        for n in range(2):
+            approvals.request(f"key-{n}", "10.0.0.2")
+        await until(lambda: asked)
+        dialog.accept()
+        answers.put_nowait(None)
+        await until(lambda: not dialog._asking)
+        await settle()
+        assert len(asked) == 1
+        assert [request.fingerprint for request in approvals.waiting()] == ["key-0", "key-1"]
+
+    @pytest.mark.asyncio
+    async def test_one_that_was_answered_meanwhile_is_not_asked_about(
+        self, open_dialog, approvals, answer
+    ):
+        dialog = open_dialog()
+        approvals.request(THEIRS, "10.0.0.2")
+        approvals.block(THEIRS)
+        await until(lambda: not dialog._to_ask and not dialog._asking)
+        assert answer.asked == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("sync", ["_on_sync", "_on_peer_sync"])
+    @pytest.mark.parametrize(("tasks", "said"), [(1, "Merged 1 item,"), (2, "Merged 2 items,")])
+    async def test_a_sync_counts_in_words(
+        self, open_dialog, storage, announce, answer, sync, tasks, said
+    ):
+        known(storage, "trusted")
+        theirs = Database()
+        new = create_todo_list("Theirs")
+        for n in range(tasks):
+            new.add_item(create_todo_item(f"Task {n}"))
+        theirs.add_list(new)
+        async with serving(yes, data=json.dumps(theirs.to_dict()).encode()) as there:
+            announce("Laptop", port=there.port)
+            dialog = open_dialog()
+            dialog.device_table.selectRow(0)
+            dialog.peer_table.selectRow(0)
+            await finished(getattr(dialog, sync))
+        assert said in answer.asked[-1].text
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("choice", ["Approve", "Not Now"])

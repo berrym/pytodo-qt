@@ -114,6 +114,17 @@ class Reports(QMessageBox):
         self.raise_()
         self.activateWindow()
 
+    def put_right(self, title: str, text: str, new_title: str, new_text: str) -> bool:
+        """Put what holds now, as an information, in the place of a report
+        that no longer holds. Gives whether that report was shown."""
+        for report in self._reports:
+            if (report.title, report.text) == (title, text):
+                report.severity, report.times = Severity.INFORMATION, 1
+                report.title, report.text = new_title, new_text
+                self._write()
+                return True
+        return False
+
     def _in_order(self) -> list[_Report]:
         # The worst first; reports of one severity in the order they came.
         return sorted(self._reports, key=lambda report: -report.severity)
@@ -164,6 +175,21 @@ def shows(parent: QWidget | None, title: str, text: str) -> bool:
         and any((shown[1], shown[2]) == (title, text) for shown in child.reports())
         for child in parent.children()
     )
+
+
+def put_right(parent: QWidget | None, title: str, text: str, new_title: str, new_text: str) -> bool:
+    """Puts what holds now, as an information, in the place of a report
+    that no longer holds, where that one is still shown.
+
+    This is the one way a report is taken away other than by the person:
+    for a report that what happened since has made untrue. One that was
+    closed is not brought back; the result says whether it was shown.
+    """
+    if parent is None:
+        shown = [reports for reports in _parentless if not sip.isdeleted(reports)]
+    else:
+        shown = [child for child in parent.children() if isinstance(child, Reports)]
+    return any(reports.put_right(title, text, new_title, new_text) for reports in shown)
 
 
 async def question(parent: QWidget | None, title: str, text: str) -> bool:

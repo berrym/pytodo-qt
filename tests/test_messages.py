@@ -34,7 +34,7 @@ from pytodo_qt.net import client as client_module
 from pytodo_qt.net import server as server_module
 from pytodo_qt.net.client import AsyncClient
 from pytodo_qt.net.server import AsyncServer
-from pytodo_qt.net.sync_queue import SyncQueue, create_pull_operation
+from pytodo_qt.net.sync_queue import SyncQueue, SyncResult, SyncStatus, create_pull_operation
 from pytodo_qt.web.shared_port import SharedPortListener
 
 INFORMATION, WARNING, ERROR = Severity.INFORMATION, Severity.WARNING, Severity.ERROR
@@ -232,6 +232,52 @@ class TestAReport:
         assert messages.shows(window, "Save Error", "Failed.")
         Reports.of(window).accept()
         assert not messages.shows(window, "Save Error", "Failed.")
+
+    PUT_RIGHT = ("Not Yet", "Refused.", "Done", "Synced.")
+
+    def test_one_that_no_longer_holds_is_put_right(self, window):
+        messages.warning(window, "Elsewhere", "Refused.")
+        for text in ("Refused.", "Refused.", "Refused otherwise."):
+            messages.warning(window, "Not Yet", text)
+        assert messages.put_right(window, *self.PUT_RIGHT)
+        box = Reports.of(window)
+        assert box.reports() == [
+            (WARNING, "Elsewhere", "Refused.", 1),
+            (WARNING, "Not Yet", "Refused otherwise.", 1),
+            (INFORMATION, "Done", "Synced.", 1),
+        ]
+        assert box.text() == "Elsewhere\nRefused.\n\nNot Yet\nRefused otherwise.\n\nDone\nSynced."
+        assert box.icon() == QMessageBox.Icon.Warning
+        # It is not there to be put right a second time.
+        assert not messages.put_right(window, *self.PUT_RIGHT)
+        assert len(box.reports()) == 3
+
+    def test_one_that_was_closed_is_not_brought_back(self, window):
+        assert not messages.put_right(window, *self.PUT_RIGHT)
+        # No message window is made for it.
+        assert not any(isinstance(child, Reports) for child in window.children())
+        messages.warning(window, "Not Yet", "Refused.")
+        Reports.of(window).accept()
+        assert not messages.put_right(window, *self.PUT_RIGHT)
+        assert Reports.of(window).reports() == []
+        assert not Reports.of(window).isVisible()
+
+    def test_one_without_a_window_is_put_right_too(self):
+        sip.delete(Reports.of(None))
+        assert not messages.put_right(None, *self.PUT_RIGHT)
+        assert all(sip.isdeleted(box) for box in messages._parentless)
+        messages.warning(None, "Not Yet", "Refused.")
+        try:
+            assert messages.put_right(None, *self.PUT_RIGHT)
+            assert Reports.of(None).reports() == [(INFORMATION, "Done", "Synced.", 1)]
+            assert Reports.of(None).text() == "Synced."
+        finally:
+            Reports.of(None).close()
+
+    def test_one_whose_message_window_is_gone_is_left_alone(self):
+        messages.warning(None, "Not Yet", "Refused.")
+        sip.delete(Reports.of(None))
+        assert not messages.put_right(None, *self.PUT_RIGHT)
 
 
 class TestAQuestion:
@@ -771,6 +817,36 @@ class TestABulkSyncFromTheMenu:
         main._save_database = MagicMock()
         run(main._do_bulk_sync([], "Syncing", left_out=left_out))
         assert Reports.of(main).reports() == [(severity, "Sync Complete", text, 1)]
+
+    @pytest.mark.parametrize(
+        ("left_out", "titles"),
+        [
+            ("", ["Not Approved Yet"]),
+            ("1 left out: no longer online or trusted.", ["Not Approved Yet", "Sync Partial"]),
+        ],
+    )
+    def test_a_device_that_refuses_has_a_message_of_its_own(
+        self, run, main, world, left_out, titles
+    ):
+        """So that the message can say so once that device has approved."""
+        main._save_database = MagicMock()
+        refused = SyncResult(success=False, status=SyncStatus.REFUSED)
+        main._sync_queue = SimpleNamespace(execute=AsyncMock(return_value=refused))
+        run(main._do_bulk_sync([world.laptop], "Syncing", left_out=left_out))
+        reports = Reports.of(main).reports()
+        assert [(severity, title) for severity, title, _text, _times in reports] == [
+            (WARNING, title) for title in titles
+        ]
+        assert "“Laptop” has not approved this computer yet" in reports[0][2]
+        # Nothing is said to have been synced.
+        assert not any("ynced with" in text for _severity, _title, text, _times in reports)
+        main._approvals.synced_from(world.laptop.fingerprint)
+        assert Reports.of(main).reports()[-1] == (
+            INFORMATION,
+            "Approved",
+            "“Laptop” has approved this computer, and the two have synced.",
+            1,
+        )
 
 
 class TestASaveThatFails:

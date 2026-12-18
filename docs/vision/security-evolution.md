@@ -31,7 +31,8 @@ Approval by a person: nothing is sent to a device, and nothing is taken from it,
 
 - A device is the one whose Ed25519 key it proves to have in the handshake. Its name and its address, announced over mDNS, prove nothing.
 - The server and the client each check the approval themselves, for every message, and refuse when it cannot be read.
-- A device that is not approved and asks to sync is refused with `PEER_UNTRUSTED`. What it sends is neither kept nor decrypted. The person gets one notice of it, and at most five such devices wait for an answer, in memory only.
+- A device that is not approved and asks to sync is refused with `PEER_UNTRUSTED`. What it sends is neither kept nor decrypted. The person gets one notice of it, or one question in the Device Manager while that is open, and at most five such devices wait for an answer, in memory only.
+- A device that asked and is approved is synced with at once, at the address it announces. Its key is checked there as in any other sync.
 - A blocked device is refused in the same way, without a notice. It is not told that it is blocked.
 - "Trusted" devices are approved ones that may also sync by themselves.
 - Another key is another device: the approval does not pass to a new fingerprint.

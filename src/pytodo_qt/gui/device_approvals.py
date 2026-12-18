@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
+from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import QMessageBox, QWidget
 
@@ -16,7 +17,7 @@ from ..core.database import DatabaseStorage
 from ..core.logger import Logger
 from ..core.models import Device
 from ..crypto import get_or_create_identity
-from ..net.discovery import get_discovery_service
+from ..net.discovery import DiscoveredPeer, get_discovery_service
 from . import messages
 
 logger = Logger(__name__)
@@ -36,13 +37,21 @@ def plain_name(name: str) -> str:
     return kept if len(kept) <= _NAME_LENGTH else kept[: _NAME_LENGTH - 1] + "…"
 
 
+def announcing(fingerprint: str) -> DiscoveredPeer | None:
+    """What a device announces of itself, or nothing while it does not."""
+    for peer in get_discovery_service().get_peers():
+        if peer.fingerprint == fingerprint and not peer.is_local:
+            return peer
+    return None
+
+
 def announced(fingerprint: str) -> tuple[str, str]:
     """The name and the address (host:port) a device announces, or two
     empty strings while it announces nothing."""
-    for peer in get_discovery_service().get_peers():
-        if peer.fingerprint == fingerprint and not peer.is_local:
-            return peer.name or peer.hostname or "", f"{peer.address}:{peer.port}"
-    return "", ""
+    peer = announcing(fingerprint)
+    if peer is None:
+        return "", ""
+    return peer.name or peer.hostname or "", f"{peer.address}:{peer.port}"
 
 
 @dataclass(frozen=True)
@@ -65,6 +74,11 @@ class DeviceApprovals(QObject):
     changed = pyqtSignal()
     # A person decided about the device with this fingerprint.
     answered = pyqtSignal(str)
+    # A device asked to sync and waits for an answer (a SyncRequest).
+    requested = pyqtSignal(object)
+    # The device with this fingerprint asked to sync and was approved: it
+    # still waits for its lists, and nobody is about to send them.
+    sync_wanted = pyqtSignal(str)
 
     # At most this many wait at a time. The rest is refused without a
     # notice, so that keys made for the purpose cannot fill the screen.
@@ -76,6 +90,10 @@ class DeviceApprovals(QObject):
         self._waiting: dict[str, SyncRequest] = {}
         # The questions that are open, by the fingerprint they ask about.
         self._open: dict[str, asyncio.Future[bool]] = {}
+        # The messages that say a device has not approved this computer,
+        # by its fingerprint: the window that shows one, its title and
+        # text, and the name it gives the device.
+        self._refusals: dict[str, tuple[QWidget | None, str, str, str]] = {}
 
     def may_sync(self, fingerprint: str) -> bool:
         """Whether a person approved this device. The server and the
@@ -96,9 +114,21 @@ class DeviceApprovals(QObject):
 
     # ---- What a person decides -------------------------------------------
 
-    def approve(self, fingerprint: str, name: str = "", address: str | None = None) -> None:
-        """Let this device sync from now on."""
-        self._decide(fingerprint, "normal", name, address)
+    def approve(
+        self,
+        fingerprint: str,
+        name: str = "",
+        address: str | None = None,
+        *,
+        sync_follows: bool = False,
+    ) -> None:
+        """Let this device sync from now on.
+
+        Args:
+            sync_follows: The caller syncs with it next, so that no sync
+                has to be asked for.
+        """
+        self._decide(fingerprint, "normal", name, address, sync_follows)
         logger.log.info("Device approved: %s", fingerprint)
 
     def block(self, fingerprint: str, name: str = "", address: str | None = None) -> None:
@@ -111,7 +141,14 @@ class DeviceApprovals(QObject):
         self._storage.set_device_trust(device.id, trust_level)
         self._settled(device.fingerprint)
 
-    def _decide(self, fingerprint: str, trust_level: str, name: str, address: str | None) -> None:
+    def _decide(
+        self,
+        fingerprint: str,
+        trust_level: str,
+        name: str,
+        address: str | None,
+        sync_follows: bool = False,
+    ) -> None:
         name = plain_name(name)
         device = self._storage.get_device_by_fingerprint(fingerprint)
         if device is None:
@@ -128,12 +165,14 @@ class DeviceApprovals(QObject):
             self._storage.set_device_trust(device.id, trust_level)
             if name and not device.name:
                 self._storage.set_device_name(device.id, name)
-        self._settled(fingerprint)
+        self._settled(fingerprint, sync_follows)
 
-    def _settled(self, fingerprint: str) -> None:
-        self._waiting.pop(fingerprint, None)
+    def _settled(self, fingerprint: str, sync_follows: bool = False) -> None:
+        asked = self._waiting.pop(fingerprint, None) is not None
         self.answered.emit(fingerprint)
         self.changed.emit()
+        if asked and not sync_follows and self.may_sync(fingerprint):
+            self.sync_wanted.emit(fingerprint)
 
     # ---- Devices that asked ----------------------------------------------
 
@@ -166,6 +205,7 @@ class DeviceApprovals(QObject):
         request = SyncRequest(fingerprint, plain_name(name), address)
         self._waiting[fingerprint] = request
         self.changed.emit()
+        self.requested.emit(request)
         return request
 
     # ---- Asking ----------------------------------------------------------
@@ -203,10 +243,16 @@ class DeviceApprovals(QObject):
                 ).format(name=plain_name(name) or fingerprint),
             )
             return False
-        return await self.ask(parent, fingerprint, name, address)
+        return await self.ask(parent, fingerprint, name, address, sync_follows=True)
 
     async def ask(
-        self, parent: QWidget | None, fingerprint: str, name: str = "", address: str = ""
+        self,
+        parent: QWidget | None,
+        fingerprint: str,
+        name: str = "",
+        address: str = "",
+        *,
+        sync_follows: bool = False,
     ) -> bool:
         """Ask whether to approve a device, and keep the answer.
 
@@ -214,17 +260,30 @@ class DeviceApprovals(QObject):
         question is open. A device is asked about once at a time: a
         second question about it gives the answer of the one that is
         open.
+
+        Args:
+            sync_follows: See approve(). Of two questions about a device,
+                the one that is open decides it.
         """
         answer = self._open.get(fingerprint)
         if answer is None:
-            answer = asyncio.ensure_future(self._ask(parent, fingerprint, name, address))
+            answer = asyncio.ensure_future(
+                self._ask(parent, fingerprint, name, address, sync_follows)
+            )
             self._open[fingerprint] = answer
             answer.add_done_callback(lambda _done: self._open.pop(fingerprint, None))
         # Shielded: the question stays open for the others that wait for
         # its answer when one of them is cancelled.
         return await asyncio.shield(answer)
 
-    async def _ask(self, parent: QWidget | None, fingerprint: str, name: str, address: str) -> bool:
+    async def _ask(
+        self,
+        parent: QWidget | None,
+        fingerprint: str,
+        name: str,
+        address: str,
+        sync_follows: bool,
+    ) -> bool:
         name = plain_name(name)
         box = QMessageBox(parent)
         box.setIcon(QMessageBox.Icon.Question)
@@ -256,22 +315,49 @@ class DeviceApprovals(QObject):
         box.setEscapeButton(later)
         clicked = await messages.chosen(box)
         if clicked is approve:
-            self.approve(fingerprint, name, address)
+            self.approve(fingerprint, name, address, sync_follows=sync_follows)
             return True
         if clicked is block:
             self.block(fingerprint, name, address)
         return False
 
-    def show_refused(self, parent: QWidget | None, name: str) -> None:
-        """Say that the other device refused: this one is to be approved there."""
-        self._tell(
+    def show_refused(self, parent: QWidget | None, name: str, fingerprint: str) -> None:
+        """Say that the other device refused: this one is to be approved there.
+
+        The message says the opposite once that device syncs, see
+        synced_from().
+        """
+        name = plain_name(name)
+        title = self.tr("Not Approved Yet")
+        text = self.tr(
+            "“{name}” has not approved this computer yet, so nothing was synced.\n\n"
+            "Approve this computer there, in the notice it shows or in its "
+            "Device Manager. It then syncs by itself. If it does not, sync again."
+        ).format(name=name)
+        self._tell(parent, title, text)
+        self._refusals[fingerprint] = (parent, title, text, name)
+
+    def synced_from(self, fingerprint: str) -> None:
+        """Note that a device sent its lists, which it does only to a
+        device it approved: a message that still says it has not approved
+        this computer is put right. One that was closed stays closed."""
+        parent, title, text, name = self._refusals.pop(fingerprint, (None, "", "", ""))
+        if not title or (parent is not None and sip.isdeleted(parent)):
+            return
+        if any(
+            other[0] is parent and other[1:3] == (title, text) for other in self._refusals.values()
+        ):
+            # Another device that gave itself the same name has not
+            # approved: the message still holds for that one.
+            return
+        messages.put_right(
             parent,
-            self.tr("Not Approved Yet"),
-            self.tr(
-                "“{name}” has not approved this computer yet, so nothing was synced.\n\n"
-                "Approve this computer there, in the notice it shows or in its "
-                "Device Manager, and sync again."
-            ).format(name=plain_name(name)),
+            title,
+            text,
+            self.tr("Approved"),
+            self.tr("“{name}” has approved this computer, and the two have synced.").format(
+                name=name
+            ),
         )
 
     def _tell(self, parent: QWidget | None, title: str, text: str) -> None:
