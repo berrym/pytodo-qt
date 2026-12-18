@@ -34,6 +34,10 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
       # A new major version gets a pull request of its own.
+    ignore:
+      # Its type stubs are broken: see [tool.uv] in pyproject.toml.
+      - dependency-name: "pyqt6"
+        versions: ["6.12.1"]
 
   - package-ecosystem: github-actions
     directory: /

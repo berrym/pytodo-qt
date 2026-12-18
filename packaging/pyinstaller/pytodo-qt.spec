@@ -174,7 +174,9 @@ if sys.platform == "darwin":
             "CFBundlePackageType": "APPL",
             "NSPrincipalClass": "NSApplication",
             "NSHighResolutionCapable": True,
-            "LSMinimumSystemVersion": "10.13",
+            # What the Qt libraries in the bundle were built for. On an
+            # older system the Finder says so instead of the app failing.
+            "LSMinimumSystemVersion": "14.4",
             # Privacy descriptions - required for Qt permission plugins
             "NSLocationWhenInUseUsageDescription": "Required for Qt Location services.",
             "NSCameraUsageDescription": "Access needed for photos.",

@@ -14,6 +14,14 @@ pytodo_qt = ["*.png", "*.qss"]
 "pytodo_qt.web.static" = ["*.html", "*.css", "*.js", "*.json", "*.png"]
 "pytodo_qt.core.intents" = ["*.yaml"]
 
+[tool.uv]
+# The type stubs of PyQt6 6.12.1 are broken: `pyqtSignal` demands an
+# `arguments` parameter, and a `parent` is typed `Self`. That makes 203
+# errors in a source that 6.12.0 checks without one. The program runs on
+# it; only the lock file is kept from it. Take this out, and the rule for
+# it in .github/dependabot.yml, once a later release checks clean.
+constraint-dependencies = ["pyqt6!=6.12.1"]
+
 [tool.basedpyright]
 typeCheckingMode = "standard"
 pythonVersion = "3.14"

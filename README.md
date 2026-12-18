@@ -95,7 +95,7 @@ Each artifact has a sibling `.sha256` file. Verifying the checksum before instal
    3. Scroll to the Security section. You'll see *"pytodo-qt was blocked to protect your Mac"*. Click **Open Anyway**.
    4. Enter your password when prompted, then click **Open** on the re-prompt.
 
-   **macOS Sonoma (14.x) and earlier** — the legacy bypass still works:
+   **macOS Sonoma (14.4 and later 14.x)** — the legacy bypass still works:
    1. Right-click the app → **Open** → click **Open** in the confirmation dialog → enter your password → check **Always allow**.
 
    **Command-line shortcut (any macOS version)** — strip the quarantine attribute directly:
@@ -107,6 +107,8 @@ Each artifact has a sibling `.sha256` file. Verifying the checksum before instal
 6. After the first approval, open the app normally by double-clicking.
 
 > **Note:** The app is ad-hoc signed (not notarized with an Apple Developer ID), which is why macOS requires explicit first-launch approval. This is standard for open-source software distributed outside the App Store. When upgrading to a new version, drag-replace the existing `/Applications/pytodo-qt.app` with the new one and re-run whichever approval flow above matches your macOS version.
+
+> **macOS 14.4 or later:** Releases after v0.3.11b8 need macOS Sonoma 14.4 or later, on Apple Silicon and Intel alike. Qt 6.12, which draws the application, is no longer built for macOS 13. v0.3.11b8, built in May 2026 with an earlier Qt, is the last release for macOS 13. An install from PyPI or from source on macOS 13 needs PyQt6 6.11: install `PyQt6<6.12` first.
 
 > **Intel Macs:** Releases after v0.3.11b8 use version 48.0.1 of the `cryptography` package on Intel Macs, and version 51 or later everywhere else. 48.0.1 is the last version its makers built for Intel Macs. The security fixes made since then concern checking certificate chains and decrypting PKCS#7 messages, which pytodo-qt does not do. This applies to installs from PyPI and from source as well.
 

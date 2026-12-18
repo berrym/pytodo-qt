@@ -87,7 +87,7 @@ def main() -> None:
     # Instructions target macOS Sequoia (15.x) and later, which
     # removed the right-click > Open bypass for unnotarized ad-hoc-
     # signed apps. Users must now approve the app explicitly via
-    # System Settings. Older macOS (Ventura 13 / Sonoma 14) users
+    # System Settings. Older macOS (Sonoma 14) users
     # will see the same Settings panel and the flow also works
     # there, just with the alternate "right-click Open" path still
     # available in parallel.
