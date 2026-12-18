@@ -2321,6 +2321,16 @@ class TestTimeWordsInReminderNames:
     @pytest.mark.parametrize(
         "name", ["buy morning coffee", "watch late night show", "watch Tonight Show"]
     )
+    def test_a_time_word_in_a_name_sets_no_time(self, name: str) -> None:
+        result = parse(name, today=TODAY)
+        assert result.reminder == name
+        assert result.due_date is None
+        assert result.due_time is None
+        assert result.due_time_block is None
+
+    @pytest.mark.parametrize(
+        "name", ["buy morning coffee", "watch late night show", "watch Tonight Show"]
+    )
     def test_an_adjective_does_not_change_a_separate_clock_time(self, name: str) -> None:
         result = parse(f"{name} at 3:30", today=TODAY)
         assert result.reminder == name

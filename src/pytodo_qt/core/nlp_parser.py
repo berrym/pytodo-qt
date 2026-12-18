@@ -2493,8 +2493,7 @@ def _extract_dates_and_times(
         if (tok.text in tod or tok.text in part_of_day_words) and not _separate_time_phrase(
             j, j + 1, moment_lead_ins
         ):
-            if tok.text in tod:
-                title_moments.add(tok.start)
+            title_moments.add(tok.start)
             continue
         # A word followed by a time-introducing word + potential time
         # ("morning at 9", "tonight at 9") only says whether that time is
@@ -3188,8 +3187,9 @@ def _extract_dates_and_times(
                         if pos == -1:
                             break
                         end_pos = pos + len(matched_text)
-                        # The fallback also knows "noon"; do not let it
-                        # reinterpret a time word already left in the name.
+                        # The fallback also knows "noon" and "tonight"; do
+                        # not let it reinterpret a time word already left
+                        # in the name.
                         if any(pos <= start < end_pos for start in title_moments):
                             search_start = pos + 1
                             continue
