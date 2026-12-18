@@ -390,8 +390,45 @@ CREATE TABLE notified_items (
 - The v24 migration fills the table from the log and from any
   `items.notified_at` above zero, keeping the earlier time. After it has run
   nothing reads `items.notified_at`.
-- `AnalyticsService.notification_effectiveness` reads this table. It read
-  `notified_at > 0` before v22 and the log in v22 and v23.
+- `AnalyticsService` read this table through schema v27, to compare the
+  completion of notified tasks with that of the others. The comparison was
+  removed (#64); the table is still written and nothing reads it.
+
+### Reminder outcomes
+
+A third local table, added in schema v28, holds what followed each lead
+reminder that was shown:
+
+```sql
+CREATE TABLE reminder_outcomes (
+    item_id  TEXT NOT NULL,
+    due_at   INTEGER NOT NULL,  -- the due time reminded of, ms since epoch
+    shown_at INTEGER NOT NULL,
+    done_at  INTEGER,           -- when the task was done, if it was
+    done_for INTEGER,           -- the task's due time when it was done
+    PRIMARY KEY (item_id, due_at)
+);
+```
+
+- Tasks with and without a reminder are not comparable: a reminder is given
+  only for a task still open when its time comes. The outcomes are reported
+  by themselves: done by the due time, done later, not done.
+- A row is written after the notification is handed over. A reminder the log
+  records without one being shown (a task edited inside its lead window, or
+  already due) has no row. Events, time blocks and tasks repeating by the
+  minute have none.
+- Outcomes are settled in `save_database`, which every completion goes
+  through, against the latest reminder of each task. A completion of a
+  repeating task counts until the next occurrence is due. Undoing it clears
+  the outcome.
+- Rows are deleted 30 days after the reminder. They hold no text. The
+  database connection sets `secure_delete`, so deleted rows are overwritten.
+- The summary needs 10 reminders whose due time has passed. The typical time
+  is the median, given from 10 done tasks on and only where the middle half
+  of the times is between half the median and twice it.
+- An earlier reminder is suggested where more than half of the reminders were
+  followed by a done task and more than half of those were late, unless reminders
+  already come at the longest lead time.
 
 ## Configuration
 

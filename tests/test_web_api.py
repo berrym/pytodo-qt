@@ -19,6 +19,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -5451,26 +5452,37 @@ class TestMultiClientInterop:
 # ===========================================================================
 
 
-def _make_authed_client(db: Database | None = None, tmp_path: str | None = None):
+_authed_servers: list[tuple[WebServer, tempfile.TemporaryDirectory]] = []
+
+
+@pytest.fixture(autouse=True)
+def _close_authed_servers():
+    """Close the device database of each server that _make_authed_client
+    made, and delete its directory."""
+    yield
+    while _authed_servers:
+        ws, directory = _authed_servers.pop()
+        if ws.device_store is not None:
+            ws.device_store.close()
+        directory.cleanup()
+
+
+def _make_authed_client(db: Database | None = None):
     """Create a WebServer with per-device auth via ConfigManager.
 
     Returns (WebServer, device_token) where device_token is a valid
     per-device token created via PIN pairing.
     """
-    import tempfile
-
     if db is None:
         db = _make_db_with_data()
-    if tmp_path is None:
-        tmp_path = tempfile.mkdtemp()
-    from pathlib import Path
-
-    config_dir = Path(tmp_path)
+    directory = tempfile.TemporaryDirectory()
+    config_dir = Path(directory.name)
     cm = ConfigManager(config_dir=config_dir, data_dir=config_dir)
     cm.ensure_directories()
     config = cm.config
     config.web.enabled = True
     ws = WebServer(database=db, config=config.web, config_manager=cm)
+    _authed_servers.append((ws, directory))
     ws.create_app()
     # Pair a device to get a valid token
     pin = ws.pairing_pin
@@ -6769,6 +6781,9 @@ class _FakeAnalytics:
             p90_minutes=200.0,
         )
 
+    def of_shared_lists(self):
+        return self
+
     def completion_timing(self, **kwargs):
         self.last_completion_timing_kwargs = kwargs
         return self._completion_timing_result
@@ -6780,6 +6795,11 @@ class _FakeAnalytics:
     def cycle_time(self, **kwargs):
         self.last_cycle_time_kwargs = kwargs
         return self._cycle_time_result
+
+    def reminder_outcomes(self):
+        from pytodo_qt.core.reminder_outcomes import ReminderOutcomes
+
+        return ReminderOutcomes(20, 3, 8, 15.0, 15)
 
 
 async def _make_client_with_analytics(
@@ -6796,6 +6816,37 @@ async def _make_client_with_analytics(
 
         app[analytics_key] = analytics
     return TestClient(TestServer(app))
+
+
+class TestAnalyticsReminders:
+    @pytest.mark.asyncio
+    async def test_the_counts_and_the_sentences(self):
+        client = await _make_client_with_analytics(_FakeAnalytics())
+        await client.start_server()
+        try:
+            resp = await client.get("/api/analytics/reminders")
+            assert resp.status == 200
+            data = await resp.json()
+            assert data.pop("summary").startswith("Reminders, last 30 days: 3 of 20 done by")
+            assert data.pop("suggestion").startswith("8 of the 11 tasks")
+            assert data == {
+                "total": 20,
+                "on_time": 3,
+                "later": 8,
+                "not_done": 9,
+                "typical_minutes": 15.0,
+            }
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_no_analytics_returns_503(self):
+        client = await _make_client_with_analytics(None)
+        await client.start_server()
+        try:
+            assert (await client.get("/api/analytics/reminders")).status == 503
+        finally:
+            await client.close()
 
 
 class TestAnalyticsCompletionTiming:

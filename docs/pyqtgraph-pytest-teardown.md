@@ -170,6 +170,17 @@ Expected for this race — it is timing-probabilistic and platform-skewed. A loc
 
 Expected. Any change that shifts construction timing (fonts, an added widget, a changed default) can move the suite across the probabilistic threshold. The commit exposed the latent race; it did not introduce it. The layer-3 guard removes the sensitivity.
 
+### The run ends with a segmentation fault (exit code 139)
+
+A different fault: a plot was freed piece by piece by Python's garbage collector, and its `QGraphicsScene` then had a layout request or an index timer pending for an item that was gone. The next `processEvents()` crashes the process. `tests/conftest.py` prevents it in two places:
+
+- `pytest_runtest_teardown` carries out the deferred deletes after each test, so each registered widget is destroyed whole.
+- `qtbot` keeps each widget until then. pytest-qt has a weak reference only, so a widget could be collected after the test function returned and before it was closed.
+
+Both hold only for widgets given to `qtbot.addWidget`: register every widget a test makes. When the collector runs depends on everything allocated before, so an unrelated change, such as an update of a dependency, switches the crash on and off.
+
+To find such a fault on Linux, run the suite with `MALLOC_PERTURB_=165`, which overwrites freed memory, with no `__pycache__` directories, as on CI, and read the native stack from the core dump with `gdb`. A run inside `gdb` may not crash.
+
 ### Removing the conftest guard
 
 Do not remove `_install_pyqtgraph_axisitem_teardown_guard()` without re-verifying the affected CI matrix stays green across several runs. Until pyqtgraph guards `linkedView()` upstream, this patch is load-bearing.

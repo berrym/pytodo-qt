@@ -15,10 +15,21 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import pytest
+
 from pytodo_qt.core.config import AppConfig, PomodoroConfig
 from pytodo_qt.core.database import SCHEMA_VERSION, DatabaseStorage
 from pytodo_qt.core.models import TodoItem, create_todo_item, create_todo_list
 from pytodo_qt.gui.widgets.pomodoro import PomodoroWidget, TimerState
+
+
+@pytest.fixture
+def storage(tmp_path):
+    """An empty database, closed after the test."""
+    storage = DatabaseStorage(tmp_path / "test.db")
+    yield storage
+    storage.close()
+
 
 # ===========================================================================
 # PomodoroConfig tests
@@ -1255,12 +1266,15 @@ class TestSessionSync:
         assert db.focus_sessions == []
 
     def test_to_dict_for_sync_includes_sessions(self):
-        from pytodo_qt.core.models import Database, FocusSession
+        """Those of shared lists; the others: test_private_lists.py."""
+        from pytodo_qt.core.models import Database, FocusSession, create_todo_list
 
         db = Database()
+        lst = create_todo_list("Shared")
+        db.add_list(lst)
         session = FocusSession(
             item_id=uuid4(),
-            list_id=uuid4(),
+            list_id=lst.id,
             start_time="2026-03-08T10:00:00",
             end_time="2026-03-08T10:25:00",
             duration_seconds=1500,
@@ -1512,10 +1526,9 @@ class TestDailyGoalConfig:
 
 
 class TestDatabaseAggregateQueries:
-    def test_get_work_session_count_for_date(self, tmp_path):
+    def test_get_work_session_count_for_date(self, storage):
         from pytodo_qt.core.models import FocusSession
 
-        storage = DatabaseStorage(tmp_path / "test.db")
         storage.save_focus_session(
             FocusSession(
                 item_id=uuid4(),
@@ -1555,10 +1568,9 @@ class TestDatabaseAggregateQueries:
         assert storage.get_work_session_count_for_date("2025-01-15") == 1
         assert storage.get_work_session_count_for_date("2025-01-16") == 0
 
-    def test_get_work_duration_for_date(self, tmp_path):
+    def test_get_work_duration_for_date(self, storage):
         from pytodo_qt.core.models import FocusSession
 
-        storage = DatabaseStorage(tmp_path / "test.db")
         storage.save_focus_session(
             FocusSession(
                 item_id=uuid4(),
@@ -1586,10 +1598,9 @@ class TestDatabaseAggregateQueries:
         assert storage.get_work_duration_for_date("2025-01-15") == 3000
         assert storage.get_work_duration_for_date("2025-01-16") == 0
 
-    def test_get_sessions_for_date_range(self, tmp_path):
+    def test_get_sessions_for_date_range(self, storage):
         from pytodo_qt.core.models import FocusSession
 
-        storage = DatabaseStorage(tmp_path / "test.db")
         for day in range(10, 16):
             storage.save_focus_session(
                 FocusSession(
@@ -1608,46 +1619,42 @@ class TestDatabaseAggregateQueries:
         sessions_all = storage.get_sessions_for_date_range("2025-01-10", "2025-01-15")
         assert len(sessions_all) == 6
 
-    def test_get_sessions_for_date_range_empty(self, tmp_path):
-        storage = DatabaseStorage(tmp_path / "test.db")
+    def test_get_sessions_for_date_range_empty(self, storage):
         sessions = storage.get_sessions_for_date_range("2025-01-01", "2025-01-31")
         assert sessions == []
 
 
 class TestFocusStatsDialog:
-    def test_dialog_creation(self, qtbot, tmp_path):
+    def test_dialog_creation(self, qtbot, storage):
         from pytodo_qt.core.analytics import AnalyticsService
         from pytodo_qt.core.models import Database
         from pytodo_qt.gui.dialogs.focus_stats import FocusStatsDialog
 
         db = Database()
-        storage = DatabaseStorage(tmp_path / "test.db")
         analytics = AnalyticsService(storage.connection)
         config = PomodoroConfig()
         dialog = FocusStatsDialog(analytics, db, config)
         qtbot.addWidget(dialog)
         assert dialog.windowTitle() == "Focus Statistics"
 
-    def test_dialog_with_daily_goal(self, qtbot, tmp_path):
+    def test_dialog_with_daily_goal(self, qtbot, storage):
         from pytodo_qt.core.analytics import AnalyticsService
         from pytodo_qt.core.models import Database
         from pytodo_qt.gui.dialogs.focus_stats import FocusStatsDialog
 
         db = Database()
-        storage = DatabaseStorage(tmp_path / "test.db")
         analytics = AnalyticsService(storage.connection)
         config = PomodoroConfig(daily_goal=8)
         dialog = FocusStatsDialog(analytics, db, config)
         qtbot.addWidget(dialog)
         assert dialog.windowTitle() == "Focus Statistics"
 
-    def test_dialog_with_sessions(self, qtbot, tmp_path):
+    def test_dialog_with_sessions(self, qtbot, storage):
         from pytodo_qt.core.analytics import AnalyticsService
         from pytodo_qt.core.models import Database, FocusSession
         from pytodo_qt.gui.dialogs.focus_stats import FocusStatsDialog
 
         db = Database()
-        storage = DatabaseStorage(tmp_path / "test.db")
         from datetime import date
 
         today = date.today().isoformat()
@@ -1809,20 +1816,18 @@ class TestStreakComputation:
     """Streak tests now use AnalyticsService directly.
     Full streak coverage in tests/test_analytics.py::TestStreak."""
 
-    def test_empty_data(self, tmp_path):
+    def test_empty_data(self, storage):
         from pytodo_qt.core.analytics import AnalyticsService
 
-        storage = DatabaseStorage(tmp_path / "test.db")
         analytics = AnalyticsService(storage.connection)
         assert analytics.streak() == 0
 
-    def test_consecutive_days(self, tmp_path):
+    def test_consecutive_days(self, storage):
         from datetime import date, timedelta
 
         from pytodo_qt.core.analytics import AnalyticsService
         from pytodo_qt.core.models import FocusSession
 
-        storage = DatabaseStorage(tmp_path / "test.db")
         today = date.today()
         for i in range(5):
             d = today - timedelta(days=i)
@@ -1841,13 +1846,12 @@ class TestStreakComputation:
         analytics = AnalyticsService(storage.connection)
         assert analytics.streak() == 5
 
-    def test_gap_breaks_streak(self, tmp_path):
+    def test_gap_breaks_streak(self, storage):
         from datetime import date, timedelta
 
         from pytodo_qt.core.analytics import AnalyticsService
         from pytodo_qt.core.models import FocusSession
 
-        storage = DatabaseStorage(tmp_path / "test.db")
         today = date.today()
         for i in range(2):
             d = today - timedelta(days=i)
@@ -1880,13 +1884,12 @@ class TestStreakComputation:
         analytics = AnalyticsService(storage.connection)
         assert analytics.streak() == 2
 
-    def test_streak_with_daily_goal(self, tmp_path):
+    def test_streak_with_daily_goal(self, storage):
         from datetime import date, timedelta
 
         from pytodo_qt.core.analytics import AnalyticsService
         from pytodo_qt.core.models import FocusSession
 
-        storage = DatabaseStorage(tmp_path / "test.db")
         today = date.today()
         for j in range(3):
             storage.save_focus_session(
@@ -1917,13 +1920,12 @@ class TestStreakComputation:
         analytics = AnalyticsService(storage.connection)
         assert analytics.streak(daily_goal=3) == 1
 
-    def test_no_sessions_today(self, tmp_path):
+    def test_no_sessions_today(self, storage):
         from datetime import date, timedelta
 
         from pytodo_qt.core.analytics import AnalyticsService
         from pytodo_qt.core.models import FocusSession
 
-        storage = DatabaseStorage(tmp_path / "test.db")
         d = date.today() - timedelta(days=1)
         storage.save_focus_session(
             FocusSession(

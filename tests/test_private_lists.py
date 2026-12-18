@@ -1,11 +1,12 @@
 """Tests for private lists feature."""
 
+import json
 import tempfile
 import time
 from pathlib import Path
 
 from pytodo_qt.core.database import SCHEMA_VERSION, DatabaseStorage
-from pytodo_qt.core.models import Database, TodoItem, TodoList, create_todo_list
+from pytodo_qt.core.models import Database, FocusSession, TodoItem, TodoList, create_todo_list
 
 
 class TestPrivateListModel:
@@ -130,6 +131,54 @@ class TestDatabaseSyncFiltering:
         sync_data = db.to_dict_for_sync()
 
         assert len(sync_data["lists"]) == 0
+
+    @staticmethod
+    def _with_sessions() -> tuple[Database, TodoList, TodoList]:
+        """A shared list and a private one, a focus session of each, and
+        one of a list that is not on record."""
+        db = Database()
+        shared, private = create_todo_list("Shared"), create_todo_list("Private")
+        private.private = True
+        for lst in (shared, private):
+            lst.add_item(TodoItem(reminder="A task"))
+            db.add_list(lst)
+            db.focus_sessions.append(FocusSession(item_id=next(iter(lst.items)), list_id=lst.id))
+        db.focus_sessions.append(FocusSession())
+        return db, shared, private
+
+    def test_nothing_of_a_private_list_is_sent(self):
+        """Its focus sessions and its ids included (#144)."""
+        db, shared, private = self._with_sessions()
+        db.set_active_list(private.id)
+        unknown = db.focus_sessions[2]
+        everyone = {shared.id, private.id, unknown.list_id}
+        for sent in (db.to_dict_for_sync(), db.to_dict_for_device(everyone)):
+            text = json.dumps(sent)
+            assert list(sent["lists"]) == [str(shared.id)]
+            assert sent["focus_sessions"] == [db.focus_sessions[0].to_dict()]
+            assert sent["active_list_id"] is None
+            for hidden in (private.id, *private.items, *(s.id for s in db.focus_sessions[1:])):
+                assert str(hidden) not in text
+            assert str(unknown.list_id) not in text
+
+    def test_a_list_not_for_a_device_is_not_told_by_its_id(self):
+        db, shared, _private = self._with_sessions()
+        db.set_active_list(shared.id)
+        assert db.to_dict_for_device({shared.id})["active_list_id"] == str(shared.id)
+        sent = db.to_dict_for_device(set())
+        assert (sent["active_list_id"], sent["lists"], sent["focus_sessions"]) == (None, {}, [])
+
+    def test_the_sessions_of_a_list_shared_again_are_sent(self):
+        db, shared, private = self._with_sessions()
+        private.private = False
+        sent = db.to_dict_for_sync()
+        assert sent["focus_sessions"] == [s.to_dict() for s in db.focus_sessions[:2]]
+        assert set(sent["lists"]) == {str(shared.id), str(private.id)}
+
+    def test_the_stored_database_keeps_every_session(self):
+        """to_dict is not what is sent."""
+        db, _shared, _private = self._with_sessions()
+        assert len(db.to_dict()["focus_sessions"]) == 3
 
 
 class TestDatabaseStoragePrivate:

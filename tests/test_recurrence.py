@@ -204,7 +204,8 @@ class TestComputeNextDueDate:
         monday = date(2026, 3, 2)
         result = compute_next_due_date(monday, "weekly", 2)
         assert result.weekday() == 0  # Monday
-        assert result >= date.today() + timedelta(days=7)
+        assert (result - monday).days % 14 == 0
+        assert date.today() <= result < date.today() + timedelta(days=14)
 
     def test_monthly(self):
         today = date.today()

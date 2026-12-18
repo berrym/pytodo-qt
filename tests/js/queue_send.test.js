@@ -237,7 +237,20 @@ function page(disk, network, options) {
       functionText("queueWaitsFromHere"),
       functionText("enqueueOfflineEdit"),
       functionText("sendOrQueue"),
+      "var changesUnderWay = [];",
+      functionText("changesAreKept"),
       functionText("queueChange"),
+      functionText("putThroughQueue"),
+      // The toolbar's Undo and Redo.
+      "function undoIsOffline() { return env.undo.indexOf('step') !== -1; }",
+      "function offlineUndoAction() { env.calls.push('undone in the page'); }",
+      "function offlineRedoAction() { env.calls.push('redone in the page'); }",
+      "function withoutServer() { return !serverConnected; }",
+      "async function serverOnly(path, opts) { return (await env.fetch(API + path, opts)).json(); }",
+      "var serverUndoState = {};",
+      "function updateUndoButtons() {}",
+      functionText("onUndo"),
+      functionText("onRedo"),
       // The task sheet: its line for what became of an edit, and what
       // it knows of a task.
       "var document = { getElementById: function (id) { return id === 'detail-save-indicator' ? env.indicator : null; } };",
@@ -298,6 +311,9 @@ function page(disk, network, options) {
       "  edit: sendItemFields,",
       "  editLater: function (itemId, fields) { pendingItemFields[itemId] = fields; },",
       "  flush: flushPendingItemFields,",
+      "  undoLatest: onUndo,",
+      "  redoLatest: onRedo,",
+      "  underWay: function () { return changesUnderWay.length; },",
       "  force: saveItemFieldForce,",
       "  lastSaved: function () { return lastSavedFields; },",
       "  drop: executeDrop,",
@@ -1662,3 +1678,77 @@ test("a read of the list begun for another reason after the notice shows it as w
   await run;
   assert.equal(reads(made), 1);
 });
+
+// --- Undo and Redo after a change (#138) ---
+
+for (const [ask, request] of [
+  ["undoLatest", "POST /undo"],
+  ["redoLatest", "POST /redo"],
+]) {
+  test(
+    request + " goes out after an edit that still waits in the task sheet",
+    async () => {
+      const network = server();
+      const made = page(device([]), network);
+      made.editLater(ITEM_A, { priority: 1 });
+      await made[ask]();
+      assert.deepEqual(network.received, [EDIT_A, request]);
+    },
+  );
+
+  test(request + " waits for a change that is on its way", async () => {
+    const network = server();
+    network.slow = true;
+    const made = page(device([]), network);
+    made.change("/items/" + ITEM_A + "/toggle", { method: "PATCH" });
+    await settled();
+    const asked = made[ask]();
+    await settled();
+    assert.deepEqual(network.received, [TICK_A]);
+    network.slow = false;
+    network.answer();
+    await asked;
+    assert.deepEqual(network.received, [TICK_A, request]);
+    assert.equal(made.underWay(), 0);
+  });
+
+  for (const status of [400, 409]) {
+    test(
+      request + " is not sent for an edit answered with " + status,
+      async () => {
+        const network = server();
+        network.status = status;
+        network.error = "No";
+        const made = page(device([]), network);
+        made.editLater(ITEM_A, { priority: 1 });
+        await made[ask]();
+        assert.deepEqual(network.received, [EDIT_A]);
+        // The next one is not held back by it.
+        network.status = 200;
+        await made[ask]();
+        assert.deepEqual(network.received, [EDIT_A, request]);
+      },
+    );
+  }
+
+  test(
+    request + ": an edit the server does not take is undone in the page",
+    async () => {
+      const network = server();
+      const made = page(device([]), network, { connected: false });
+      made.editLater(ITEM_A, { priority: 1 });
+      await made[ask]();
+      assert.deepEqual(network.received, []);
+      assert.deepEqual(
+        made.env.calls.filter((name) => name.endsWith("in the page")),
+        [ask === "undoLatest" ? "undone in the page" : "redone in the page"],
+      );
+    },
+  );
+
+  test(request + " goes out at once with nothing under way", async () => {
+    const network = server();
+    await page(device([]), network)[ask]();
+    assert.deepEqual(network.received, [request]);
+  });
+}

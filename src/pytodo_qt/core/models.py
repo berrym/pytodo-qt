@@ -46,6 +46,7 @@ class TodoItem:
     recurrence_end_count: int | None = None  # Optional max occurrences
     recurrence_count: int = 0  # Completed occurrences so far
     missed_recurrences: int = 0  # Auto-advanced overdue occurrences
+    recurrence_day: int | None = None  # Day of the month, while due_date is in one too short for it
     time_spent: int = 0  # Total seconds of completed focus sessions
     pomodoro_count: int = 0  # Completed focus sessions
     estimated_pomodoros: int = 0  # User estimate (0 = no estimate)
@@ -92,6 +93,9 @@ class TodoItem:
         Un-completing clears completed_at to None — the previous completion
         no longer applies.
 
+        For the application's own changes. A completion somebody makes or
+        takes back goes through mark_done(), which keeps the count.
+
         No-op if the item is already in the desired state. Sync paths that
         need to copy a remote item's completed_at verbatim should set the
         fields directly rather than going through this method.
@@ -102,9 +106,29 @@ class TodoItem:
         self.completed_at = _now_timestamp() if value else None
         self.mark_updated()
 
+    def mark_done(self, value: bool) -> None:
+        """Complete or reopen the item as somebody does it, on any surface.
+
+        A recurring item's completion is counted once, up to its end count,
+        and taken off the count when it is reopened. No-op if the item is
+        already in the desired state.
+        """
+        if value == self.complete:
+            return
+        if self.is_recurring:
+            if not value:
+                if not _was_closed_undone(self):
+                    self.recurrence_count = max(0, self.recurrence_count - 1)
+            elif (
+                self.recurrence_end_count is None
+                or self.recurrence_count < self.recurrence_end_count
+            ):
+                self.recurrence_count += 1
+        self.set_complete(value)
+
     def toggle_complete(self) -> None:
-        """Toggle completion status (delegates to set_complete)."""
-        self.set_complete(not self.complete)
+        """Toggle completion status (delegates to mark_done)."""
+        self.mark_done(not self.complete)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -124,6 +148,7 @@ class TodoItem:
             "recurrence_end_count": self.recurrence_end_count,
             "recurrence_count": self.recurrence_count,
             "missed_recurrences": self.missed_recurrences,
+            "recurrence_day": self.recurrence_day,
             "time_spent": self.time_spent,
             "pomodoro_count": self.pomodoro_count,
             "estimated_pomodoros": self.estimated_pomodoros,
@@ -174,6 +199,7 @@ class TodoItem:
             recurrence_end_count=data.get("recurrence_end_count"),
             recurrence_count=data.get("recurrence_count", 0),
             missed_recurrences=data.get("missed_recurrences", 0),
+            recurrence_day=data.get("recurrence_day"),
             time_spent=data.get("time_spent", 0),
             pomodoro_count=data.get("pomodoro_count", 0),
             estimated_pomodoros=data.get("estimated_pomodoros", 0),
@@ -420,11 +446,24 @@ class Database:
 
     def to_dict_for_sync(self) -> dict[str, Any]:
         """Convert to dictionary for sync, excluding private lists."""
+        return self._to_dict_of(set(self.lists))
+
+    def _to_dict_of(self, list_ids: set[UUID]) -> dict[str, Any]:
+        """What another device is sent of these lists, the private ones
+        among them left out.
+
+        Nothing is sent of any other list, its focus sessions and its id
+        included. A session of a list that is not on record is one of
+        those: the list may have been a private one, here or on the
+        device the session came from.
+        """
+        sent = {k: v for k, v in self.lists.items() if k in list_ids and not v.private}
+        active = self.active_list_id
         return {
             "schema_version": self.schema_version,
-            "active_list_id": str(self.active_list_id) if self.active_list_id else None,
-            "lists": {str(k): v.to_dict() for k, v in self.lists.items() if not v.private},
-            "focus_sessions": [s.to_dict() for s in self.focus_sessions],
+            "active_list_id": str(active) if active in sent else None,
+            "lists": {str(k): v.to_dict() for k, v in sent.items()},
+            "focus_sessions": [s.to_dict() for s in self.focus_sessions if s.list_id in sent],
         }
 
     def to_dict_for_device(self, allowed_list_ids: set[UUID]) -> dict[str, Any]:
@@ -436,18 +475,7 @@ class Database:
         Returns:
             Dictionary with only the allowed lists
         """
-        return {
-            "schema_version": self.schema_version,
-            "active_list_id": str(self.active_list_id) if self.active_list_id else None,
-            "lists": {
-                str(k): v.to_dict()
-                for k, v in self.lists.items()
-                if k in allowed_list_ids and not v.private
-            },
-            "focus_sessions": [
-                s.to_dict() for s in self.focus_sessions if s.list_id in allowed_list_ids
-            ],
-        }
+        return self._to_dict_of(allowed_list_ids)
 
     def to_json(self) -> str:
         """Serialize to JSON string."""
@@ -955,46 +983,88 @@ def logical_today(day_start_hour: int = 0) -> date:
     return today
 
 
+# The longest one step of each kind of repeat can be, in days.
+_LONGEST_STEP = {"daily": 1, "weekly": 7, "monthly": 31, "yearly": 366}
+
+
+def recurrence_day_of(item: TodoItem) -> int | None:
+    """The day of the month a monthly or yearly item is meant for: the 31st
+    for one that is due on Nov 30 because November has no 31st.
+
+    None where that is simply the day of its due date. ``recurrence_day``
+    counts only while the due date is the last day of a month too short for
+    it: a due date set to another day since then is meant as it is.
+    """
+    day, due = item.recurrence_day, item.due_date
+    if day is None or due is None or item.recurrence_type not in ("monthly", "yearly"):
+        return None
+    last = calendar.monthrange(due.year, due.month)[1]
+    return day if due.day == last < day else None
+
+
+def keep_recurrence_day(local: TodoItem, remote: TodoItem) -> None:
+    """Give an item received by sync the day of the month known here, where
+    it came without one for the same due date: a device on a version
+    before the field sends none, and would erase it."""
+    if (
+        remote.recurrence_day is None
+        and remote.due_date == local.due_date
+        and remote.recurrence_type == local.recurrence_type
+    ):
+        remote.recurrence_day = local.recurrence_day
+
+
+def occurrence_date(
+    start: date, recurrence_type: str, interval: int, steps: int, day: int | None = None
+) -> date:
+    """The date ``steps`` repeats after ``start``.
+
+    ``day`` is the day of the month to keep to, where it is not that of
+    ``start`` (``recurrence_day_of``). A month too short for it uses its
+    last day, and the next month has the day itself again.
+    """
+    count = max(1, interval) * steps
+    if recurrence_type == "daily":
+        return start + timedelta(days=count)
+    if recurrence_type == "weekly":
+        return start + timedelta(weeks=count)
+    if recurrence_type in ("monthly", "yearly"):
+        months = start.month - 1 + (count if recurrence_type == "monthly" else 12 * count)
+        year, month = start.year + months // 12, months % 12 + 1
+        return date(year, month, min(day or start.day, calendar.monthrange(year, month)[1]))
+    msg = f"Unknown recurrence type: {recurrence_type}"
+    raise ValueError(msg)
+
+
+def _steps_to(
+    start: date, recurrence_type: str, interval: int, target: date, day: int | None = None
+) -> int:
+    """The fewest repeats after ``start``, at least one, that reach
+    ``target`` or go past it."""
+    longest = _LONGEST_STEP.get(recurrence_type, 1) * max(1, interval)
+    steps = max(1, (target - start).days // longest)
+    while occurrence_date(start, recurrence_type, interval, steps, day) < target:
+        steps += 1
+    return steps
+
+
 def compute_next_due_date(
     current_due: date,
     recurrence_type: str,
     interval: int = 1,
+    day: int | None = None,
 ) -> date:
     """Compute the next due date for a recurring item.
 
-    Calculates from today to avoid cascading completions for overdue items.
-    Preserves day-of-week for weekly and day-of-month for monthly patterns.
-    For minutely recurrence, returns the date component of the next occurrence.
+    Counted from the item's own due date, so that the pattern holds
+    whenever this is worked out: the first occurrence after it that is
+    today or later. ``day`` is as for ``occurrence_date``. For minutely
+    recurrence, returns the date component of the next occurrence.
     """
-    today = date.today()
     if recurrence_type == "minutely":
-        next_dt = datetime.now() + timedelta(minutes=interval)
-        return next_dt.date()
-    elif recurrence_type == "daily":
-        return today + timedelta(days=interval)
-    elif recurrence_type == "weekly":
-        original_weekday = current_due.weekday()
-        days_ahead = original_weekday - today.weekday()
-        if days_ahead <= 0:
-            days_ahead += 7 * interval
-        elif interval > 1:
-            days_ahead += 7 * (interval - 1)
-        return today + timedelta(days=days_ahead)
-    elif recurrence_type == "monthly":
-        target_month = today.month + interval
-        target_year = today.year + (target_month - 1) // 12
-        target_month = ((target_month - 1) % 12) + 1
-        max_day = calendar.monthrange(target_year, target_month)[1]
-        target_day = min(current_due.day, max_day)
-        return date(target_year, target_month, target_day)
-    elif recurrence_type == "yearly":
-        target_year = today.year + interval
-        if current_due.month == 2 and current_due.day == 29 and not calendar.isleap(target_year):
-            return date(target_year, 2, 28)
-        return date(target_year, current_due.month, current_due.day)
-    else:
-        msg = f"Unknown recurrence type: {recurrence_type}"
-        raise ValueError(msg)
+        return (datetime.now() + timedelta(minutes=interval)).date()
+    steps = _steps_to(current_due, recurrence_type, interval, date.today(), day)
+    return occurrence_date(current_due, recurrence_type, interval, steps, day)
 
 
 def compute_next_due_datetime(
@@ -1002,6 +1072,7 @@ def compute_next_due_datetime(
     current_due_time: time | None,
     recurrence_type: str,
     interval: int = 1,
+    day: int | None = None,
 ) -> tuple[date, time | None]:
     """Compute next due date AND time for any recurrence type.
 
@@ -1013,12 +1084,17 @@ def compute_next_due_datetime(
     if recurrence_type == "minutely":
         next_dt = datetime.now() + timedelta(minutes=interval)
         return next_dt.date(), next_dt.time().replace(second=0, microsecond=0)
-    next_date = compute_next_due_date(current_due_date, recurrence_type, interval)
+    next_date = compute_next_due_date(current_due_date, recurrence_type, interval, day)
     return next_date, current_due_time
 
 
 def is_recurrence_ended(item: TodoItem, next_due: date | None = None) -> bool:
-    """Check if a recurring item has reached its end condition."""
+    """Whether completing an open recurring item now would be its last time.
+
+    Asked before the completion is counted. An item that has been counted,
+    or that moves on without being completed, is not asked this: its count
+    is compared with the end count as it is.
+    """
     if not item.is_recurring:
         return True
     if (
@@ -1026,6 +1102,11 @@ def is_recurrence_ended(item: TodoItem, next_due: date | None = None) -> bool:
         and item.recurrence_count + 1 >= item.recurrence_end_count
     ):
         return True
+    return _is_past_end_date(item, next_due)
+
+
+def _is_past_end_date(item: TodoItem, next_due: date | None) -> bool:
+    """Whether an occurrence would come after the item's end date."""
     return (
         item.recurrence_end_date is not None
         and next_due is not None
@@ -1033,17 +1114,72 @@ def is_recurrence_ended(item: TodoItem, next_due: date | None = None) -> bool:
     )
 
 
+def _was_closed_undone(item: TodoItem) -> bool:
+    """Whether a completed recurring item was closed by its end date, its
+    last occurrence missed, and not by somebody.
+
+    ``advance_overdue_recurring`` closes one once its next occurrence would
+    be due (by the minute: once it is overdue). Nobody completes that
+    occurrence so late: the item has moved on or been closed by then.
+    """
+    if item.due_date is None or item.completed_at is None or item.recurrence_type is None:
+        return False
+    closed = datetime.fromtimestamp(item.completed_at / 1000)
+    if item.recurrence_type == "minutely":
+        due = datetime.combine(item.due_date, item.due_time or time(0, 0))
+        following = (due + timedelta(minutes=item.recurrence_interval or 1)).date()
+        return closed > due and _is_past_end_date(item, following)
+    following = occurrence_date(
+        item.due_date, item.recurrence_type, item.recurrence_interval, 1, recurrence_day_of(item)
+    )
+    return closed.date() >= following and _is_past_end_date(item, following)
+
+
+def _move_to(item: TodoItem, due: date) -> None:
+    """Give a recurring item its next due date, and keep the day of the
+    month it is meant for where the date could not have it."""
+    assert item.due_date is not None  # narrowed by the callers
+    day = recurrence_day_of(item) or item.due_date.day
+    monthly = item.recurrence_type in ("monthly", "yearly")
+    item.due_date = due
+    item.recurrence_day = day if monthly and due.day < day else None
+
+
+def _mark_moved_on(item: TodoItem, day: date, last_change: int) -> None:
+    """Date an item's move to another occurrence at the start of ``day``,
+    when it was due to move, and not at the moment this device did it.
+
+    Sync keeps the later of two changes: a device started in the evening
+    must not undo what was done to the item on another one that day. The
+    reminders tell the move from an edit by it (``has_just_moved_on``).
+    """
+    start = int(datetime.combine(day, time(0, 0)).timestamp() * 1000)
+    item.updated_at = max(start, last_change + 1)
+
+
+def has_just_moved_on(item: TodoItem) -> bool:
+    """Whether the last change to a recurring item was its move to the
+    occurrence it is at, on the day of that occurrence."""
+    if not item.is_recurring or item.due_date is None:
+        return False
+    return item.updated_at == int(datetime.combine(item.due_date, time(0, 0)).timestamp() * 1000)
+
+
 def advance_overdue_recurring(item: TodoItem) -> bool:
-    """Auto-advance an overdue recurring item to the next valid due date.
+    """Move a recurring item left open to the occurrence it should be at.
 
     Returns True if the item was modified, False otherwise.
     Does NOT increment recurrence_count (that tracks completions only).
-    Increments missed_recurrences for tracking purposes.
+    Increments missed_recurrences by the occurrences gone by. An item to be
+    done a number of times is not ended by missing one, the last included.
 
-    For minutely recurrence, calculates all missed intervals at once and
-    jumps directly to the next future occurrence (updates both due_date
-    and due_time).  For daily+ recurrence, a single advance is sufficient
-    since compute_next_due_date always produces a future date.
+    The item stays open and overdue until the day of its next occurrence,
+    so that completing it late completes the occurrence it was due for.
+    It then moves to the latest occurrence that is not after today: the
+    same one whether or not the application was running meanwhile.
+
+    For minutely recurrence, it moves as soon as it is overdue, to the
+    next future occurrence (updates both due_date and due_time).
     """
     if not item.is_recurring or item.complete:
         return False
@@ -1082,7 +1218,7 @@ def advance_overdue_recurring(item: TodoItem) -> bool:
         next_date = next_dt.date()
         next_time = next_dt.time().replace(second=0, microsecond=0)
 
-        if is_recurrence_ended(item, next_date):
+        if _is_past_end_date(item, next_date):
             item.set_complete(True)
             item.missed_recurrences += missed_count
             return True
@@ -1093,27 +1229,38 @@ def advance_overdue_recurring(item: TodoItem) -> bool:
         item.mark_updated()
         return True
 
-    next_due = compute_next_due_date(item.due_date, item.recurrence_type, item.recurrence_interval)
+    rule = (item.due_date, item.recurrence_type, item.recurrence_interval)
+    last_change = item.updated_at
+    day = recurrence_day_of(item)
+    gone_by = _steps_to(*rule, date.today() + timedelta(days=1), day) - 1
+    if gone_by == 0:
+        return False  # The next occurrence is still ahead
 
-    if is_recurrence_ended(item, next_due):
-        # Recurrence expired while missed — mark as complete
+    moved_to = occurrence_date(*rule, gone_by, day)
+    if item.recurrence_end_date is not None and moved_to > item.recurrence_end_date:
+        # Recurrence expired while missed — mark as complete, the day
+        # after which it would have gone on
+        missed = _steps_to(*rule, item.recurrence_end_date + timedelta(days=1), day)
         item.set_complete(True)
-        item.missed_recurrences += 1
+        item.missed_recurrences += missed
+        _mark_moved_on(item, occurrence_date(*rule, missed, day), last_change)
         return True
 
-    item.due_date = next_due
-    item.missed_recurrences += 1
-    item.mark_updated()
+    _move_to(item, moved_to)
+    item.missed_recurrences += gone_by
+    _mark_moved_on(item, moved_to, last_change)
     return True
 
 
 def cycle_completed_recurring(item: TodoItem, todo_list: TodoList, day_start_hour: int = 0) -> bool:
     """Cycle a completed recurring item to its next occurrence when due.
 
-    After the user completes a recurring item, it stays complete until the
-    next due date arrives. This function detects that the next occurrence
-    is now due and resets the item: complete→False, due_date advanced,
-    board_column reset, and all subtask completions cleared.
+    After the user completes a recurring item, it stays complete for the
+    rest of the day it was due, or of the day it was completed if that is
+    later. It is then reset for its next occurrence: complete→False,
+    due_date advanced, board_column reset, and all subtask completions
+    cleared. An item completed late does not hold up an occurrence that is
+    due today.
 
     For minutely recurrence, cycles when the interval has elapsed (sub-day).
 
@@ -1129,25 +1276,42 @@ def cycle_completed_recurring(item: TodoItem, todo_list: TodoList, day_start_hou
 
     today = logical_today(day_start_hour)
 
+    last_change = item.updated_at
+    reset_day: date | None = None  # The day the item was due to be reset
     if item.recurrence_type == "minutely":
         # For minutely recurrence, check if the interval has elapsed
         if not is_overdue(item.due_date, item.due_time):
             return False  # Not yet time — stay complete
+        next_date, next_time = compute_next_due_datetime(
+            item.due_date, item.due_time, item.recurrence_type, item.recurrence_interval
+        )
     else:
         # For daily+ recurrence, only cycle when the due date has passed
         if item.due_date >= today:
             return False  # Still the same logical day — stay complete
+        next_date, next_time = (
+            occurrence_date(
+                item.due_date,
+                item.recurrence_type,
+                item.recurrence_interval,
+                1,
+                recurrence_day_of(item),
+            ),
+            item.due_time,
+        )
+        last_day = item.due_date
+        if item.completed_at is not None:
+            last_day = max(last_day, datetime.fromtimestamp(item.completed_at / 1000).date())
+        if last_day >= today and next_date > today:
+            return False  # Completed late, today — stay complete
+        reset_day = min(next_date, last_day + timedelta(days=1))
 
-    next_date, next_time = compute_next_due_datetime(
-        item.due_date, item.due_time, item.recurrence_type, item.recurrence_interval
-    )
-
-    if is_recurrence_ended(item, next_date):
+    if _is_past_end_date(item, next_date):
         return False  # Recurrence ended — stay complete permanently
 
     # Cycle to next occurrence — clear completed_at since this is a fresh cycle
     item.set_complete(False)
-    item.due_date = next_date
+    _move_to(item, next_date)
     if next_time is not None:
         item.due_time = next_time
 
@@ -1179,7 +1343,13 @@ def cycle_completed_recurring(item: TodoItem, todo_list: TodoList, day_start_hou
         ):
             child.set_complete(False)
 
-    item.mark_updated()
+    if reset_day is None:
+        item.mark_updated()
+        return True
+    _mark_moved_on(item, reset_day, last_change)
+    # Occurrences after that one may have gone by with the application
+    # not running.
+    advance_overdue_recurring(item)
     return True
 
 
@@ -1431,7 +1601,11 @@ def format_next_occurrence(item: TodoItem, time_format: str = "system") -> str:
     if item.recurrence_end_count is not None and item.recurrence_count >= item.recurrence_end_count:
         return ""
     next_date, next_time = compute_next_due_datetime(
-        item.due_date, item.due_time, item.recurrence_type, item.recurrence_interval
+        item.due_date,
+        item.due_time,
+        item.recurrence_type,
+        item.recurrence_interval,
+        recurrence_day_of(item),
     )
     prefix = "Resets" if item.complete else "Next"
     date_str = format_due_date(next_date, due_time=next_time, time_format=time_format)

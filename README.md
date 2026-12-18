@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/berrym/pytodo-qt/actions/workflows/ci.yml/badge.svg)](https://github.com/berrym/pytodo-qt/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/berrym/pytodo-qt/graph/badge.svg)](https://codecov.io/gh/berrym/pytodo-qt)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.14+](https://img.shields.io/badge/python-3.14+-blue.svg)](https://www.python.org/downloads/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
@@ -48,7 +48,9 @@ A cross-platform to-do list manager with encrypted peer-to-peer synchronization.
 
 ## Requirements
 
-- Python 3.11 or later
+The pre-built binaries need nothing else installed. An install from PyPI or from source needs:
+
+- Python 3.14 or later
 - PyQt6
 
 ## Installation
@@ -106,9 +108,11 @@ Each artifact has a sibling `.sha256` file. Verifying the checksum before instal
 
 > **Note:** The app is ad-hoc signed (not notarized with an Apple Developer ID), which is why macOS requires explicit first-launch approval. This is standard for open-source software distributed outside the App Store. When upgrading to a new version, drag-replace the existing `/Applications/pytodo-qt.app` with the new one and re-run whichever approval flow above matches your macOS version.
 
+> **Intel Macs:** Releases after v0.3.11b8 use version 48.0.1 of the `cryptography` package on Intel Macs, and version 51 or later everywhere else. 48.0.1 is the last version its makers built for Intel Macs. The security fixes made since then concern checking certificate chains and decrypting PKCS#7 messages, which pytodo-qt does not do. This applies to installs from PyPI and from source as well.
+
 #### Linux
 
-Two formats are provided for each architecture (`x86_64` and `arm64`).
+Two formats are provided for each architecture (`x86_64` and `arm64`). Both need glibc 2.38 or later: Ubuntu 24.04, Debian 13, Fedora 39, or anything newer.
 
 **AppImage** — single-file, self-contained, no install required:
 
@@ -181,13 +185,19 @@ shasum -a 256 -c pytodo-qt-VERSION-macos-x86_64.dmg.sha256
 
 ### For developers
 
-These paths assume a working Python 3.11+ environment and are not the recommended route for end users — pre-built binaries above are.
+These paths assume a working Python 3.14+ environment and are not the recommended route for end users — pre-built binaries above are.
 
 #### From PyPI
 
 ```bash
 pipx install pytodo-qt    # recommended
 pip install pytodo-qt     # alternative
+```
+
+If your system has an older Python, [uv](https://docs.astral.sh/uv/) can download 3.14 for pytodo-qt alone:
+
+```bash
+uv tool install --python 3.14 pytodo-qt
 ```
 
 #### From source

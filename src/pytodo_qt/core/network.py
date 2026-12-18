@@ -126,7 +126,7 @@ def _macos_local_hostname() -> str | None:
             timeout=2,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     name = result.stdout.strip()
     return name if result.returncode == 0 and name else None

@@ -147,6 +147,8 @@ function page(options) {
       functionText("refuseWithoutServer"),
       functionText("undoIsOffline"),
       functionText("updateUndoButtons"),
+      // That a change under way goes first: queue_send.test.js.
+      "async function changesAreKept() { return true; }",
       functionText("onUndo"),
       functionText("onRedo"),
       functionText("renderContextActions"),

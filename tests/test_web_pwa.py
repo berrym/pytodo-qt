@@ -178,7 +178,7 @@ class TestAppJsOfflineQueue:
         js = self._read_app()
         send = js.split("async function sendOrQueue(")[1].split("\n  }\n")[0]
         assert "await queueChange(path, opts, step);" in send
-        queue = js.split("async function queueChange(")[1].split("\n  }\n")[0]
+        queue = js.split("async function putThroughQueue(")[1].split("\n  }\n")[0]
         assert queue.index("enqueueOfflineEdit(path, opts);") < queue.index("await changeSent(")
         for body in (send, queue):
             assert "await api(" not in body
@@ -1672,14 +1672,6 @@ class TestCalendarShowsTheChosenList:
         for path in ("completion_timing", "slip_rate", "cycle_time"):
             assert f'api("/analytics/{path}" + _listQuery("?"))' in js, path
 
-    def test_a_task_that_cannot_be_opened_says_so(self):
-        """Saying nothing left a tap without effect, and the address in
-        place: a second tap on the same task changed nothing at all."""
-        body = self._function("openDetailSheet")
-        missing = body.split("if (!item) {")[1].split("return;")[0]
-        assert 'if (location.hash.startsWith("#/item/")) location.hash = "#/";' in missing
-        assert 'showToast("That task is not in this list");' in missing
-
 
 class TestCalendarFollowsData:
     """The calendar on screen is drawn again when a refresh, or a change
@@ -1817,7 +1809,7 @@ class TestNoticeUndo:
 
     def test_a_queued_change_hands_its_step_to_the_caller(self):
         assert "await queueChange(path, opts, step);" in self._function("sendOrQueue")
-        body = self._function("queueChange")
+        body = self._function("putThroughQueue")
         assert "step.before = before;" in body
         assert "step.after = after;" in body
         assert "var outcome = await sendOrQueue(path, opts, step);" in self._function("onDelete")
@@ -2051,6 +2043,18 @@ class TestServerNotReached:
     def test_one_copy_of_the_page_sends_the_queue_at_a_time(self):
         """tests/js/queue_send.test.js, run under Node (#78)."""
         self._node("queue_send.test.js")
+
+    def test_a_task_opens_from_whatever_list_it_is_in(self):
+        """tests/js/other_list.test.js, run under Node (#139)."""
+        self._node("other_list.test.js")
+
+    def test_a_list_made_private_is_let_go_of(self):
+        """tests/js/private_lists.test.js, run under Node (#142)."""
+        self._node("private_lists.test.js")
+
+    def test_the_undo_keys_are_the_browsers_in_a_text_field(self):
+        """tests/js/undo_keys.test.js, run under Node (#138)."""
+        self._node("undo_keys.test.js")
 
     def test_every_task_the_page_adds_has_an_id_of_its_making(self):
         """The add sheet and "Add subtask": the server creates a task of

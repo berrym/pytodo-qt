@@ -9,14 +9,12 @@ All methods return DataFrames or scalar values. Never writes to the database.
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import NamedTuple, cast
 
 import pandas as pd
 
-# The fewest tasks each group needs, notified and not, before their
-# completion rates are compared in a suggestion.
-_MIN_EFFECTIVENESS_SAMPLE = 5
+from .reminder_outcomes import ReminderOutcome, ReminderOutcomes, count_outcomes
 
 # ---------------------------------------------------------------------------
 # Result types for completion-timing analytics (Step 4 of calendar Gantt
@@ -95,11 +93,31 @@ class AnalyticsService:
     for consumption by timeline charts, stats dialogs, and UI widgets.
     """
 
-    def __init__(self, connection: sqlite3.Connection, work_duration_minutes: int = 25):
+    def __init__(
+        self,
+        connection: sqlite3.Connection,
+        work_duration_minutes: int = 25,
+        *,
+        shared_only: bool = False,
+    ):
         self._conn = connection
         self._work_duration_minutes = work_duration_minutes
         self._cache: dict[str, tuple[int, pd.DataFrame]] = {}
         self._version: int = 0
+        # Further conditions of every query. A session of a list that is
+        # no longer on record may have been of a private one, and is
+        # left out with those.
+        self._only_lists = (
+            ["list_id IN (SELECT id FROM lists WHERE private = 0)"] if shared_only else []
+        )
+
+    def of_shared_lists(self) -> AnalyticsService:
+        """The same data without private lists, as the web page may see it.
+
+        A new service each time: what was counted before a list became
+        private is not kept.
+        """
+        return AnalyticsService(self._conn, self._work_duration_minutes, shared_only=True)
 
     def invalidate(self) -> None:
         """Bump cache version, forcing all cached DataFrames to be rebuilt on next access."""
@@ -167,7 +185,7 @@ class AnalyticsService:
             return cached
 
         # Build query with filters
-        conditions = []
+        conditions = [*self._only_lists]
         params: list = []
 
         if start_date is not None:
@@ -224,7 +242,7 @@ class AnalyticsService:
         df["duration_minutes"] = df["duration_seconds"] / 60.0
         df["completed"] = df["completed"].astype(bool)
         df["hour_of_day"] = df["start_time"].dt.hour.astype("Int64")
-        df["day_of_week"] = df["date"].dt.dayofweek.astype("Int64")
+        df["day_of_week"] = df["date"].dt.day_of_week.astype("Int64")
         df["day_name"] = df["date"].dt.day_name()
         df["is_work"] = df["session_type"] == "work"
 
@@ -565,7 +583,7 @@ class AnalyticsService:
             return cached
 
         # Read items from DB
-        conditions = ["deleted = 0"]
+        conditions = ["deleted = 0", *self._only_lists]
         params: list = []
         if list_id is not None:
             # SQLite cannot bind UUID objects directly — coerce to string
@@ -781,14 +799,20 @@ class AnalyticsService:
 
         today = date.today()
         end = today + timedelta(days=days)
-        query = """
+        conditions = [
+            "deleted = 0",
+            "complete = 0",
+            "due_date IS NOT NULL",
+            "due_date <= ?",
+            *self._only_lists,
+        ]
+        query = f"""
             SELECT id, list_id, reminder, priority, due_date, due_time,
                    due_time_block, event_date, complete
             FROM items
-            WHERE deleted = 0 AND complete = 0
-              AND due_date IS NOT NULL AND due_date <= ?
+            WHERE {" AND ".join(conditions)}
             ORDER BY due_date ASC, priority ASC
-        """
+        """  # noqa: S608
         df = pd.read_sql_query(query, self._conn, params=[end.isoformat()])
         if not df.empty:
             df["due_date_parsed"] = pd.to_datetime(df["due_date"])
@@ -811,11 +835,12 @@ class AnalyticsService:
         if cached is not None:
             return cached
 
-        query = """
+        conditions = ["deleted = 0", "due_time_block IS NOT NULL", *self._only_lists]
+        query = f"""
             SELECT due_time_block, complete
             FROM items
-            WHERE deleted = 0 AND due_time_block IS NOT NULL
-        """
+            WHERE {" AND ".join(conditions)}
+        """  # noqa: S608
         df = pd.read_sql_query(query, self._conn)
         if df.empty:
             result = pd.DataFrame(
@@ -864,12 +889,13 @@ class AnalyticsService:
         if cached is not None:
             return cached
 
-        where = "WHERE deleted = 0 AND event_date IS NOT NULL"
+        conditions = ["deleted = 0", "event_date IS NOT NULL", *self._only_lists]
         params: list[str] = []
         if list_id:
             # SQLite cannot bind UUID objects directly — coerce to string
-            where += " AND list_id = ?"
+            conditions.append("list_id = ?")
             params.append(str(list_id))
+        where = "WHERE " + " AND ".join(conditions)
 
         query = f"""
             SELECT id, reminder, due_date, event_date, complete, completed_at, updated_at
@@ -942,6 +968,7 @@ class AnalyticsService:
             "deleted = 0",
             "complete = 1",
             "due_date IS NOT NULL",
+            *self._only_lists,
         ]
         params: list = []
         if list_id is not None:
@@ -968,7 +995,7 @@ class AnalyticsService:
         When due_time is missing, the deadline is end-of-day (next-day
         midnight), matching the ALL_DAY semantics in calendar_layout.
         """
-        from datetime import datetime, time
+        from datetime import time
 
         d = date.fromisoformat(due_date_str)
         if due_time_str:
@@ -1157,53 +1184,20 @@ class AnalyticsService:
             p90_minutes=float(cast(float, cycle_minutes.quantile(0.9))),
         )
 
-    def notification_effectiveness(self) -> pd.DataFrame:
-        """Compare notified items vs non-notified: completion rates.
+    def reminder_outcomes(self, now: datetime | None = None) -> ReminderOutcomes:
+        """What followed the lead reminders of the last 30 days.
 
-        An item counts as notified once it has had a notification of its
-        own, however long ago. The notification log cannot answer that:
-        its entries are pruned as they age.
-
-        Returns DataFrame with columns:
-            notified (bool), task_count, completed_count, completion_rate
+        It is not a measure of whether reminders help: a reminder is only
+        given for a task still open when its time comes, so tasks with and
+        without one are not alike. Deleted tasks are left out.
         """
-        cache_key = self._cache_key("notification_effectiveness")
-        cached = self._get_cached(cache_key)
-        if cached is not None:
-            return cached
-
-        query = """
-            SELECT
-                CASE WHEN EXISTS (
-                    SELECT 1 FROM notified_items n WHERE n.item_id = items.id
-                ) THEN 1 ELSE 0 END as notified,
-                complete
-            FROM items
-            WHERE deleted = 0 AND due_date IS NOT NULL
-        """
-        df = pd.read_sql_query(query, self._conn)
-        if df.empty:
-            result = pd.DataFrame(
-                columns=["notified", "task_count", "completed_count", "completion_rate"]
-            )
-            self._set_cached(cache_key, result)
-            return result
-
-        grouped = (
-            df.groupby("notified")
-            .agg(
-                task_count=("complete", "count"),
-                completed_count=("complete", "sum"),
-            )
-            .reset_index()
+        conditions = ["i.deleted = 0", *self._only_lists]
+        rows = self._conn.execute(
+            "SELECT r.item_id, r.due_at, r.shown_at, r.done_at, r.done_for "
+            "FROM reminder_outcomes r JOIN items i ON i.id = r.item_id "
+            f"WHERE {' AND '.join(conditions)}"  # noqa: S608
         )
-        grouped["notified"] = grouped["notified"].astype(bool)
-        grouped["completion_rate"] = (grouped["completed_count"] / grouped["task_count"]).fillna(
-            0.0
-        )
-
-        self._set_cached(cache_key, grouped)
-        return grouped
+        return count_outcomes((ReminderOutcome(*row) for row in rows), now or datetime.now())
 
     def longest_streak(self, daily_goal: int = 1) -> int:
         """Longest consecutive-day streak ever (not just current)."""
@@ -1236,13 +1230,14 @@ class AnalyticsService:
     def overdue_rate(self) -> float:
         """Fraction of incomplete items with due dates that are currently overdue (0.0-1.0)."""
         today_str = date.today().isoformat()
-        query = """
+        conditions = ["deleted = 0", "complete = 0", "due_date IS NOT NULL", *self._only_lists]
+        query = f"""
             SELECT
                 COUNT(*) as total,
                 SUM(CASE WHEN due_date < ? THEN 1 ELSE 0 END) as overdue
             FROM items
-            WHERE deleted = 0 AND complete = 0 AND due_date IS NOT NULL
-        """
+            WHERE {" AND ".join(conditions)}
+        """  # noqa: S608
         row = self._conn.execute(query, (today_str,)).fetchone()
         if row is None or row[0] == 0:
             return 0.0
@@ -1297,24 +1292,9 @@ class AnalyticsService:
                 f"Current: {current}. Build back to your record!"
             )
 
-        # Notification effectiveness
-        notif = self.notification_effectiveness()
-        if len(notif) == 2:  # noqa: PLR2004
-            notified_row = notif[notif["notified"]]
-            not_notified_row = notif[~notif["notified"]]
-            if not notified_row.empty and not not_notified_row.empty:
-                n_rate = float(notified_row.iloc[0]["completion_rate"])
-                u_rate = float(not_notified_row.iloc[0]["completion_rate"])
-                # A rate over a handful of tasks says nothing: one
-                # notified task that got done would read as 100%.
-                enough = (
-                    int(notified_row.iloc[0]["task_count"]) >= _MIN_EFFECTIVENESS_SAMPLE
-                    and int(not_notified_row.iloc[0]["task_count"]) >= _MIN_EFFECTIVENESS_SAMPLE
-                )
-                if enough and n_rate > u_rate + 0.1:
-                    suggestions.append(
-                        f"Notified tasks complete at {round(n_rate * 100)}% vs "
-                        f"{round(u_rate * 100)}% for non-notified. Notifications are helping!"
-                    )
+        # Earlier reminders
+        earlier = self.reminder_outcomes().suggestion()
+        if earlier is not None:
+            suggestions.append(earlier)
 
         return suggestions

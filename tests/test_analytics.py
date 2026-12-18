@@ -80,9 +80,13 @@ def db():
         )"""
     )
     conn.execute(
-        """CREATE TABLE notified_items (
-            item_id TEXT PRIMARY KEY,
-            first_fired_at INTEGER NOT NULL
+        """CREATE TABLE reminder_outcomes (
+            item_id TEXT NOT NULL,
+            due_at INTEGER NOT NULL,
+            shown_at INTEGER NOT NULL,
+            done_at INTEGER,
+            done_for INTEGER,
+            PRIMARY KEY (item_id, due_at)
         )"""
     )
     yield conn
@@ -1067,45 +1071,6 @@ class TestCycleTime:
         assert result.mean_minutes == pytest.approx(60.0)
 
 
-class TestNotificationEffectiveness:
-    def test_empty(self, db, svc):
-        df = svc.notification_effectiveness()
-        assert len(df) == 0
-
-    def test_groups_notified_vs_not(self, db, svc):
-        today = date.today().isoformat()
-        done_id, _ = _insert_item(db, reminder="Notified done", due_date=today, complete=1)
-        open_id, _ = _insert_item(db, reminder="Notified not done", due_date=today)
-        _insert_item(db, reminder="Not notified done", due_date=today, complete=1)
-        for item_id in (done_id, open_id):
-            db.execute("INSERT INTO notified_items VALUES (?, 1000)", (item_id,))
-        df = svc.notification_effectiveness()
-        assert len(df) == 2
-        notified = df[df["notified"] == True]  # noqa: E712
-        assert notified.iloc[0]["task_count"] == 2
-        assert notified.iloc[0]["completed_count"] == 1
-        not_notified = df[df["notified"] == False]  # noqa: E712
-        assert not_notified.iloc[0]["task_count"] == 1
-        assert not_notified.iloc[0]["completed_count"] == 1
-
-    def test_an_item_stays_notified_with_nothing_left_in_the_log(self, db, svc):
-        """The log is pruned after 30 days; the item was still notified."""
-        item_id, _ = _insert_item(db, reminder="Long ago", due_date="2026-01-05", complete=1)
-        db.execute("INSERT INTO notified_items VALUES (?, 1000)", (item_id,))
-        assert db.execute("SELECT COUNT(*) FROM notification_log").fetchone()[0] == 0
-        df = svc.notification_effectiveness()
-        assert df["notified"].tolist() == [True]
-
-    def test_the_log_alone_does_not_make_an_item_notified(self, db, svc):
-        item_id, _ = _insert_item(db, reminder="Logged only", due_date="2026-01-05")
-        db.execute(
-            "INSERT INTO notification_log VALUES (?, 'lead', '2026-01-05T09:00', 1000)",
-            (item_id,),
-        )
-        df = svc.notification_effectiveness()
-        assert df["notified"].tolist() == [False]
-
-
 class TestLongestStreak:
     def test_empty(self, db, svc):
         assert svc.longest_streak() == 0
@@ -1159,43 +1124,6 @@ class TestImprovementSuggestions:
     def test_empty_returns_list(self, db, svc):
         suggestions = svc.improvement_suggestions()
         assert isinstance(suggestions, list)
-
-    @staticmethod
-    def _add_tasks(db, *, notified: bool, done: int, open_: int) -> None:
-        """Insert tasks due far ahead, so that none of them is overdue."""
-        for index in range(done + open_):
-            item_id, _ = _insert_item(
-                db, reminder="Task", due_date="2099-12-31", complete=1 if index < done else 0
-            )
-            if notified:
-                db.execute("INSERT INTO notified_items VALUES (?, 1000)", (item_id,))
-
-    @staticmethod
-    def _notification_lines(svc) -> list[str]:
-        return [s for s in svc.improvement_suggestions() if "Notified tasks" in s]
-
-    def test_notifications_helping_with_enough_tasks_in_each_group(self, db, svc):
-        self._add_tasks(db, notified=True, done=4, open_=1)
-        self._add_tasks(db, notified=False, done=2, open_=3)
-        assert self._notification_lines(svc) == [
-            "Notified tasks complete at 80% vs 40% for non-notified. Notifications are helping!"
-        ]
-
-    def test_too_few_notified_tasks_says_nothing(self, db, svc):
-        """One notified task that got done is not a 100% completion rate."""
-        self._add_tasks(db, notified=True, done=4, open_=0)
-        self._add_tasks(db, notified=False, done=2, open_=3)
-        assert self._notification_lines(svc) == []
-
-    def test_too_few_other_tasks_says_nothing(self, db, svc):
-        self._add_tasks(db, notified=True, done=5, open_=0)
-        self._add_tasks(db, notified=False, done=0, open_=4)
-        assert self._notification_lines(svc) == []
-
-    def test_a_small_difference_says_nothing(self, db, svc):
-        self._add_tasks(db, notified=True, done=5, open_=5)
-        self._add_tasks(db, notified=False, done=5, open_=5)
-        assert self._notification_lines(svc) == []
 
     def test_overdue_suggestion_triggers(self, db, svc):
         """When >20% of tasks are overdue, a suggestion should mention it."""

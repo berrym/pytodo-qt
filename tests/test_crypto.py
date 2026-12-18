@@ -248,91 +248,6 @@ class TestKDF:
         assert key1 == key2
 
 
-class TestArgon2KDF:
-    """Tests for Argon2 key derivation."""
-
-    def test_derive_key_argon2_generates_key(self):
-        """Test Argon2 key derivation generates proper key."""
-        from pytodo_qt.crypto.kdf import derive_key_argon2
-
-        result = derive_key_argon2("test_password")
-
-        assert len(result.key) == 32
-        assert len(result.salt) == 16
-
-    def test_derive_key_argon2_with_salt(self):
-        """Test Argon2 with explicit salt."""
-        from pytodo_qt.crypto.kdf import derive_key_argon2
-
-        salt = b"fixed_salt_16byt"
-        result = derive_key_argon2("test_password", salt=salt)
-
-        assert result.salt == salt
-        assert len(result.key) == 32
-
-    def test_derive_key_argon2_deterministic_with_same_salt(self):
-        """Test Argon2 produces same key with same password and salt."""
-        from pytodo_qt.crypto.kdf import derive_key_argon2
-
-        salt = b"fixed_salt_16byt"
-        result1 = derive_key_argon2("test_password", salt=salt)
-        result2 = derive_key_argon2("test_password", salt=salt)
-
-        assert result1.key == result2.key
-
-    def test_derive_key_argon2_different_passwords(self):
-        """Test Argon2 produces different keys for different passwords."""
-        from pytodo_qt.crypto.kdf import derive_key_argon2
-
-        salt = b"fixed_salt_16byt"
-        result1 = derive_key_argon2("password1", salt=salt)
-        result2 = derive_key_argon2("password2", salt=salt)
-
-        assert result1.key != result2.key
-
-    def test_derive_key_argon2_different_salts(self):
-        """Test Argon2 produces different keys for different salts."""
-        from pytodo_qt.crypto.kdf import derive_key_argon2
-
-        result1 = derive_key_argon2("test_password", salt=b"salt_one_16bytes")
-        result2 = derive_key_argon2("test_password", salt=b"salt_two_16bytes")
-
-        assert result1.key != result2.key
-
-
-class TestPBKDF2Fallback:
-    """Tests for PBKDF2 fallback key derivation."""
-
-    def test_pbkdf2_fallback_generates_key(self):
-        """Test PBKDF2 fallback generates proper key."""
-        from pytodo_qt.crypto.kdf import _derive_key_pbkdf2_fallback
-
-        result = _derive_key_pbkdf2_fallback("test_password")
-
-        assert len(result.key) == 32
-        assert len(result.salt) == 16
-
-    def test_pbkdf2_fallback_with_salt(self):
-        """Test PBKDF2 fallback with explicit salt."""
-        from pytodo_qt.crypto.kdf import _derive_key_pbkdf2_fallback
-
-        salt = b"fixed_salt_16byt"
-        result = _derive_key_pbkdf2_fallback("test_password", salt=salt)
-
-        assert result.salt == salt
-        assert len(result.key) == 32
-
-    def test_pbkdf2_fallback_deterministic(self):
-        """Test PBKDF2 produces same key with same inputs."""
-        from pytodo_qt.crypto.kdf import _derive_key_pbkdf2_fallback
-
-        salt = b"fixed_salt_16byt"
-        result1 = _derive_key_pbkdf2_fallback("test_password", salt=salt)
-        result2 = _derive_key_pbkdf2_fallback("test_password", salt=salt)
-
-        assert result1.key == result2.key
-
-
 class TestDeriveKeyPair:
     """Tests for derive_key_pair_from_session."""
 
@@ -373,22 +288,6 @@ class TestDeriveKeyPair:
 
         assert enc1 != enc2
         assert auth1 != auth2
-
-
-class TestDerivedKey:
-    """Tests for DerivedKey dataclass."""
-
-    def test_derived_key_creation(self):
-        """Test creating a DerivedKey."""
-        from pytodo_qt.crypto.kdf import DerivedKey
-
-        key = b"a" * 32
-        salt = b"b" * 16
-
-        derived = DerivedKey(key=key, salt=salt)
-
-        assert derived.key == key
-        assert derived.salt == salt
 
 
 class TestAESGCMEdgeCases:

@@ -61,28 +61,28 @@ def _mock_date(fake_today: date):
 # ---------------------------------------------------------------------------
 class TestDailyDateMocked:
     def test_overdue_by_one_day(self):
-        """Due yesterday, completed today → next = today + 1, not yesterday + 1."""
+        """Due yesterday → next = today, which is not skipped."""
         fake_today = date(2026, 3, 10)
         due = date(2026, 3, 9)  # yesterday
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today)):
             result = compute_next_due_date(due, "daily", 1)
-        assert result == date(2026, 3, 11)
+        assert result == date(2026, 3, 10)
 
     def test_overdue_by_many_days(self):
-        """Due 10 days ago → next = today + 1, not due + 1."""
+        """Due 10 days ago → next = today, not due + 1."""
         fake_today = date(2026, 3, 15)
         due = date(2026, 3, 5)
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today)):
             result = compute_next_due_date(due, "daily", 1)
-        assert result == date(2026, 3, 16)
+        assert result == date(2026, 3, 15)
 
     def test_interval_3_overdue(self):
-        """Due 5 days ago, interval=3 → next = today + 3."""
+        """Due 5 days ago, interval=3 → due + 6: the pattern holds."""
         fake_today = date(2026, 4, 10)
         due = date(2026, 4, 5)
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today)):
             result = compute_next_due_date(due, "daily", 3)
-        assert result == date(2026, 4, 13)
+        assert result == date(2026, 4, 11)
 
     def test_completed_on_due_date(self):
         """Due today, completed today → next = today + interval."""
@@ -111,14 +111,12 @@ class TestDailyDateMocked:
 # ---------------------------------------------------------------------------
 class TestWeeklyDateMocked:
     def test_preserves_weekday_same_week(self):
-        """Due on Wednesday, today=Monday → next Wednesday this week? No,
-        since days_ahead > 0 but interval=1 means same week's Wednesday."""
+        """Due on Wednesday, today=Monday → the Wednesday after that one."""
         fake_today = date(2026, 3, 2)  # Monday
         due = date(2026, 3, 4)  # Wednesday
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today)):
             result = compute_next_due_date(due, "weekly", 1)
-        # Wednesday is 2 days ahead, days_ahead=2, interval=1 → stays 2
-        assert result == date(2026, 3, 4)  # This Wednesday
+        assert result == date(2026, 3, 11)
         assert result.weekday() == 2  # Wednesday
 
     def test_preserves_weekday_past_in_week(self):
@@ -127,12 +125,11 @@ class TestWeeklyDateMocked:
         due = date(2026, 3, 2)  # Monday (past)
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today)):
             result = compute_next_due_date(due, "weekly", 1)
-        # Monday is -2 days, so days_ahead = -2 + 7 = 5
         assert result == date(2026, 3, 9)  # Next Monday
         assert result.weekday() == 0
 
     def test_same_weekday_today(self):
-        """Due on Wednesday, today=Wednesday → days_ahead=0 → add 7."""
+        """Due on Wednesday, today=Wednesday → a week later."""
         fake_today = date(2026, 3, 4)  # Wednesday
         due = date(2026, 3, 4)  # Also Wednesday
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today)):
@@ -150,12 +147,11 @@ class TestWeeklyDateMocked:
         assert result.weekday() == 4  # Friday
 
     def test_biweekly_different_day(self):
-        """Every 2 weeks, due on Thursday, today=Monday → Thursday + extra week."""
+        """Every 2 weeks, due last Thursday, today=Monday → 2 weeks after it."""
         fake_today = date(2026, 3, 2)  # Monday
         due = date(2026, 2, 26)  # Thursday
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today)):
             result = compute_next_due_date(due, "weekly", 2)
-        # Thursday weekday=3, Monday weekday=0, days_ahead=3, interval=2 → 3 + 7*(2-1) = 10
         assert result == date(2026, 3, 12)  # Thursday in 10 days
         assert result.weekday() == 3  # Thursday
 
@@ -258,12 +254,12 @@ class TestMonthlyDateMocked:
         assert result == date(2027, 2, 5)
 
     def test_monthly_overdue(self):
-        """Due Jan 15, today=Mar 10 → next = Apr 15 (1 month from today)."""
+        """Due Jan 15, today=Mar 10 → next = Mar 15."""
         fake_today = date(2026, 3, 10)
         due = date(2026, 1, 15)  # overdue
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today)):
             result = compute_next_due_date(due, "monthly", 1)
-        assert result == date(2026, 4, 15)
+        assert result == date(2026, 3, 15)
 
     def test_day15_every_month_sequence(self):
         """Simulate completing a monthly-on-15th across several months."""
@@ -290,14 +286,12 @@ class TestMonthlyDateMocked:
             feb = compute_next_due_date(due, "monthly", 1)
         assert feb == date(2026, 2, 28)  # Clamped
 
-        # Now completing the Feb 28 item — but the original due was 31
-        # Key: the function uses current_due.day to determine the target
-        # So if we pass the clamped Feb 28, it becomes "every 28th" not "every 31st"
-        # This is a known trade-off of the advance-in-place model
+        # The day it is meant for is kept beside the due date (recurrence_day)
+        # and given here; without it, the 28th is taken as meant.
         fake_today2 = date(2026, 2, 28)
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today2)):
-            mar = compute_next_due_date(feb, "monthly", 1)
-        assert mar == date(2026, 3, 28)
+            assert compute_next_due_date(feb, "monthly", 1, 31) == date(2026, 3, 31)
+            assert compute_next_due_date(feb, "monthly", 1) == date(2026, 3, 28)
 
 
 # ---------------------------------------------------------------------------
@@ -337,12 +331,12 @@ class TestYearlyDateMocked:
         assert result == date(2027, 6, 15)
 
     def test_yearly_overdue(self):
-        """Due 2025-06-15, today=2026-03-10 → next = 2027-06-15."""
+        """Due 2025-06-15, today=2026-03-10 → next = 2026-06-15."""
         fake_today = date(2026, 3, 10)
         due = date(2025, 6, 15)
         with patch("pytodo_qt.core.models.date", _mock_date(fake_today)):
             result = compute_next_due_date(due, "yearly", 1)
-        assert result == date(2027, 6, 15)
+        assert result == date(2026, 6, 15)
 
     def test_dec31_yearly(self):
         """Dec 31 yearly → Dec 31 next year."""

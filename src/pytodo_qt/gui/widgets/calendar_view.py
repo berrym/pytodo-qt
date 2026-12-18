@@ -6787,7 +6787,7 @@ class _AgendaView(QWidget):
         try:
             item_id_str = bytes(mime.data("application/x-pytodo-item-id")).decode()  # type: ignore[arg-type]
             item_id = UUID(item_id_str)
-        except (ValueError, UnicodeDecodeError):
+        except ValueError, UnicodeDecodeError:
             a0.ignore()
             return
         target_date = self._date_at_y(int(a0.position().y()))
@@ -7457,28 +7457,11 @@ class CalendarViewWidget(QWidget):
         the visible range of month view plus navigation to the next
         couple of months without overloading.
         """
-        from dateutil.relativedelta import relativedelta
+        from ...core.models import occurrence_date, recurrence_day_of
 
         PROJECTION_DAYS = 42
         today = date.today()
         horizon = today + timedelta(days=PROJECTION_DAYS)
-
-        def next_occurrence(d: date, kind: str, interval: int) -> date | None:
-            """Step forward by ONE cycle from `d`. Unlike
-            compute_next_due_date which always computes the next
-            occurrence FROM TODAY, this advances FROM `d` so we can
-            iterate to project arbitrary distance."""
-            if interval < 1:
-                interval = 1
-            if kind == "daily":
-                return d + timedelta(days=interval)
-            if kind == "weekly":
-                return d + timedelta(weeks=interval)
-            if kind == "monthly":
-                return d + relativedelta(months=interval)
-            if kind == "yearly":
-                return d + relativedelta(years=interval)
-            return None
 
         # Snapshot the keys because we'll be adding to the dict
         starting_dates = list(scheduled.keys())
@@ -7490,14 +7473,22 @@ class CalendarViewWidget(QWidget):
                     continue
                 if item.due_date is None:
                     continue
-                current = item.due_date
+                if item.recurrence_type not in ("daily", "weekly", "monthly", "yearly"):
+                    continue
+                day = recurrence_day_of(item)
                 safety_counter = 0
                 while safety_counter < PROJECTION_DAYS + 10:
                     safety_counter += 1
-                    next_due = next_occurrence(
-                        current, item.recurrence_type, item.recurrence_interval
+                    # Each is counted from the item's due date, not from the
+                    # one before, which a short month may have moved.
+                    next_due = occurrence_date(
+                        item.due_date,
+                        item.recurrence_type,
+                        item.recurrence_interval,
+                        safety_counter,
+                        day,
                     )
-                    if next_due is None or next_due > horizon:
+                    if next_due > horizon:
                         break
                     if item.recurrence_end_date is not None and next_due > item.recurrence_end_date:
                         break
@@ -7527,7 +7518,6 @@ class CalendarViewWidget(QWidget):
                     # real next instance is already in the dict.
                     if not any(getattr(existing, "id", None) == item.id for existing in bucket):
                         bucket.append(_ProjectedItem(item, next_due))
-                    current = next_due
 
     # --- Filter ---
 

@@ -74,7 +74,7 @@ class InstanceLock:
                 text = data.decode().strip()
                 if text:
                     return int(text)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 pass
             return None
 
@@ -82,7 +82,7 @@ class InstanceLock:
             text = self._lock_path.read_text().strip()
             if text:
                 return int(text)
-        except (OSError, ValueError):
+        except OSError, ValueError:
             pass
         return None
 

@@ -24,6 +24,7 @@ from .models import (
     TodoItem,
     TodoList,
 )
+from .reminder_outcomes import ReminderOutcome, settle
 
 if TYPE_CHECKING:
     pass
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 logger = Logger(__name__)
 
 # Schema version for SQLite database (continues from JSON schema_version=2)
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 29
 
 # SQL statements for schema creation
 _CREATE_METADATA_TABLE = """
@@ -69,6 +70,7 @@ CREATE TABLE IF NOT EXISTS items (
     recurrence_end_count INTEGER,
     recurrence_count INTEGER NOT NULL DEFAULT 0,
     missed_recurrences INTEGER NOT NULL DEFAULT 0,
+    recurrence_day INTEGER,
     time_spent INTEGER NOT NULL DEFAULT 0,
     pomodoro_count INTEGER NOT NULL DEFAULT 0,
     estimated_pomodoros INTEGER NOT NULL DEFAULT 0,
@@ -204,6 +206,21 @@ CREATE TABLE IF NOT EXISTS snoozed_reminders (
 )
 """
 
+# What followed each lead reminder that was shown (#64): when, if ever, the
+# task was done. No text of the task is kept, and a row goes 30 days after
+# its reminder. Times are ms since the epoch. Local to this device, as the
+# log is.
+_CREATE_REMINDER_OUTCOMES_TABLE = """
+CREATE TABLE IF NOT EXISTS reminder_outcomes (
+    item_id TEXT NOT NULL,
+    due_at INTEGER NOT NULL,
+    shown_at INTEGER NOT NULL,
+    done_at INTEGER,
+    done_for INTEGER,
+    PRIMARY KEY (item_id, due_at)
+)
+"""
+
 # The id of every item the web page has added (Database.web_added_ids).
 # No row is ever removed: an id is created once, however late a second
 # delivery of its add arrives.
@@ -288,6 +305,9 @@ class DatabaseStorage:
         # Enable foreign keys and WAL mode
         self._connection.execute("PRAGMA foreign_keys = ON")
         self._connection.execute("PRAGMA journal_mode = WAL")
+        # What is deleted is overwritten with zeros, not left in free
+        # pages, where a copy of the file would keep it.
+        self._connection.execute("PRAGMA secure_delete = ON")
 
         self._create_schema()
         logger.log.info("Opened database: %s", self.db_path)
@@ -344,6 +364,7 @@ class DatabaseStorage:
         conn.execute(_CREATE_NOTIFICATION_LOG_TABLE)
         conn.execute(_CREATE_NOTIFIED_ITEMS_TABLE)
         conn.execute(_CREATE_SNOOZED_REMINDERS_TABLE)
+        conn.execute(_CREATE_REMINDER_OUTCOMES_TABLE)
         conn.execute(_CREATE_WEB_ADDED_ITEMS_TABLE)
         conn.execute(_CREATE_WEB_APPLIED_CHANGES_TABLE)
 
@@ -382,6 +403,8 @@ class DatabaseStorage:
         self._migrate_schema_to_25()
         self._migrate_schema_to_26()
         self._migrate_schema_to_27()
+        self._migrate_schema_to_28()
+        self._migrate_schema_to_29()
 
         # Create v6+ indexes (after migration ensures due_date column exists)
         for index_sql in _CREATE_INDEXES_V6:
@@ -853,6 +876,33 @@ class DatabaseStorage:
         self.set_schema_version(27)
         logger.log.info("Migrated schema -> 27: snoozed_reminders")
 
+    def _migrate_schema_to_28(self) -> None:
+        """Migrate schema to version 28 (what followed each lead reminder).
+
+        The reminder_outcomes table is created with the rest of the schema
+        and starts empty. The notification log cannot fill it: it also
+        holds reminders that were consumed without being shown, and not
+        when a repeating task was done.
+        """
+        if self.get_schema_version() >= 28:
+            return
+        self.set_schema_version(28)
+        logger.log.info("Migrated schema -> 28: reminder_outcomes")
+
+    def _migrate_schema_to_29(self) -> None:
+        """Migrate schema to version 29 (the day of the month a repeat keeps to).
+
+        Empty for every item there is: that a due date on the 30th was
+        once on the 31st cannot be told from the date.
+        """
+        if self.get_schema_version() >= 29:
+            return
+        columns = [row[1] for row in self.connection.execute("PRAGMA table_info(items)")]
+        if "recurrence_day" not in columns:
+            self.connection.execute("ALTER TABLE items ADD COLUMN recurrence_day INTEGER")
+        self.set_schema_version(29)
+        logger.log.info("Migrated schema -> 29: items.recurrence_day")
+
     def get_schema_version(self) -> int:
         """Get current schema version."""
         cursor = self.connection.execute("SELECT value FROM metadata WHERE key = 'schema_version'")
@@ -983,7 +1033,7 @@ class DatabaseStorage:
         # Check if private column exists (for backward compatibility during migration)
         try:
             private = bool(row["private"])
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             private = False
 
         # Parse board_columns (v14+)
@@ -998,7 +1048,7 @@ class DatabaseStorage:
                 elif isinstance(parsed, dict):
                     board_columns = parsed.get("columns", board_columns)
                     wip_limits = parsed.get("wip_limits", {})
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             pass
 
         return TodoList(
@@ -1078,6 +1128,7 @@ class DatabaseStorage:
             "recurrence_end_count": item.recurrence_end_count,
             "recurrence_count": item.recurrence_count,
             "missed_recurrences": item.missed_recurrences,
+            "recurrence_day": item.recurrence_day,
             "time_spent": item.time_spent,
             "pomodoro_count": item.pomodoro_count,
             "estimated_pomodoros": item.estimated_pomodoros,
@@ -1129,21 +1180,21 @@ class DatabaseStorage:
         try:
             due_date_str = row["due_date"]
             due_date = date.fromisoformat(due_date_str) if due_date_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             due_date = None
 
         # Handle due_time column (v8+)
         try:
             due_time_str = row["due_time"]
             due_time = time.fromisoformat(due_time_str) if due_time_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             due_time = None
 
         # Handle tags column (v9+)
         try:
             tags_str = row["tags"]
             tags = json.loads(tags_str) if tags_str else []
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             tags = []
 
         # Handle recurrence columns (v7+)
@@ -1154,7 +1205,7 @@ class DatabaseStorage:
             recurrence_end_date = date.fromisoformat(end_date_str) if end_date_str else None
             recurrence_end_count = row["recurrence_end_count"]
             recurrence_count = row["recurrence_count"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             recurrence_type = None
             recurrence_interval = 1
             recurrence_end_date = None
@@ -1164,91 +1215,91 @@ class DatabaseStorage:
         # Handle missed_recurrences column (v15+)
         try:
             missed_recurrences = row["missed_recurrences"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             missed_recurrences = 0
 
         # Handle time_spent column (v10+)
         try:
             time_spent = row["time_spent"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             time_spent = 0
 
         # Handle pomodoro tracking columns (v12+)
         try:
             pomodoro_count = row["pomodoro_count"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             pomodoro_count = 0
         try:
             estimated_pomodoros = row["estimated_pomodoros"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             estimated_pomodoros = 0
 
         # Handle estimated_minutes column (v16+)
         try:
             estimated_minutes = row["estimated_minutes"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             estimated_minutes = 0
 
         # Handle per-task duration columns (v17+)
         try:
             work_duration = row["work_duration"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             work_duration = 0
         try:
             item_break_duration = row["break_duration"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             item_break_duration = 0
         try:
             item_long_break_duration = row["long_break_duration"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             item_long_break_duration = 0
 
         # Handle parent_id column (v11+)
         try:
             parent_id_str = row["parent_id"]
             parent_id = UUID(parent_id_str) if parent_id_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             parent_id = None
 
         # Handle board_column (v14+)
         try:
             board_column = row["board_column"] or ""
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             board_column = ""
 
         # Handle v18+ columns (time blocks, event_date, notifications, conditions)
         try:
             due_time_end_str = row["due_time_end"]
             due_time_end = time.fromisoformat(due_time_end_str) if due_time_end_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             due_time_end = None
         try:
             due_time_block = row["due_time_block"]
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             due_time_block = None
         try:
             event_date_str = row["event_date"]
             event_date = date.fromisoformat(event_date_str) if event_date_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             event_date = None
         try:
             remind_before_days = row["remind_before_days"] or 0
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             remind_before_days = 0
         try:
             reminder_cadence = row["reminder_cadence"] or "none"
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             reminder_cadence = "none"
         try:
             conditions_str = row["conditions"]
             conditions = json.loads(conditions_str) if conditions_str else None
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             conditions = None
 
         # Handle completed_at column (v19+)
         try:
             completed_at = row["completed_at"]
-        except (KeyError, IndexError):
+        except KeyError, IndexError:
             completed_at = None
 
         return TodoItem(
@@ -1265,6 +1316,7 @@ class DatabaseStorage:
             recurrence_end_count=recurrence_end_count,
             recurrence_count=recurrence_count,
             missed_recurrences=missed_recurrences,
+            recurrence_day=row["recurrence_day"],
             time_spent=time_spent,
             pomodoro_count=pomodoro_count,
             estimated_pomodoros=estimated_pomodoros,
@@ -1359,6 +1411,8 @@ class DatabaseStorage:
                     for position, change_id in enumerate(dict.fromkeys(change_ids))
                 ],
             )
+
+            self._settle_reminder_outcomes(db)
 
         logger.log.info(
             "Saved database: %d lists, %d total items, %d focus sessions",
@@ -1898,6 +1952,56 @@ class DatabaseStorage:
                 rows,
             )
 
+    def record_reminders_shown(self, reminders: Iterable[tuple[str, int]], shown_at: int) -> None:
+        """Record lead reminders that were shown, each as (item_id, due
+        time), so that what follows them can be counted."""
+        with self.transaction() as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO reminder_outcomes (item_id, due_at, shown_at) "
+                "VALUES (?, ?, ?)",
+                [(item_id, due_at, shown_at) for item_id, due_at in reminders],
+            )
+
+    def _settle_reminder_outcomes(self, db: Database) -> None:
+        """Bring each task's latest reminder up to date with the task.
+
+        Part of saving the items, the one step every way of completing a
+        task goes through: the desktop, the web page and sync.
+        """
+        rows = self.connection.execute(
+            "SELECT item_id, due_at, shown_at, done_at, done_for FROM reminder_outcomes r "
+            "WHERE shown_at = (SELECT MAX(shown_at) FROM reminder_outcomes "
+            "WHERE item_id = r.item_id)"
+        ).fetchall()
+        for row in rows:
+            outcome = ReminderOutcome(*row)
+            item_id = UUID(outcome.item_id)
+            item = next(
+                (lst.items[item_id] for lst in db.lists.values() if item_id in lst.items), None
+            )
+            if item is None:
+                continue
+            settled = settle(outcome, item)
+            key = (outcome.item_id, outcome.due_at)
+            if settled is None:
+                self.connection.execute(
+                    "DELETE FROM reminder_outcomes WHERE item_id = ? AND due_at = ?", key
+                )
+            elif settled != outcome:
+                self.connection.execute(
+                    "UPDATE reminder_outcomes SET done_at = ?, done_for = ? "
+                    "WHERE item_id = ? AND due_at = ?",
+                    (settled.done_at, settled.done_for, *key),
+                )
+
+    def prune_reminder_outcomes(self, before: int) -> int:
+        """Delete the outcomes of reminders shown before ``before``, in ms
+        since the epoch."""
+        cursor = self.connection.execute(
+            "DELETE FROM reminder_outcomes WHERE shown_at < ?", (before,)
+        )
+        return cursor.rowcount
+
     def prune_notification_log(self, before: str) -> int:
         """Delete entries whose occurrence sorts before ``before``.
 
@@ -1916,6 +2020,7 @@ class DatabaseStorage:
             conn.execute("DELETE FROM notification_log")
             conn.execute("DELETE FROM notified_items")
             conn.execute("DELETE FROM snoozed_reminders")
+            conn.execute("DELETE FROM reminder_outcomes")
             conn.execute("DELETE FROM focus_sessions")
             conn.execute("DELETE FROM pending_syncs")
             conn.execute("DELETE FROM list_sync_rules")

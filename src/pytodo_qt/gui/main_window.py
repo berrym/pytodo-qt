@@ -1983,13 +1983,18 @@ class MainWindow(QMainWindow):
             self._auto_syncing_devices.discard(device.id)
 
     def _on_undo_index_changed(self) -> None:
-        """Notify auto-sync scheduler and web clients of changes."""
+        """Notify auto-sync scheduler and web clients of changes.
+
+        The web clients are told with a private list open too: the change
+        may be the one that made it private, and the page has then to let
+        go of it. They are told that something changed, not what.
+        """
+        if self._web_server is not None:
+            self._web_server.notify_clients()
         active_list = self._database.active_list
         if active_list and active_list.private:
             return
         self._auto_scheduler.notify_change()
-        if self._web_server is not None:
-            self._web_server.notify_clients()
 
     def _on_auto_push(self) -> None:
         """Handle debounced auto-push: push local data to online trusted peers."""
@@ -2253,6 +2258,8 @@ class MainWindow(QMainWindow):
         Returns:
             (merged_count, local_newer_count, identical_count, changed_list_ids)
         """
+        from ..core.models import keep_recurrence_day
+
         remote_db = Database.from_dict(json.loads(data.decode("utf-8")))
         merged_count = 0
         local_newer_count = 0
@@ -2275,6 +2282,7 @@ class MainWindow(QMainWindow):
                 for item_id, remote_item in remote_list.items.items():
                     if item_id in local_list.items:
                         local_item = local_list.items[item_id]
+                        keep_recurrence_day(local_item, remote_item)
                         if remote_item.updated_at > local_item.updated_at:
                             local_list.items[item_id] = remote_item
                             merged_count += 1
@@ -2415,8 +2423,8 @@ class MainWindow(QMainWindow):
         """Run the once-a-minute housekeeping."""
         self._arm_minute_timer()
 
-        # Before recurring items are advanced: an overdue recurring item
-        # moves to its next occurrence as soon as its due time passes,
+        # Before recurring items are advanced: one repeating within the
+        # day moves to its next occurrence as soon as its due time passes,
         # and evaluated afterward the alert for the occurrence that just
         # came due would never be seen.
         self._evaluate_task_notifications()
@@ -2975,11 +2983,18 @@ class MainWindow(QMainWindow):
                 and item.due_date
                 and item.recurrence_type
             ):
-                from ..core.models import compute_next_due_date, is_recurrence_ended
+                from ..core.models import (
+                    compute_next_due_date,
+                    is_recurrence_ended,
+                    recurrence_day_of,
+                )
                 from .commands import ToggleCompleteRecurringCommand
 
                 next_due = compute_next_due_date(
-                    item.due_date, item.recurrence_type, item.recurrence_interval
+                    item.due_date,
+                    item.recurrence_type,
+                    item.recurrence_interval,
+                    recurrence_day_of(item),
                 )
                 ended = is_recurrence_ended(item, next_due)
                 cmd = ToggleCompleteRecurringCommand(
@@ -3173,6 +3188,10 @@ class MainWindow(QMainWindow):
                 self._database.lists[updated_list.id] = updated_list
                 self._save_database()
                 self._refresh_ui()
+                # Not a step of the undo stack, which tells them of the
+                # others: the list may just have become private.
+                if self._web_server is not None:
+                    self._web_server.notify_clients()
 
                 # Show status message
                 if updated_list.private:
@@ -3860,11 +3879,18 @@ class MainWindow(QMainWindow):
                     and item.recurrence_count >= item.recurrence_end_count
                 )
                 if not already_exhausted:
-                    from ..core.models import compute_next_due_date, is_recurrence_ended
+                    from ..core.models import (
+                        compute_next_due_date,
+                        is_recurrence_ended,
+                        recurrence_day_of,
+                    )
                     from .commands import ToggleCompleteRecurringCommand
 
                     next_due = compute_next_due_date(
-                        item.due_date, item.recurrence_type, item.recurrence_interval
+                        item.due_date,
+                        item.recurrence_type,
+                        item.recurrence_interval,
+                        recurrence_day_of(item),
                     )
                     ended = is_recurrence_ended(item, next_due)
                     cmd = ToggleCompleteRecurringCommand(

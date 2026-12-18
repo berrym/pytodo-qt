@@ -260,6 +260,15 @@ def test_nothing_is_done_once_the_window_has_closed_for_good(tmp_path, qtbot):
 # --- The buttons, and the notifications kept on screen ---
 
 
+def _pretend(monkeypatch, platform: str) -> None:
+    """Have the window's module believe it runs on another platform.
+
+    Not ``sys.platform`` itself: asyncio reads it too, and looks on
+    Windows for the event loops of Linux.
+    """
+    monkeypatch.setattr(main_window_module, "sys", SimpleNamespace(platform=platform))
+
+
 def _deliverer(notifier=None) -> SimpleNamespace:
     """A stand-in for the window as far as delivering goes."""
     window = SimpleNamespace(
@@ -301,7 +310,7 @@ def test_the_buttons_are_done_snooze_and_dismiss_and_join_with_a_link():
 
 
 def test_on_macos_the_overlay_shows_the_buttons_and_keeps_the_banner(monkeypatch):
-    monkeypatch.setattr(main_window_module.sys, "platform", "darwin")
+    _pretend(monkeypatch, "darwin")
     window = _deliverer()
     item = create_todo_item("Call the bank")
     asyncio.run(window._notify_actionable("Call the bank", "Due at 14:30", _target(item)))
@@ -320,7 +329,7 @@ def test_on_macos_the_overlay_shows_the_buttons_and_keeps_the_banner(monkeypatch
 def test_a_banner_let_go_is_no_longer_counted(monkeypatch, qtbot):
     """Closed with the mark or with Dismiss, it made the next banner take
     away one that was still waiting for an answer (#131)."""
-    monkeypatch.setattr(main_window_module.sys, "platform", "darwin")
+    _pretend(monkeypatch, "darwin")
     window = _deliverer()
     manager = window._notification_manager = NotificationManager()
     items = [create_todo_item(name) for name in "ABCD"]
@@ -359,7 +368,7 @@ class _Notifier:
 
 
 def test_on_linux_and_windows_the_notification_has_buttons_and_does_not_expire(monkeypatch):
-    monkeypatch.setattr(main_window_module.sys, "platform", "linux")
+    _pretend(monkeypatch, "linux")
     notifier = _Notifier()
     window = _deliverer(notifier)
     item = create_todo_item("Stand-up https://meet.google.com/abc-defg-hij")
@@ -378,7 +387,7 @@ def test_on_linux_and_windows_the_notification_has_buttons_and_does_not_expire(m
 def test_dismiss_is_a_button_there_too_where_there_is_room_for_it(monkeypatch):
     """Not for a meeting, which has three already: the desktop's own close
     does the same."""
-    monkeypatch.setattr(main_window_module.sys, "platform", "linux")
+    _pretend(monkeypatch, "linux")
     notifier = _Notifier()
     window = _deliverer(notifier)
     item = create_todo_item("Call the bank")
@@ -391,7 +400,7 @@ def test_dismiss_is_a_button_there_too_where_there_is_room_for_it(monkeypatch):
 
 
 def test_a_new_notification_about_the_same_task_takes_the_earlier_one_away(monkeypatch):
-    monkeypatch.setattr(main_window_module.sys, "platform", "linux")
+    _pretend(monkeypatch, "linux")
     notifier = _Notifier()
     window = _deliverer(notifier)
     item = create_todo_item("Call the bank")
@@ -406,7 +415,7 @@ def test_a_new_notification_about_the_same_task_takes_the_earlier_one_away(monke
 
 
 def test_at_most_three_stay_on_screen_and_the_oldest_goes(monkeypatch):
-    monkeypatch.setattr(main_window_module.sys, "platform", "linux")
+    _pretend(monkeypatch, "linux")
     notifier = _Notifier()
     window = _deliverer(notifier)
     items = [create_todo_item(f"Task {n}") for n in range(4)]
@@ -421,7 +430,7 @@ def test_at_most_three_stay_on_screen_and_the_oldest_goes(monkeypatch):
 
 
 def test_overlay_banners_are_taken_away_by_their_tag(monkeypatch):
-    monkeypatch.setattr(main_window_module.sys, "platform", "darwin")
+    _pretend(monkeypatch, "darwin")
     window = _deliverer()
     items = [create_todo_item(f"Task {n}") for n in range(4)]
 
@@ -434,7 +443,7 @@ def test_overlay_banners_are_taken_away_by_their_tag(monkeypatch):
 
 
 def test_a_failed_os_notification_falls_back_to_the_overlay(monkeypatch):
-    monkeypatch.setattr(main_window_module.sys, "platform", "linux")
+    _pretend(monkeypatch, "linux")
 
     class Broken(_Notifier):
         async def send(self, **kwargs) -> str:

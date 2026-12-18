@@ -389,6 +389,9 @@ function page(options) {
       functionText("showStoredCopy"),
       "function storeListAnswer(id, data) { env.calls.push('storeListAnswer'); env.storedAs = id; }",
       "function storeLists(lists) { env.calls.push('storeLists'); }",
+      // Lists the server no longer offers: private_lists.test.js.
+      "function forgetListsNotIn() {}",
+      "function leaveList() { env.calls.push('leaveList'); currentListId = null; }",
       "function showQueuedChanges() { env.drawn.push(serverItems.map(function (i) { return i.id; }).join(',')); }",
       env.ownLists
         ? functionText("refreshLists")

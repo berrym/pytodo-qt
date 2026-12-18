@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata: how software centers and AppImage catalogs describe
+     the application. The file is named after the id below; release.yml puts
+     it in the AppImage, where appimagetool has it checked. -->
+<component type="desktop-application">
+  <id>io.github.berrym.pytodo_qt</id>
+  <launchable type="desktop-id">pytodo-qt.desktop</launchable>
+
+  <name>PyTodo-Qt</name>
+  <summary>To-do lists with encrypted sync between your own devices</summary>
+  <developer id="io.github.berrym">
+    <name>Michael Berry</name>
+  </developer>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <description>
+    <p>
+      PyTodo-Qt keeps to-do lists on your own computer and synchronizes them
+      directly between your devices, encrypted, without an account or a
+      server in between.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Tasks typed as a sentence, with the date, time, priority, tags and repetition recognized</li>
+      <li>List, board and calendar views</li>
+      <li>Subtasks, recurring tasks, reminders and private lists</li>
+      <li>A focus timer with statistics</li>
+      <li>A web page for your phone, paired with a QR code</li>
+      <li>Light and dark themes</li>
+    </ul>
+  </description>
+
+  <url type="homepage">https://github.com/berrym/pytodo-qt</url>
+  <url type="bugtracker">https://github.com/berrym/pytodo-qt/issues</url>
+  <url type="vcs-browser">https://github.com/berrym/pytodo-qt</url>
+
+  <provides>
+    <binary>pytodo-qt</binary>
+  </provides>
+
+  <content_rating type="oars-1.1"/>
+</component>

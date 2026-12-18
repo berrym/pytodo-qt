@@ -35,9 +35,12 @@ from ..core.notification_policy import ADVANCE_DAYS_RANGE, AdvanceCadence
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from PyQt6.QtGui import QUndoStack
+
     from ..core.config import ConfigManager
     from ..core.models import Database
     from ..core.nlp_parser import EntitySpan
+    from .device_store import PairedDevice
 
 # Typed app keys (shared with server.py, defined here to avoid circular imports)
 database_key: web.AppKey[Database] = web.AppKey("database")
@@ -46,8 +49,10 @@ config_manager_key: web.AppKey[ConfigManager] = web.AppKey("config_manager")
 ws_clients_key: web.AppKey[set[web.WebSocketResponse]] = web.AppKey("ws_clients")
 web_server_key: web.AppKey[Any] = web.AppKey("web_server")
 device_store_key: web.AppKey[Any] = web.AppKey("device_store")
+# The paired device that a request comes from, set by auth_middleware.
+authenticated_device_key: web.RequestKey[PairedDevice] = web.RequestKey("authenticated_device")
 # Where a WebSocket keeps the id of the paired device that opened it.
-WS_DEVICE_ID = "device_id"
+ws_device_id_key: web.ResponseKey[str] = web.ResponseKey("device_id")
 main_window_key: web.AppKey[Any] = web.AppKey("main_window")
 analytics_key: web.AppKey[Any] = web.AppKey("analytics")
 
@@ -133,7 +138,7 @@ async def auth_middleware(request: web.Request, handler: Callable[..., Any]) -> 
         return web.json_response({"error": "Authentication required", "status": 401}, status=401)
 
     # Stash device on request for downstream handlers
-    request["authenticated_device"] = device
+    request[authenticated_device_key] = device
 
     # Debounced last_seen update
     now = _time.time()
@@ -381,6 +386,7 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_get("/api/analytics/completion_timing", handle_analytics_completion_timing)
     app.router.add_get("/api/analytics/slip_rate", handle_analytics_slip_rate)
     app.router.add_get("/api/analytics/cycle_time", handle_analytics_cycle_time)
+    app.router.add_get("/api/analytics/reminders", handle_analytics_reminders)
     # Calendar hour-grid segments
     app.router.add_get("/api/calendar/segments", handle_calendar_segments)
     # Board layout presets
@@ -796,17 +802,15 @@ def _apply_item_fields(item: TodoItem, body: dict[str, Any], lst: TodoList | Non
         new_complete = bool(body["complete"])
         if "completed_at" in body:
             # Sync path — preserve the remote's actual completion timestamp
-            # verbatim instead of stamping with NOW. Direct field assignment,
-            # not set_complete(), so the timestamp stays exactly as the
-            # remote sent it.
-            item.complete = new_complete
+            # verbatim instead of stamping with NOW.
+            item.mark_done(new_complete)
             ca = body["completed_at"]
             item.completed_at = int(ca) if ca is not None else None
             item.mark_updated()
         else:
-            # User-action path — set_complete() generates a fresh timestamp
+            # User-action path — mark_done() generates a fresh timestamp
             # on the True transition and clears it on the False transition.
-            item.set_complete(new_complete)
+            item.mark_done(new_complete)
     elif "completed_at" in body:
         # Edit-only path — the client is correcting just the timestamp
         # (e.g. fixing an inaccurate completion time on an already-complete
@@ -1208,15 +1212,7 @@ async def handle_toggle_item(request: web.Request) -> web.Response:
 
         window._undo_stack.push(CompletionCommand(window, lst.id, [item.id], [cmd]))
     else:
-        already_exhausted = (
-            item.recurrence_end_count is not None
-            and item.recurrence_count >= item.recurrence_end_count
-        )
-        if item.is_recurring and not item.complete and not already_exhausted:
-            item.set_complete(True)
-            item.recurrence_count += 1
-        else:
-            item.toggle_complete()
+        item.toggle_complete()
         if lst and lst.board_columns:
             last_col = lst.board_columns[-1]
             if item.complete and item.board_column != last_col:
@@ -1538,11 +1534,12 @@ async def handle_get_tags(request: web.Request) -> web.Response:
 async def handle_status(request: web.Request) -> web.Response:
     """GET /api/status — Return app status info."""
     db: Database = request.app[database_key]
+    lists = [lst for lst in db.active_lists() if not lst.private]
     result: dict[str, Any] = {
         "version": settings.__version__,
-        "list_count": sum(1 for lst in db.lists.values() if not lst.deleted),
-        "total_items": db.total_items(),
-        "total_completed": db.total_completed(),
+        "list_count": len(lists),
+        "total_items": sum(lst.active_item_count() for lst in lists),
+        "total_completed": sum(lst.completed_count() for lst in lists),
     }
     # Include sort tiers if config manager is available
     cm = request.app.get(config_manager_key)
@@ -1847,42 +1844,64 @@ def _find_item_and_list(db: Database, item_id: UUID) -> tuple[TodoItem | None, T
     return None, None
 
 
+def _next_undo_text(db: Database, stack: QUndoStack, *, redo: bool = False) -> str | None:
+    """The text of the change an undo, or a redo, from the page takes
+    back or makes again; None where there is none for it.
+
+    The stack is the desktop's own. A change to a private list, the one
+    that made it private included, is not the page's to see or to take
+    back, and neither is one whose lists cannot be told. Changes are
+    taken back in order, so those before it wait for the desktop.
+    """
+    from ..gui.commands import lists_changed_by
+
+    if not (stack.canRedo() if redo else stack.canUndo()):
+        return None
+    command = stack.command(stack.index() if redo else stack.index() - 1)
+    lists = None if command is None else lists_changed_by(command, db)
+    if lists is None or any(lst.private for lst in lists):
+        return None
+    return stack.redoText() if redo else stack.undoText()
+
+
 async def handle_undo(request: web.Request) -> web.Response:
     """POST /api/undo — Undo the last action."""
+    db: Database = request.app[database_key]
     window = request.app.get(main_window_key)
     if not window:
         return _error(503, "Undo not available")
     stack = window._undo_stack
-    if not stack.canUndo():
+    text = _next_undo_text(db, stack)
+    if text is None:
         return _error(400, "Nothing to undo")
-    text = stack.undoText()
     stack.undo()
     return web.json_response(
         {
             "ok": True,
             "undone": text,
-            "can_undo": stack.canUndo(),
-            "can_redo": stack.canRedo(),
+            "can_undo": _next_undo_text(db, stack) is not None,
+            "can_redo": _next_undo_text(db, stack, redo=True) is not None,
         }
     )
 
 
 async def handle_redo(request: web.Request) -> web.Response:
     """POST /api/redo — Redo the last undone action."""
+    db: Database = request.app[database_key]
     window = request.app.get(main_window_key)
     if not window:
         return _error(503, "Redo not available")
     stack = window._undo_stack
-    if not stack.canRedo():
+    text = _next_undo_text(db, stack, redo=True)
+    if text is None:
         return _error(400, "Nothing to redo")
-    text = stack.redoText()
     stack.redo()
     return web.json_response(
         {
             "ok": True,
             "redone": text,
-            "can_undo": stack.canUndo(),
-            "can_redo": stack.canRedo(),
+            "can_undo": _next_undo_text(db, stack) is not None,
+            "can_redo": _next_undo_text(db, stack, redo=True) is not None,
         }
     )
 
@@ -1899,26 +1918,28 @@ async def handle_undo_state(request: web.Request) -> web.Response:
                 "redo_text": "",
             }
         )
+    db: Database = request.app[database_key]
     stack = window._undo_stack
+    undo_text = _next_undo_text(db, stack)
+    redo_text = _next_undo_text(db, stack, redo=True)
     return web.json_response(
         {
-            "can_undo": stack.canUndo(),
-            "can_redo": stack.canRedo(),
-            "undo_text": stack.undoText(),
-            "redo_text": stack.redoText(),
+            "can_undo": undo_text is not None,
+            "can_redo": redo_text is not None,
+            "undo_text": undo_text or "",
+            "redo_text": redo_text or "",
         }
     )
 
 
 def _get_analytics(request: web.Request):
-    """Get AnalyticsService from direct injection or main window, or None."""
-    direct = request.app.get(analytics_key)
-    if direct is not None:
-        return direct
-    window = request.app.get(main_window_key)
-    if window is not None:
-        return getattr(window, "_analytics", None)
-    return None
+    """The statistics without private lists, from direct injection or the
+    main window, or None."""
+    analytics = request.app.get(analytics_key)
+    if analytics is None:
+        window = request.app.get(main_window_key)
+        analytics = getattr(window, "_analytics", None)
+    return None if analytics is None else analytics.of_shared_lists()
 
 
 def _parse_analytics_filters(request: web.Request) -> dict[str, str | None]:
@@ -2034,6 +2055,30 @@ async def handle_analytics_cycle_time(request: web.Request) -> web.Response:
             "mean_minutes": result.mean_minutes,
             "median_minutes": result.median_minutes,
             "p90_minutes": result.p90_minutes,
+        }
+    )
+
+
+async def handle_analytics_reminders(request: web.Request) -> web.Response:
+    """GET /api/analytics/reminders — What followed the lead reminders of
+    the last 30 days.
+
+    ``summary`` and ``suggestion`` are sentences to show, each null where
+    there is nothing to say.
+    """
+    analytics = _get_analytics(request)
+    if analytics is None:
+        return _error(503, "Analytics not available")
+    result = analytics.reminder_outcomes()
+    return web.json_response(
+        {
+            "total": result.total,
+            "on_time": result.on_time,
+            "later": result.later,
+            "not_done": result.not_done,
+            "typical_minutes": result.typical_minutes,
+            "summary": result.summary(),
+            "suggestion": result.suggestion(),
         }
     )
 
@@ -2192,9 +2237,9 @@ async def handle_websocket(request: web.Request) -> web.WebSocketResponse:
     from .server import static_asset_version
 
     ws = web.WebSocketResponse(heartbeat=30.0)
-    device = request.get("authenticated_device")
+    device = request.get(authenticated_device_key)
     if device is not None:
-        ws[WS_DEVICE_ID] = device.id
+        ws[ws_device_id_key] = device.id
     await ws.prepare(request)
     await ws.send_json({"event": "hello", "page_version": static_asset_version()})
 
@@ -2366,7 +2411,7 @@ async def close_device_sockets(clients: set[web.WebSocketResponse], device_id: s
     WebSocket would go on being told of every change, and the page would
     show its tasks until it next read something.
     """
-    removed = [ws for ws in clients if device_id is None or ws.get(WS_DEVICE_ID) == device_id]
+    removed = [ws for ws in clients if device_id is None or ws.get(ws_device_id_key) == device_id]
     for ws in removed:
         clients.discard(ws)
 

@@ -3,7 +3,7 @@
 Provides:
 - AES-256-GCM authenticated encryption
 - Ed25519/X25519 key exchange
-- Argon2id key derivation
+- HKDF session key derivation
 - Secure keyring storage
 """
 
@@ -17,12 +17,7 @@ from .aes_gcm import (
     encrypt,
     generate_key,
 )
-from .kdf import (
-    DerivedKey,
-    derive_key_argon2,
-    derive_key_pair_from_session,
-    derive_session_key,
-)
+from .kdf import derive_key_pair_from_session, derive_session_key
 from .key_exchange import (
     EphemeralKeyPair,
     IdentityKeyPair,
@@ -79,8 +74,6 @@ __all__ = [
     "store_identity",
     "store_local_encryption_key",
     # KDF
-    "DerivedKey",
-    "derive_key_argon2",
     "derive_key_pair_from_session",
     "derive_session_key",
 ]

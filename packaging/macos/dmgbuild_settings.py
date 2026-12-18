@@ -31,28 +31,16 @@ symlinks = {"Applications": "/Applications"}
 
 # --- Hide list -------------------------------------------------------------
 #
-# `hide` instructs dmgbuild to omit these entries from the icon view's
-# visible item list when writing the .DS_Store. Combined with
-# `icon_locations` placing them far offscreen, the entries do not appear
-# in Finder regardless of the user's hidden-files preference (Cmd+Shift+.
-# does not surface items not present in the icon view's saved item list).
-#
 # dmgbuild copies the configured background image into the DMG root as
 # `.background.<ext>` where <ext> matches the source file's extension
-# (so `dmg_background.png` becomes `.background.png` at the root). Both
-# the legacy `.background/` directory name and the actual `.background.png`
-# file name are listed for safety across dmgbuild internal changes.
+# (so `dmg_background.png` becomes `.background.png` at the root), and
+# marks each file of `hide` as invisible. dmgbuild 2 ends with an error
+# when one of them does not exist, so only that file is listed.
+# `icon_locations` places it, and what macOS adds by itself, far
+# offscreen for users who have Finder show hidden files.
 
-hide = [
-    ".background",
-    ".background.png",
-    ".background.jpg",
-    ".background.tiff",
-    ".DS_Store",
-    ".fseventsd",
-    ".Trashes",
-    ".VolumeIcon.icns",
-]
+_background_name = ".background" + os.path.splitext(_background_path)[1]
+hide = [_background_name]
 
 
 # --- Icon positions --------------------------------------------------------
@@ -64,10 +52,7 @@ hide = [
 icon_locations = {
     _app_name: (150, 180),
     "Applications": (450, 180),
-    ".background": (10000, 10000),
-    ".background.png": (10000, 10000),
-    ".background.jpg": (10000, 10000),
-    ".background.tiff": (10000, 10000),
+    _background_name: (10000, 10000),
     ".DS_Store": (10000, 10000),
     ".fseventsd": (10000, 10000),
     ".Trashes": (10000, 10000),

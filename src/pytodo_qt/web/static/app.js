@@ -197,21 +197,37 @@
   // Accessibility: keyboard & focus management
   // ====================================================================
 
+  // The inputs that are not typed in: each is changed in one step.
+  var NOT_TYPED_IN =
+    /^(button|checkbox|color|file|image|radio|range|reset|submit)$/;
+
+  // Whether the element is a field that is typed in. The browser has an
+  // undo of its own for what is typed there.
+  function isTypedIn(el) {
+    if (!el) return false;
+    if (el.isContentEditable || el.tagName === "TEXTAREA") return true;
+    return el.tagName === "INPUT" && !NOT_TYPED_IN.test(el.type);
+  }
+
+  // What a key asks of the page: "undo", "redo" or null. Ctrl+Z is
+  // Undo, Ctrl+Shift+Z and Ctrl+Y are Redo (Cmd on a Mac). With Shift
+  // the key is "z" in some browsers and "Z" in others. In a field that
+  // is typed in they are the browser's, for the text: taken from it,
+  // they undid the last change on the server and left the text.
+  function undoKey(e) {
+    if (!(e.ctrlKey || e.metaKey) || isTypedIn(e.target)) return null;
+    var key = (e.key || "").toLowerCase();
+    if (key === "z") return e.shiftKey ? "redo" : "undo";
+    return key === "y" ? "redo" : null;
+  }
+
   // Escape key closes any open sheet or context menu
   document.addEventListener("keydown", function (e) {
-    // Undo/redo: Ctrl+Z / Ctrl+Shift+Z (or Cmd on Mac)
-    if ((e.ctrlKey || e.metaKey) && e.key === "z") {
+    var asked = undoKey(e);
+    if (asked) {
       e.preventDefault();
-      if (e.shiftKey) {
-        onRedo();
-      } else {
-        onUndo();
-      }
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key === "y") {
-      e.preventDefault();
-      onRedo();
+      if (asked === "redo") onRedo();
+      else onUndo();
       return;
     }
     if (e.key !== "Escape") return;
@@ -1336,13 +1352,40 @@
     return fate.outcome;
   }
 
+  // The changes made whose fate is not known yet: a promise of each.
+  var changesUnderWay = [];
+
+  // Resolves once the fate of every change made so far is known, an
+  // edit that still waits in the task sheet included: whether all of
+  // them are kept, by the server or in the queue. An Undo that went
+  // ahead of the change it is meant for took back the one before it.
+  async function changesAreKept() {
+    flushPendingItemFields();
+    var fates = await Promise.all(changesUnderWay);
+    return fates.every(function (fate) {
+      return fate.outcome === "sent" || fate.outcome === "queued";
+    });
+  }
+
+  // Makes a change as putThroughQueue does, and counts it among those
+  // under way until its fate is known.
+  function queueChange(path, opts, step) {
+    var change = putThroughQueue(path, opts, step);
+    changesUnderWay.push(change);
+    function over() {
+      changesUnderWay.splice(changesUnderWay.indexOf(change), 1);
+    }
+    change.then(over, over);
+    return change;
+  }
+
   // Puts a change into the queue, has it sent, and resolves to its
   // fate without saying anything of it: {outcome, message, answer},
   // where outcome is as for sendOrQueue, message the server's reason
   // for a refusal, and answer what the server sent back (for a
   // conflict, with the task as the server has it in "current"). The
   // task sheet tells of its own edits in its own place.
-  async function queueChange(path, opts, step) {
+  async function putThroughQueue(path, opts, step) {
     var before = getOfflineQueue();
     var carrier = enqueueOfflineEdit(path, opts);
     var after = getOfflineQueue();
@@ -2124,6 +2167,9 @@
       activeView = "home";
     } else {
       activeView = route.view;
+      // Away from a task by the browser's Back, for one: its sheet
+      // stayed over the view the address had gone back to.
+      leaveDetailSheet();
     }
     var viewEl = document.getElementById("view-" + activeView);
     if (viewEl) {
@@ -2864,6 +2910,14 @@
   // Context menu actions for items
   // ====================================================================
 
+  // The columns a task can be moved to: those of its own list, which
+  // for a task the search found need not be the chosen one.
+  function columnsFor(itemId) {
+    var found = foundTasks[itemId];
+    if (found && found.listId !== currentListId) return found.columns;
+    return (cachedBoardData && cachedBoardData.board_columns) || [];
+  }
+
   function buildItemContextActions(item) {
     var actions = [];
 
@@ -2909,12 +2963,8 @@
     });
 
     // Move to column sub-menu (if board data is available)
-    if (
-      cachedBoardData &&
-      cachedBoardData.board_columns &&
-      cachedBoardData.board_columns.length > 0
-    ) {
-      var columns = cachedBoardData.board_columns;
+    var columns = columnsFor(item.id);
+    if (columns.length > 0) {
       actions.push({
         icon: "\u{1F4CB}",
         label: "Move to Column",
@@ -6208,6 +6258,8 @@
     wrap.appendChild(cycleRow);
     _loadCycleTime(cycleText);
 
+    _loadReminderOutcomes(wrap);
+
     calContainer.appendChild(wrap);
   }
 
@@ -6312,6 +6364,27 @@
     } catch (e) {
       row.textContent = "Cycle time unavailable";
     }
+  }
+
+  // What followed the reminders of the last 30 days. The row is added
+  // once there is something to say; with few reminders there is not.
+  async function _loadReminderOutcomes(wrap) {
+    var data;
+    try {
+      data = await api("/analytics/reminders");
+    } catch (e) {
+      return;
+    }
+    if (!data.summary) return;
+    var row = document.createElement("div");
+    row.className = "timeline-stat-row";
+    var text = document.createElement("span");
+    text.textContent = data.suggestion
+      ? data.summary + " " + data.suggestion + " This is set on the desktop."
+      : data.summary;
+    row.appendChild(text);
+    row.appendChild(_metricInfoButton(_REMINDERS_INFO_HTML));
+    wrap.appendChild(row);
   }
 
   function _renderCycleTime(row, data) {
@@ -6442,6 +6515,16 @@
     "when set, or end-of-day (next-day midnight) for all-day items.<br/><br/>" +
     "<b>Slip rate</b> = late ÷ (early + on time + late). Tasks completed " +
     "without a recorded timestamp are excluded from both the count and the rate.";
+
+  var _REMINDERS_INFO_HTML =
+    "<b>Reminders</b><br/>" +
+    "What followed each reminder shown ahead of a task's due time on the " +
+    "computer, in all lists.<br/><br/>" +
+    "<b>Done later</b> &nbsp;after the due time; for a repeating task, " +
+    "before its next one<br/>" +
+    "<b>Typically</b> &nbsp;median time from the reminder to done, given " +
+    "when most times are close to it<br/><br/>" +
+    "Meetings, time blocks and tasks repeating within the day are left out.";
 
   var _CYCLE_INFO_HTML =
     "<b>Cycle Time</b><br/>" +
@@ -7000,6 +7083,86 @@
   // Item detail sheet
   // ====================================================================
 
+  // The id of the list a task is in, other than the chosen one, or
+  // null: as the search found it, else by the stored copies of the
+  // lists. An address can be older than the search, or kept from
+  // another visit.
+  async function otherListOf(itemId) {
+    var found = foundTasks[itemId];
+    for (var i = 0; i < cachedLists.length; i++) {
+      var listId = cachedLists[i].id;
+      if (listId === currentListId) continue;
+      if (found) {
+        if (found.listId === listId) return listId;
+        continue;
+      }
+      var record = await getCachedListRecord(listId);
+      var there = ((record && record.items) || []).some(function (item) {
+        return item.id === itemId;
+      });
+      if (there) return listId;
+    }
+    return null;
+  }
+
+  var STORED_TASK_SHOWN_AFTER = 1000;
+  // While a list chosen to open a task in is read: its id, and that of
+  // the list chosen before (from), to go back to where the server no
+  // longer has it for this page. null otherwise.
+  var openingIn = null;
+
+  // Opens a task that is not in the chosen list: one the search found,
+  // or an address. Its list is chosen, as the task sheet is about a
+  // task of that list, with its columns and its subtasks. The stored
+  // copy of the list stands in for an answer that does not come, never
+  // for the server's refusal of the list (leaveList).
+  async function openTaskOfAnotherList(itemId) {
+    var atStart = !appReady;
+    // Whether the task is still the one asked for, after each wait.
+    function wanted() {
+      return getRoute().id === itemId;
+    }
+    function shown() {
+      return cachedItems.some(function (item) {
+        return item.id === itemId;
+      });
+    }
+    var listId = await otherListOf(itemId);
+    if (listId !== null && wanted()) {
+      var opening = { list: listId, from: currentListId };
+      openingIn = opening;
+      var read = chooseList(listId).finally(function () {
+        if (openingIn === opening) openingIn = null;
+      });
+      // As the server has it, or, where the server is slow to answer,
+      // as it is stored here.
+      await Promise.race([
+        read,
+        new Promise(function (resolve) {
+          setTimeout(resolve, STORED_TASK_SHOWN_AFTER);
+        }),
+      ]);
+      if (!shown()) await read;
+      if (currentListId !== listId) {
+        // Another list was chosen meanwhile, or the server refused this
+        // one, which leaveList has said: the task is let go.
+        if (wanted()) location.hash = "#/";
+        return;
+      }
+    }
+    if (!wanted()) return;
+    if (shown()) {
+      openDetailSheet(itemId);
+      return;
+    }
+    // In no list: deleted a moment ago elsewhere, for one. Saying
+    // nothing left a tap without effect, and the address in place, so
+    // that a second tap on the same task was not a change of address at
+    // all.
+    location.hash = "#/";
+    if (!atStart) showToast("That task could not be found");
+  }
+
   function openDetailSheet(itemId) {
     if (!detailSheet || !detailBody) return;
     // Find item in cache
@@ -7011,13 +7174,8 @@
       }
     }
     if (!item) {
-      // Not a task of the chosen list: deleted a moment ago elsewhere,
-      // or an address kept from another list. Saying nothing left a tap
-      // without effect, and the address in place, so that a second tap
-      // on the same task was not a change of address at all.
       detailSheet.classList.add("hidden");
-      if (location.hash.startsWith("#/item/")) location.hash = "#/";
-      if (appReady) showToast("That task is not in this list");
+      openTaskOfAnotherList(itemId);
       return;
     }
 
@@ -7538,13 +7696,18 @@
       input.type = type;
     }
     input.value = value;
-    input.addEventListener("change", function () {
-      onChange(input.value);
-    });
+    // Told once of each value. A field that is only passed through, or
+    // whose text is as it was again, has no change: saved as one, it
+    // left a step for Undo that takes nothing back.
+    var told = input.value;
+    function tell() {
+      if (input.value === told) return;
+      told = input.value;
+      onChange(told);
+    }
+    input.addEventListener("change", tell);
     if (type === "text" || type === "textarea") {
-      input.addEventListener("blur", function () {
-        onChange(input.value);
-      });
+      input.addEventListener("blur", tell);
     }
     div.appendChild(input);
     return div;
@@ -7798,6 +7961,13 @@
     return sendItemFields(itemId, fields);
   }
 
+  // Closes the task sheet, if it is open, with the address left alone.
+  function leaveDetailSheet() {
+    if (!detailSheet || detailSheet.classList.contains("hidden")) return;
+    if (detailSheet.classList.contains("closing")) return;
+    animateSheetClose(detailSheet);
+  }
+
   function closeDetailSheet() {
     animateSheetClose(detailSheet, function () {
       if (location.hash.startsWith("#/item/")) location.hash = "#/";
@@ -7901,9 +8071,17 @@
     });
   }
 
+  // What the search on screen found: for each task the id of its list
+  // and that list's columns.
+  var foundTasks = {};
+  // Counts the searches. One that is still being answered when the next
+  // begins is dropped: both showed their results, one under the other.
+  var searchesBegun = 0;
+
   async function doSearch() {
     if (!searchResults) return;
-    searchResults.innerHTML = "";
+    searchesBegun += 1;
+    var search = searchesBegun;
 
     var query = searchInput ? searchInput.value.trim() : "";
     var results = [];
@@ -7924,13 +8102,20 @@
           "/lists/" + lst.id + (params.length ? "?" + params.join("&") : "");
         var data = await api(url);
         if (data.items && data.items.length > 0) {
-          results.push({ list: lst, items: data.items });
+          results.push({
+            list: lst,
+            items: data.items,
+            columns: data.board_columns || [],
+          });
         }
       } catch (e) {
         /* skip failed lists */
       }
+      if (search !== searchesBegun) return;
     }
 
+    searchResults.innerHTML = "";
+    foundTasks = {};
     if (results.length === 0) {
       if (searchEmpty) searchEmpty.classList.remove("hidden");
       return;
@@ -7946,6 +8131,7 @@
       groupDiv.appendChild(nameDiv);
 
       group.items.forEach(function (item) {
+        foundTasks[item.id] = { listId: group.list.id, columns: group.columns };
         // The results of a search are all new.
         var row = createItemCard(item, null);
         row.classList.add("item-enter");
@@ -8359,7 +8545,10 @@
     showToast("Redone (offline)");
   }
 
+  // A change that was refused is not there to be taken back, and the
+  // person has been told of it: nothing else is undone in its place.
   async function onUndo() {
+    if (!(await changesAreKept())) return;
     if (undoIsOffline()) {
       offlineUndoAction();
       return;
@@ -8383,6 +8572,7 @@
   }
 
   async function onRedo() {
+    if (!(await changesAreKept())) return;
     if (undoIsOffline()) {
       offlineRedoAction();
       return;
@@ -8469,6 +8659,17 @@
     }
   }
 
+  // Shows another list. Resolves once it has been read, or its stored
+  // copy is shown in place of an answer.
+  function chooseList(listId) {
+    currentListId = listId;
+    var chosen = cachedLists.find(function (lst) {
+      return lst.id === listId;
+    });
+    if (chosen && listPickerName) listPickerName.textContent = chosen.name;
+    return refreshCurrentList();
+  }
+
   function renderListSheetBody(lists) {
     if (!listSheetBody) return;
     listSheetBody.innerHTML = "";
@@ -8486,10 +8687,8 @@
       var info = document.createElement("div");
       info.className = "list-row-info";
       info.addEventListener("click", function () {
-        currentListId = lst.id;
-        if (listPickerName) listPickerName.textContent = lst.name;
         closeListSheet();
-        refreshCurrentList();
+        chooseList(lst.id);
       });
 
       var name = document.createElement("div");
@@ -8699,6 +8898,10 @@
   // ====================================================================
 
   async function refreshLists() {
+    // A list chosen while this is on its way may be newer than the
+    // answer, as one just made here is: it is not left for not being
+    // in it.
+    var chosenBefore = currentListId;
     try {
       var answer = await apiAnswer("/lists");
       // The server refused the device while this was on its way: what
@@ -8706,8 +8909,18 @@
       // after the stores were emptied for the refusal.
       if (pinScreenUp) return;
       var lists = answer.data.lists;
+      var leaves =
+        answer.savedAt === null &&
+        chosenBefore !== null &&
+        chosenBefore === currentListId &&
+        !lists.some(function (lst) {
+          return lst.id === chosenBefore;
+        });
+      if (leaves) leaveList();
       renderLists(lists);
       cacheListsData(lists);
+      if (answer.savedAt === null) forgetListsNotIn(lists);
+      if (leaves) refreshCurrentList();
       // The server's own lists, and its own tasks under them, or no
       // list to have tasks: what is stored and still read is renewed.
       if (answer.savedAt === null && (!currentListId || listIsServers)) {
@@ -8721,6 +8934,114 @@
       if (cached && cached.length > 0) {
         renderLists(cached);
       }
+    }
+  }
+
+  // The server no longer has the chosen list for this page: it was made
+  // private, or deleted. Nothing of it stays on screen, an open task or
+  // menu included; the lists, drawn next, choose another. One chosen
+  // only to open a task in is left for the list chosen before it.
+  function leaveList() {
+    var forTask = openingIn !== null && openingIn.list === currentListId;
+    currentListId = forTask ? openingIn.from : null;
+    if (listPickerName) listPickerName.textContent = "No lists";
+    closeContextMenu();
+    if (detailSheet && !detailSheet.classList.contains("hidden")) {
+      closeDetailSheet();
+    }
+    showToast(
+      forTask
+        ? "That task could not be found"
+        : "The list you had open is no longer available",
+    );
+  }
+
+  // Deletes what is stored here of every list that is not in lists, the
+  // server's own answer. A list made private is not to stay on a device
+  // that read it while it was shared.
+  async function forgetListsNotIn(lists) {
+    var listIds = {};
+    lists.forEach(function (lst) {
+      listIds[lst.id] = true;
+    });
+    if (storedCopies !== null) {
+      Object.keys(storedCopies).forEach(function (listId) {
+        if (!listIds[listId]) delete storedCopies[listId];
+      });
+    }
+    var forgotten = await Promise.all([
+      forgetCopiesNotIn(listIds),
+      forgetAnswersNotIn(listIds),
+    ]);
+    if (!forgotten[0] && !forgotten[1]) return;
+    // What is on screen of all lists together is read again.
+    var view = getRoute().view;
+    if (view === "search") refreshSearch();
+    if (view === "settings") refreshTrash();
+  }
+
+  // The copies in IndexedDB. Resolves to whether there were any.
+  async function forgetCopiesNotIn(listIds) {
+    var db = await openIDB();
+    if (!db) return false;
+    return new Promise(function (resolve) {
+      var any = false;
+      try {
+        var tx = db.transaction("listItems", "readwrite");
+        var walk = tx.objectStore("listItems").openCursor();
+        walk.onsuccess = function () {
+          var cursor = walk.result;
+          if (!cursor) return;
+          if (!listIds[cursor.value.listId]) {
+            any = true;
+            cursor.delete();
+          }
+          cursor.continue();
+        };
+        tx.oncomplete =
+          tx.onerror =
+          tx.onabort =
+            function () {
+              resolve(any);
+            };
+      } catch (e) {
+        resolve(false);
+      }
+    });
+  }
+
+  // The list an address of the server is about, by its id; null for one
+  // about all lists, or none.
+  function listOfAddress(address) {
+    var url = new URL(address);
+    var inPath = /^\/api\/lists\/([^/]+)/.exec(url.pathname);
+    return inPath ? inPath[1] : url.searchParams.get("list_id");
+  }
+
+  // The answers stored by the service worker. Once one about such a
+  // list is found, those about all lists go as well: the tags, the
+  // tasks last deleted. Resolves to whether there was one.
+  async function forgetAnswersNotIn(listIds) {
+    if (typeof caches === "undefined") return false;
+    try {
+      var cache = await caches.open(DATA_CACHE);
+      var requests = await cache.keys();
+      var any = requests.some(function (request) {
+        var listId = listOfAddress(request.url);
+        return listId !== null && !listIds[listId];
+      });
+      if (!any) return false;
+      await Promise.all(
+        requests.map(function (request) {
+          var listId = listOfAddress(request.url);
+          return listId !== null && listIds[listId]
+            ? null
+            : cache.delete(request);
+        }),
+      );
+      return true;
+    } catch (e) {
+      return false; // a store that cannot be reached
     }
   }
 
@@ -8757,13 +9078,15 @@
   async function refreshCurrentList() {
     if (!currentListId) {
       serverItems = [];
-      cachedItems = [];
       serverBoardData = null;
       listNotStored = false;
       boardNotStored = false;
       listPending = false;
       shownListId = null;
-      renderItems([]);
+      showQueuedChanges();
+      // There may be one by now.
+      await refreshLists();
+      if (currentListId) await refreshCurrentList();
       return;
     }
     // Another list may be chosen while this one is read: its answer is
@@ -8810,6 +9133,16 @@
       else readListAgainSoon();
     } catch (e) {
       console.error("Failed to load list:", e);
+      // The server's own word that it has no such list for this page:
+      // made private, or deleted. The stored copy does not stand in for
+      // that. The lists, read next, have the page leave the list.
+      if (e.status === 404 && !e.notTheServers) {
+        if (listId !== currentListId) return;
+        shownListId = listId;
+        showStoredCopy(listId, null, true);
+        await refreshLists();
+        return;
+      }
       // Fall back to IndexedDB cache
       var record = await getCachedListRecord(listId);
       if (listId !== currentListId) return;
