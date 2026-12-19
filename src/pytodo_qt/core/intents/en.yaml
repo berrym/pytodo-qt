@@ -588,6 +588,47 @@ time_of_day_lead_ins:
   - until
   - till
 
+# A part-of-day word that describes a noun stays in the name: "buy
+# morning coffee", "set up morning routine". These lists say when it is
+# a time instead.
+#
+# night_word_names: words directly after one of `night_words` that make
+# it part of a name ("Tonight Show").
+#
+# task_verb_noun_links: at the start of the text, a part-of-day word
+# followed by one of `task_verbs` is a time ("morning call mom"), unless
+# one of these comes next and makes the verb a noun ("morning call with
+# Bob").
+#
+# part_of_day_time_links: words after a part-of-day word that bring in a
+# clock time or a moment, so that the part of day is a time too
+# ("morning at 9", "evening from 6", "afternoon until noon").
+#
+# range_words: words between two numbers that make a range ("evening 6
+# to 8").
+night_word_names:
+  - show
+task_verb_noun_links:
+  - with
+  - for
+  - of
+part_of_day_time_links:
+  - at
+  - by
+  - before
+  - after
+  - between
+  - from
+  - to
+  - through
+  - till
+  - until
+range_words:
+  - to
+  - through
+  - till
+  - until
+
 # ---------------------------------------------------------------------------
 # Counting words — a pair of bare numbers directly after one of these is
 # a range of that thing, not a time range: "read chapters 3-5",
