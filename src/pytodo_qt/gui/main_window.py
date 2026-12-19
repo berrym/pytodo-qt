@@ -1930,10 +1930,10 @@ class MainWindow(QMainWindow):
             pull_result = await self._sync_queue.execute(pull_op)
             pull_ok = pull_result.success
             if pull_ok:
-                _, _, _, changed = self._merge_sync_data_internal(
+                counts = self._merge_sync_data_internal(
                     pull_result.data, device.fingerprint, device.name or peer.hostname
                 )
-                self._record_unseen_changes(changed)
+                self._record_unseen_changes(counts.changed_lists)
 
             # Skip push if pull had a connection error (peer not ready), or
             # nobody approved this device there
@@ -2135,10 +2135,10 @@ class MainWindow(QMainWindow):
                 pull_result = await self._sync_queue.execute(pull_op)
                 pull_ok = pull_result.success
                 if pull_ok:
-                    _, _, _, changed = self._merge_sync_data_internal(
+                    counts = self._merge_sync_data_internal(
                         pull_result.data, device.fingerprint, device.name or peer.hostname
                     )
-                    self._record_unseen_changes(changed)
+                    self._record_unseen_changes(counts.changed_lists)
 
                 # Skip push if pull had a connection error (peer not ready), or
                 # nobody approved this device there
@@ -2253,12 +2253,10 @@ class MainWindow(QMainWindow):
                 device = self._storage.get_device_by_fingerprint(peer_fingerprint)
                 if device:
                     peer_name = device.name
-            merged, local_newer, identical, changed = self._merge_sync_data_internal(
-                data, peer_fingerprint, peer_name
-            )
-            self._record_unseen_changes(changed)
+            counts = self._merge_sync_data_internal(data, peer_fingerprint, peer_name)
+            self._record_unseen_changes(counts.changed_lists)
             # A new list without items is a change, though no item was merged.
-            if merged > 0 or changed:
+            if counts.anything:
                 from ..core.models import advance_all_overdue_recurring
 
                 advance_all_overdue_recurring(self._database)
@@ -2266,10 +2264,17 @@ class MainWindow(QMainWindow):
                 self._refresh_ui(background=True)
                 if self._web_server is not None:
                     self._web_server.notify_clients()
-                logger.log.info("Received and merged %d items from remote push", merged)
+                logger.log.info(
+                    "Received and merged from remote push: %d items, %d lists, %d focus sessions",
+                    counts.merged,
+                    counts.lists,
+                    counts.sessions,
+                )
             else:
                 logger.log.info(
-                    "Received sync data: %d local newer, %d identical", local_newer, identical
+                    "Received sync data: %d local newer, %d identical",
+                    counts.local_newer,
+                    counts.identical,
                 )
             self.status_bar_widget.set_sync_status("success")
             self._approvals.synced_from(peer_fingerprint)
@@ -4878,10 +4883,10 @@ class MainWindow(QMainWindow):
                     refused_by.append((device.name or peer.name, device.fingerprint))
                     continue
                 if pull_result.success:
-                    _, _, _, changed = self._merge_sync_data_internal(
+                    counts = self._merge_sync_data_internal(
                         pull_result.data, device.fingerprint, device.name or peer.hostname
                     )
-                    self._record_unseen_changes(changed)
+                    self._record_unseen_changes(counts.changed_lists)
 
                 push_data = data_for_device(self._database, self._storage, device.fingerprint)
                 push_op = create_push_operation(
@@ -5024,27 +5029,26 @@ class MainWindow(QMainWindow):
                 if result.success:
                     self._approvals.seen(fingerprint, f"{host}:{port}")
                     dev = self._storage.get_device_by_fingerprint(fingerprint)
-                    merged, local_newer, _, changed = self._merge_sync_data_internal(
+                    counts = self._merge_sync_data_internal(
                         result.data, fingerprint, (dev.name if dev else "") or host
                     )
-                    self._record_unseen_changes(changed)
+                    self._record_unseen_changes(counts.changed_lists)
                     self._save_database()
                     self._refresh_ui(background=True)
                     self.status_bar_widget.set_sync_status("success")
-                    if merged > 0:
+                    if counts.visible:
+                        took = counted.taken(counts.merged, counts.lists, counts.sessions)
                         messages.information(
                             self,
                             self.tr("Pull Complete"),
-                            self.tr(
-                                f"Pulled and merged {counted.items(merged)} from {host}:{port}"
-                            ),
+                            self.tr(f"Pulled and merged {took} from {host}:{port}"),
                         )
-                    elif local_newer > 0:
+                    elif counts.local_newer > 0:
                         messages.information(
                             self,
                             self.tr("Local Is Newer"),
                             self.tr(
-                                f"{counted.newer_here(local_newer)}\n"
+                                f"{counted.newer_here(counts.local_newer)}\n"
                                 "Push to update remote with your changes."
                             ),
                         )
@@ -5145,10 +5149,8 @@ class MainWindow(QMainWindow):
     def _merge_sync_data(self, data: bytes, fingerprint: str, peer_name: str = "") -> None:
         """Merge received sync data into local database."""
         try:
-            merged, local_newer, identical, changed = self._merge_sync_data_internal(
-                data, fingerprint, peer_name
-            )
-            self._record_unseen_changes(changed)
+            counts = self._merge_sync_data_internal(data, fingerprint, peer_name)
+            self._record_unseen_changes(counts.changed_lists)
             self._reconcile_board_columns()
             from ..core.models import advance_all_overdue_recurring
 
@@ -5157,20 +5159,26 @@ class MainWindow(QMainWindow):
             self._refresh_ui(background=True)
             self.status_bar_widget.set_sync_status("success")
             logger.log.info(
-                "Merged %d, local newer %d, identical %d", merged, local_newer, identical
+                "Merged %d items, %d lists, %d focus sessions; local newer %d, identical %d",
+                counts.merged,
+                counts.lists,
+                counts.sessions,
+                counts.local_newer,
+                counts.identical,
             )
-            if merged > 0:
+            if counts.visible:
+                took = counted.taken(counts.merged, counts.lists, counts.sessions)
                 messages.information(
                     self,
                     self.tr("Sync Complete"),
-                    self.tr(f"Merged {counted.items(merged)} from remote."),
+                    self.tr(f"Merged {took} from remote."),
                 )
-            elif local_newer > 0:
+            elif counts.local_newer > 0:
                 messages.information(
                     self,
                     self.tr("Local Is Newer"),
                     self.tr(
-                        f"{counted.newer_here(local_newer)}\n"
+                        f"{counted.newer_here(counts.local_newer)}\n"
                         "Push to update remote with your changes."
                     ),
                 )

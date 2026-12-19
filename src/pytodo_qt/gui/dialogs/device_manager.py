@@ -36,7 +36,7 @@ from PyQt6.QtWidgets import (
 from qasync import asyncSlot
 
 from ...core.database import DatabaseStorage
-from ...core.list_sharing import data_for_device, merge_from_device
+from ...core.list_sharing import MergeCounts, data_for_device, merge_from_device
 from ...core.logger import Logger
 from ...core.models import Database, Device, create_sync_group
 from ...core.offline_queue import OfflineQueue
@@ -1240,10 +1240,11 @@ class DeviceManagerDialog(QDialog):
             if self._client.was_refused():
                 self._approvals.show_refused(self, peer.name, peer.fingerprint)
                 return
-            merged_count = 0
+            counts = MergeCounts()
             if pull_ok:
-                merged_count = self._merge_sync_data(data, peer.fingerprint, peer.name)
+                counts = self._merge_sync_data(data, peer.fingerprint, peer.name)
                 self.sync_data_received.emit(data)
+            took = counted.taken(counts.merged, counts.lists, counts.sessions)
 
             # Push
             push_data = self._get_sync_data(peer.fingerprint)
@@ -1259,8 +1260,7 @@ class DeviceManagerDialog(QDialog):
                     self,
                     self.tr("Sync Complete"),
                     self.tr(
-                        f"Synced with {peer.name}\n"
-                        f"Merged {counted.items(merged_count)}, pushed {len(push_data)} bytes."
+                        f"Synced with {peer.name}\nMerged {took}, pushed {len(push_data)} bytes."
                     ),
                 )
             else:
@@ -1558,10 +1558,11 @@ class DeviceManagerDialog(QDialog):
             if self._client.was_refused():
                 self._approvals.show_refused(self, device.name or peer.name, device.fingerprint)
                 return
-            merged_count = 0
+            counts = MergeCounts()
             if success:
-                merged_count = self._merge_sync_data(data, peer.fingerprint, device.name)
+                counts = self._merge_sync_data(data, peer.fingerprint, device.name)
                 self.sync_data_received.emit(data)
+            took = counted.taken(counts.merged, counts.lists, counts.sessions)
 
             # Push
             push_data = self._get_sync_data(peer.fingerprint)
@@ -1577,8 +1578,7 @@ class DeviceManagerDialog(QDialog):
                     self,
                     self.tr("Sync Complete"),
                     self.tr(
-                        f"Synced with {device.name}\n"
-                        f"Merged {counted.items(merged_count)}, pushed {len(push_data)} bytes."
+                        f"Synced with {device.name}\nMerged {took}, pushed {len(push_data)} bytes."
                     ),
                 )
             else:
@@ -2151,22 +2151,20 @@ class DeviceManagerDialog(QDialog):
             return b"{}"
         return data_for_device(self._database, self._storage, fingerprint)
 
-    def _merge_sync_data(self, data: bytes, fingerprint: str, peer_name: str) -> int:
+    def _merge_sync_data(self, data: bytes, fingerprint: str, peer_name: str) -> MergeCounts:
         """Merge received sync data into local database.
 
         Returns:
-            How many items were merged
+            What was merged
         """
         if self._database is None or self._storage is None:
-            return 0
+            return MergeCounts()
 
         try:
-            return merge_from_device(
-                self._database, self._storage, data, fingerprint, peer_name
-            ).merged
+            return merge_from_device(self._database, self._storage, data, fingerprint, peer_name)
         except Exception as e:
             logger.log.exception("Error merging sync data: %s", e)
-            return 0
+            return MergeCounts()
 
     def _populate_sync_group_menu(self) -> None:
         """Populate the sync group dropdown menu."""

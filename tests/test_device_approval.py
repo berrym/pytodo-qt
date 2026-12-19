@@ -1570,15 +1570,30 @@ class TestTheDeviceManager:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("sync", ["_on_sync", "_on_peer_sync"])
-    @pytest.mark.parametrize(("tasks", "said"), [(1, "Merged 1 item,"), (2, "Merged 2 items,")])
+    @pytest.mark.parametrize(
+        ("tasks", "list_is_here", "said"),
+        [
+            (1, False, "Merged 1 item and 1 list,"),
+            (2, False, "Merged 2 items and 1 list,"),
+            # The list's time of change moves with a task added to it: that
+            # is not one more item.
+            (1, True, "Merged 1 item,"),
+            (2, True, "Merged 2 items,"),
+            (0, True, "Merged 0 items,"),
+        ],
+    )
     async def test_a_sync_counts_in_words(
-        self, open_dialog, storage, announce, answer, sync, tasks, said
+        self, open_dialog, storage, database, announce, answer, sync, tasks, list_is_here, said
     ):
         known(storage, "trusted")
         theirs = Database()
         new = create_todo_list("Theirs")
+        if list_is_here:
+            database.lists[new.id] = create_todo_list("Theirs")
+            database.lists[new.id].id = new.id
         for n in range(tasks):
             new.add_item(create_todo_item(f"Task {n}"))
+        new.updated_at += 1000
         theirs.add_list(new)
         async with serving(yes, data=json.dumps(theirs.to_dict()).encode()) as there:
             announce("Laptop", port=there.port)

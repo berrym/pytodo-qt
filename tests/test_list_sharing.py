@@ -155,9 +155,12 @@ class TestWhatADeviceMayChange:
         data, _theirs = changed_everywhere(world)
         counts = merge_from_device(world.database, world.storage, data, LAPTOPS, "Laptop")
         assert_only_its_lists_changed(world, before)
-        # For each: the list, its item, the new item and the session; and
+        # The item and the new item of the two lists that are shown, and
         # the new list's item.
-        assert counts.merged == 4 * len(GIVEN) + 1
+        assert counts.merged == 2 * 2 + 1
+        # Those two renamed, and the new one: the deleted one shows nothing.
+        assert counts.lists == 2 + 1
+        assert counts.sessions == len(GIVEN)
         assert len(counts.changed_lists) == len(GIVEN) + 1
         world.storage.save_database(world.database)
         assert_only_its_lists_changed(world, before, world.storage.load_database())
@@ -209,7 +212,7 @@ class TestWhatADeviceMayChange:
         ]
         data = json.dumps(theirs.to_dict()).encode()
         count = len(world.database.focus_sessions)
-        assert merge_from_device(world.database, world.storage, data, LAPTOPS).merged == 0
+        assert merge_from_device(world.database, world.storage, data, LAPTOPS) == MergeCounts()
         assert len(world.database.focus_sessions) == count
         assert len(world.storage.get_all_focus_sessions()) == count
 
@@ -218,7 +221,8 @@ class TestWhatADeviceMayChange:
         session = FocusSession(item_id=world.item("Shared").id, list_id=shared.id)
         theirs = Database(focus_sessions=[session, session])
         data = json.dumps(theirs.to_dict()).encode()
-        assert merge_from_device(world.database, world.storage, data, LAPTOPS).merged == 1
+        counts = merge_from_device(world.database, world.storage, data, LAPTOPS)
+        assert (counts.merged, counts.lists, counts.sessions) == (0, 0, 1)
 
     def test_a_list_deleted_there_is_deleted_here(self, world):
         theirs = copy_of(world.database)
@@ -229,6 +233,154 @@ class TestWhatADeviceMayChange:
         merge_from_device(world.database, world.storage, data, LAPTOPS)
         deleted = {name for name, lst in world.lists.items() if lst.deleted}
         assert deleted == GIVEN | {"Private, deleted"}
+
+
+class TestWhatASyncCounts:
+    """The message says what a person can see: tasks, lists, focus sessions."""
+
+    @staticmethod
+    def sent(world, change) -> MergeCounts:
+        theirs = copy_of(world.database)
+        change(theirs.lists[world.lists["Shared"].id], theirs)
+        data = json.dumps(theirs.to_dict()).encode()
+        return merge_from_device(world.database, world.storage, data, LAPTOPS, "Laptop")
+
+    @staticmethod
+    def shown(counts: MergeCounts) -> tuple[int, int, int]:
+        return counts.merged, counts.lists, counts.sessions
+
+    def test_a_task_added_to_a_list_is_one_item(self, world):
+        """The list's time of change moves with it, and is not a second one."""
+        shared = world.lists["Shared"]
+
+        def add(lst, _theirs):
+            lst.updated_at += 1000
+            lst.add_item(create_todo_item("from laptop"))
+            assert lst.updated_at > shared.updated_at
+
+        counts = self.sent(world, add)
+        assert self.shown(counts) == (1, 0, 0)
+        assert counts.changed_lists == {shared.id}
+        assert counts.anything
+
+    def test_a_list_whose_time_alone_moved_shows_nothing_and_is_kept(self, world):
+        shared = world.lists["Shared"]
+        counts = self.sent(world, lambda lst, _theirs: setattr(lst, "updated_at", 2**60))
+        assert self.shown(counts) == (0, 0, 0)
+        assert counts.visible == 0
+        assert counts.anything
+        assert shared.updated_at == 2**60
+
+    def test_a_task_changed_and_one_removed(self, world):
+        extra = create_todo_item("Second")
+        world.lists["Shared"].add_item(extra)
+
+        def change(lst, _theirs):
+            first, second = lst.items.values()
+            first.reminder, first.updated_at = "Changed", first.updated_at + 1000
+            second.mark_deleted()
+            second.updated_at += 1000
+
+        assert self.shown(self.sent(world, change)) == (2, 0, 0)
+
+    def test_a_task_deleted_before_it_was_here_is_not_one(self, world):
+        def add(lst, _theirs):
+            gone = create_todo_item("Never seen here")
+            gone.mark_deleted()
+            lst.items[gone.id] = gone
+
+        counts = self.sent(world, add)
+        assert self.shown(counts) == (0, 0, 0)
+        assert counts.anything
+        assert len(world.lists["Shared"].items) == 2
+
+    def test_a_deleted_task_that_changes_again_is_not_one(self, world):
+        item = world.item("Shared")
+        item.mark_deleted()
+
+        def touch(lst, _theirs):
+            lst.items[item.id].updated_at += 1000
+
+        assert self.shown(self.sent(world, touch)) == (0, 0, 0)
+
+    @pytest.mark.parametrize("what", ["renamed", "deleted"])
+    def test_a_list_renamed_or_deleted_is_a_list(self, world, what):
+        def change(lst, _theirs):
+            lst.updated_at += 1000
+            if what == "renamed":
+                lst.name = "Renamed there"
+            else:
+                lst.deleted = True
+
+        assert self.shown(self.sent(world, change)) == (0, 1, 0)
+
+    def test_the_tasks_of_a_list_deleted_with_them_are_not_counted(self, world):
+        def change(lst, _theirs):
+            lst.deleted = True
+            lst.updated_at += 1000
+            lst.add_item(create_todo_item("Added, then the list was deleted"))
+
+        assert self.shown(self.sent(world, change)) == (0, 1, 0)
+
+    def test_a_list_brought_back_is_a_list(self, world):
+        world.lists["Shared"].deleted = True
+
+        def change(lst, _theirs):
+            lst.deleted = False
+            lst.updated_at += 1000
+
+        assert self.shown(self.sent(world, change)) == (0, 1, 0)
+
+    def test_a_deleted_list_that_is_renamed_shows_nothing(self, world):
+        def change(lst, _theirs):
+            lst.name = "Renamed, though deleted"
+            lst.updated_at += 1000
+
+        deleted = world.lists["Deleted"]
+        theirs = copy_of(world.database)
+        change(theirs.lists[deleted.id], theirs)
+        data = json.dumps(theirs.to_dict()).encode()
+        counts = merge_from_device(world.database, world.storage, data, LAPTOPS, "Laptop")
+        assert self.shown(counts) == (0, 0, 0)
+        assert deleted.name == "Renamed, though deleted"
+
+    def test_a_new_list_is_a_list_and_its_tasks(self, world):
+        def add(_lst, theirs):
+            new = create_todo_list("New there")
+            new.add_item(create_todo_item("First"))
+            new.add_item(create_todo_item("Second"))
+            gone = create_todo_item("Deleted there")
+            gone.mark_deleted()
+            new.items[gone.id] = gone
+            theirs.add_list(new)
+
+        assert self.shown(self.sent(world, add)) == (2, 1, 0)
+
+    def test_a_new_list_that_is_deleted_already_shows_nothing(self, world):
+        def add(_lst, theirs):
+            new = create_todo_list("Gone before it came")
+            new.add_item(create_todo_item("First"))
+            new.deleted = True
+            theirs.add_list(new)
+
+        counts = self.sent(world, add)
+        assert self.shown(counts) == (0, 0, 0)
+        assert counts.anything
+
+    def test_a_focus_session_is_not_an_item(self, world):
+        def add(lst, theirs):
+            theirs.focus_sessions.append(
+                FocusSession(item_id=next(iter(lst.items)), list_id=lst.id, duration_seconds=5)
+            )
+
+        counts = self.sent(world, add)
+        assert self.shown(counts) == (0, 0, 1)
+        assert counts.anything and not counts.changed_lists
+
+    def test_nothing_new(self, world):
+        counts = self.sent(world, lambda _lst, _theirs: None)
+        assert self.shown(counts) == (0, 0, 0)
+        assert not counts.anything
 
 
 # ---- Every way to sync ------------------------------------------------------
@@ -454,6 +606,105 @@ class TestEveryWayToSync:
         data = json.dumps(theirs.to_dict()).encode()
         MainWindow._on_sync_received(window, data, LAPTOPS)
         window._save_database.assert_called_once()
+
+    @staticmethod
+    def sent(world, what: str) -> bytes:
+        theirs = copy_of(world.database)
+        shared = theirs.lists[world.lists["Shared"].id]
+        if what == "a task":
+            shared.add_item(create_todo_item("from laptop"))
+            shared.updated_at += 1000
+        elif what == "a list renamed":
+            shared.name = "Renamed there"
+            shared.updated_at += 1000
+        elif what == "a focus session":
+            theirs.focus_sessions.append(
+                FocusSession(
+                    item_id=next(iter(shared.items)), list_id=shared.id, duration_seconds=5
+                )
+            )
+        elif what == "a list's time of change":
+            shared.updated_at += 1000
+        return json.dumps(theirs.to_dict()).encode()
+
+    @pytest.mark.parametrize(
+        ("what", "saved"),
+        [
+            ("a task", True),
+            ("a list renamed", True),
+            ("a focus session", True),
+            ("a list's time of change", True),
+            ("nothing", False),
+        ],
+    )
+    def test_what_a_sync_that_comes_in_brought_is_saved(self, world, window, what, saved):
+        MainWindow._on_sync_received(window, self.sent(world, what), LAPTOPS)
+        assert window._save_database.called is saved
+        assert window._refresh_ui.called is saved
+
+    @pytest.mark.parametrize(
+        ("what", "said"),
+        [
+            ("a task", "Merged 1 item from remote."),
+            ("a list renamed", "Merged 1 list from remote."),
+            ("a focus session", "Merged 1 focus session from remote."),
+            ("a list's time of change", "Databases are identical."),
+            ("nothing", "Databases are identical."),
+        ],
+    )
+    def test_the_message_says_what_a_person_can_see(self, world, window, monkeypatch, what, said):
+        shown = MagicMock()
+        monkeypatch.setattr(messages, "information", shown)
+        window.tr = lambda text: text
+        window._merge_sync_data(self.sent(world, what), LAPTOPS, "Laptop")
+        assert shown.call_args.args[2] == said
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("what", "said"),
+        [
+            ("a task", "Pulled and merged 1 item from"),
+            ("a list renamed", "Pulled and merged 1 list from"),
+            ("a list's time of change", "Databases are identical with"),
+        ],
+    )
+    async def test_a_pull_from_the_menu_says_it_too(
+        self, world, window, here, announced, what, said
+    ):
+        window.tr = lambda text: text
+        window._sync_queue = SyncQueue(AsyncClient(may_sync=lambda _fingerprint: True))
+        await window._sync_queue.start()
+        tasks = set()
+        async with serving(self.sent(world, what)) as there:
+            with patch(
+                "pytodo_qt.gui.main_window.asyncio.ensure_future",
+                lambda coroutine: tasks.add(asyncio.create_task(coroutine)),
+            ):
+                MainWindow._do_sync_pull(window, "127.0.0.1", there.port, LAPTOPS)
+                await asyncio.gather(*tasks)
+        await window._sync_queue.stop()
+        assert messages.information.call_args.args[2].startswith(said)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("what", "said"),
+        [
+            ("a task", "Merged 1 item."),
+            ("a list renamed", "Merged 1 list."),
+            ("a focus session", "Merged 1 focus session."),
+            ("a list's time of change", "Databases are identical."),
+        ],
+    )
+    async def test_the_peer_manager_says_it_too(self, qtbot, world, here, announced, what, said):
+        async with serving(self.sent(world, what)) as there:
+            announced.port = there.port
+            dialog = PeerManagerDialog(
+                None, world.database, world.storage, DeviceApprovals(world.storage)
+            )
+            qtbot.addWidget(dialog)
+            dialog.peer_table.selectRow(0)
+            await run_slot(dialog, "_on_sync")
+        assert said in messages.information.call_args.args[2]
 
     def test_no_other_way_to_make_or_to_merge_the_data(self):
         """Each of the two is done in list_sharing only."""

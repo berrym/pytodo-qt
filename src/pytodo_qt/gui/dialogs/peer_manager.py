@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
 from qasync import asyncSlot
 
 from ...core.database import DatabaseStorage
-from ...core.list_sharing import data_for_device, merge_from_device
+from ...core.list_sharing import MergeCounts, data_for_device, merge_from_device
 from ...core.logger import Logger
 from ...core.models import Database
 from ...net.client import AsyncClient
@@ -279,7 +279,7 @@ class PeerManagerDialog(QDialog):
 
         pull_success = False
         push_success = False
-        merged_count = 0
+        counts = MergeCounts()
         push_data = b""
 
         try:
@@ -294,13 +294,13 @@ class PeerManagerDialog(QDialog):
                 len(data) if data else 0,
             )
 
-            local_newer = 0
             if self._client.was_refused():
                 self._approvals.show_refused(self, peer.name, peer.fingerprint)
                 return
             if pull_success:
-                merged_count, local_newer = self._merge_sync_data(data, peer.fingerprint, peer.name)
+                counts = self._merge_sync_data(data, peer.fingerprint, peer.name)
                 self.sync_data_received.emit(data)
+            took = counted.taken(counts.merged, counts.lists, counts.sessions)
 
             # Then, push to peer
             if self._database is not None and self._storage is not None:
@@ -317,23 +317,23 @@ class PeerManagerDialog(QDialog):
 
             # Report results
             if pull_success and push_success:
-                if merged_count > 0:
+                if counts.visible:
                     messages.information(
                         self,
                         self.tr("Sync Complete"),
                         self.tr(
                             f"Synced with {peer.name}\n"
-                            f"Merged {counted.items(merged_count)}.\n"
+                            f"Merged {took}.\n"
                             f"Pushed {len(push_data)} bytes."
                         ),
                     )
-                elif local_newer > 0:
+                elif counts.local_newer > 0:
                     messages.information(
                         self,
                         self.tr("Sync Complete"),
                         self.tr(
                             f"Synced with {peer.name}\n"
-                            f"{counted.newer_here(local_newer)}\n"
+                            f"{counted.newer_here(counts.local_newer)}\n"
                             f"Pushed {len(push_data)} bytes."
                         ),
                     )
@@ -351,9 +351,7 @@ class PeerManagerDialog(QDialog):
                 messages.warning(
                     self,
                     self.tr("Partial Sync"),
-                    self.tr(
-                        f"Pulled {counted.items(merged_count)} from {peer.name}\nbut push failed."
-                    ),
+                    self.tr(f"Pulled {took} from {peer.name}\nbut push failed."),
                 )
             elif push_success:
                 messages.warning(
@@ -373,28 +371,30 @@ class PeerManagerDialog(QDialog):
         finally:
             self._set_busy(False)
 
-    def _merge_sync_data(self, data: bytes, fingerprint: str, peer_name: str) -> tuple[int, int]:
+    def _merge_sync_data(self, data: bytes, fingerprint: str, peer_name: str) -> MergeCounts:
         """Merge received sync data into local database.
 
         Returns:
-            Tuple of (merged_count, local_newer_count)
+            What was merged
         """
         if self._database is None or self._storage is None:
             logger.log.warning("No database available for merge")
-            return 0, 0
+            return MergeCounts()
 
         try:
             counts = merge_from_device(self._database, self._storage, data, fingerprint, peer_name)
             logger.log.info(
-                "Merge result: %d merged, %d local newer, %d identical",
+                "Merge result: %d items, %d lists, %d focus sessions; %d local newer, %d identical",
                 counts.merged,
+                counts.lists,
+                counts.sessions,
                 counts.local_newer,
                 counts.identical,
             )
-            return counts.merged, counts.local_newer
+            return counts
         except Exception as e:
             logger.log.exception("Error merging sync data: %s", e)
-            return 0, 0
+            return MergeCounts()
 
     @asyncSlot()
     async def _on_manual_connect(self) -> None:

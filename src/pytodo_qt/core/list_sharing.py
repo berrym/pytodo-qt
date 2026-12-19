@@ -22,12 +22,31 @@ logger = Logger(__name__)
 
 
 class MergeCounts(NamedTuple):
-    """What merging the data of another device did."""
+    """What merging the data of another device did.
+
+    `merged`, `lists` and `sessions` count what a person can see: a task
+    added, changed or removed here, a list added, renamed, deleted or
+    brought back, a focus session added. A list whose time of change alone
+    moved, as it does with every task added to it, is in `changed_lists`
+    and in none of the counts.
+    """
 
     merged: int = 0
     local_newer: int = 0
     identical: int = 0
     changed_lists: frozenset[UUID] = frozenset()
+    lists: int = 0
+    sessions: int = 0
+
+    @property
+    def visible(self) -> int:
+        """How many things a person can see were taken."""
+        return self.merged + self.lists + self.sessions
+
+    @property
+    def anything(self) -> bool:
+        """Whether anything was taken that has to be saved."""
+        return bool(self.visible or self.changed_lists)
 
 
 def _withheld(database: Database, storage: DatabaseStorage, fingerprint: str) -> set[UUID] | None:
@@ -74,7 +93,7 @@ def merge_from_device(
     # An item is stored under its id alone: one that is sent as part of
     # another list would be taken out of the list it is in.
     list_of = {item_id: lst.id for lst in database.lists.values() for item_id in lst.items}
-    merged = local_newer = identical = left_out = 0
+    merged = local_newer = identical = left_out = lists = sessions = 0
     changed: set[UUID] = set()
 
     for list_id, remote_list in remote.lists.items():
@@ -91,13 +110,17 @@ def merge_from_device(
         if local_list is None:
             remote_list.name = database.resolve_name_collision(remote_list.name, peer_name)
             database.lists[list_id] = remote_list
-            merged += len(remote_list.items)
+            # A list that was deleted before it was ever here shows nothing.
+            if not remote_list.deleted:
+                lists += 1
+                merged += sum(not item.deleted for item in remote_list.items.values())
             changed.add(list_id)
             continue
         counts = _merge_list(database, local_list, remote_list, peer_name)
         merged += counts.merged
         local_newer += counts.local_newer
         identical += counts.identical
+        lists += counts.lists
         changed |= counts.changed_lists
 
     # Focus sessions are only ever added.
@@ -115,30 +138,38 @@ def merge_from_device(
         database.focus_sessions.append(session)
         with contextlib.suppress(Exception):
             storage.save_focus_session(session)
-        merged += 1
+        sessions += 1
 
     if left_out:
         logger.log.info("Left out of the sync with %s: %d", fingerprint, left_out)
-    return MergeCounts(merged, local_newer, identical, frozenset(changed))
+    return MergeCounts(merged, local_newer, identical, frozenset(changed), lists, sessions)
 
 
 def _merge_list(
     database: Database, local_list: TodoList, remote_list: TodoList, peer_name: str
 ) -> MergeCounts:
     """Merge a list that is on both devices."""
-    merged = local_newer = identical = 0
+    merged = local_newer = identical = lists = 0
+    took = False
     if remote_list.updated_at > local_list.updated_at:
+        shown = (local_list.name, local_list.deleted)
         if remote_list.name != local_list.name:
             local_list.name = database.resolve_name_collision(remote_list.name, peer_name)
         local_list.deleted = remote_list.deleted
         local_list.updated_at = remote_list.updated_at
-        merged += 1
+        # A deleted list that stays deleted shows nothing, whatever its name.
+        lists += (local_list.name, local_list.deleted) != shown and not (
+            shown[1] and local_list.deleted
+        )
+        took = True
 
     for item_id, remote_item in remote_list.items.items():
         local_item = local_list.items.get(item_id)
         if local_item is None:
             local_list.items[item_id] = remote_item
-            merged += 1
+            took = True
+            # One that was deleted before it was ever here shows nothing.
+            merged += not remote_item.deleted
             continue
         keep_recurrence_day(local_item, remote_item)
         if remote_item.updated_at < local_item.updated_at:
@@ -150,9 +181,13 @@ def _merge_list(
             or remote_item.to_dict() != local_item.to_dict()
         ):
             local_list.items[item_id] = remote_item
-            merged += 1
+            took = True
+            merged += not (local_item.deleted and remote_item.deleted)
         else:
             identical += 1
 
-    changed = frozenset({local_list.id}) if merged else frozenset()
-    return MergeCounts(merged, local_newer, identical, changed)
+    if local_list.deleted:
+        # Its tasks are not shown any more, or were not before.
+        merged = 0
+    changed = frozenset({local_list.id}) if took else frozenset()
+    return MergeCounts(merged, local_newer, identical, changed, lists)

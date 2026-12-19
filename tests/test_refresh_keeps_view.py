@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from pytodo_qt.core.list_sharing import MergeCounts
 from pytodo_qt.core.models import TodoList, create_todo_item, create_todo_list
 from pytodo_qt.gui.main_window import MainWindow
 from pytodo_qt.gui.widgets.kanban_board import KanbanBoardWidget
@@ -792,7 +793,7 @@ class TestMainWindowMarksBackgroundRefreshes:
 
     def test_a_sync_received_refreshes_in_the_background(self):
         window = MagicMock()
-        window._merge_sync_data_internal.return_value = (1, 0, 0, [])
+        window._merge_sync_data_internal.return_value = MergeCounts(merged=1)
 
         MainWindow._on_sync_received(window, b"{}")
 

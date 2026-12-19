@@ -117,9 +117,7 @@ class TestMergeNameCollision:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(
-            window, remote_data, "mac-key", "Mac"
-        )
+        merged, *_ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key", "Mac")
 
         assert merged == 1
         # List should keep original name
@@ -141,9 +139,7 @@ class TestMergeNameCollision:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(
-            window, remote_data, "mac-key", "Mac"
-        )
+        merged, *_ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key", "Mac")
 
         assert merged == 1
         added = db.get_list(remote_list.id)
@@ -193,9 +189,7 @@ class TestMergeNameCollision:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(
-            window, remote_data, "mac-key", "Mac"
-        )
+        merged, *_ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key", "Mac")
 
         assert merged == 1  # New item added
         # Name should NOT be changed — same UUID means same list
@@ -266,9 +260,9 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
+        counts = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
-        assert merged >= 1
+        assert (counts.merged, counts.lists) == (0, 1)
         assert local_list.deleted is True
 
     def test_list_undeletion_propagates(self):
@@ -289,9 +283,9 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
+        counts = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
-        assert merged >= 1
+        assert (counts.merged, counts.lists) == (0, 1)
         assert local_list.deleted is False
 
     def test_list_rename_propagates(self):
@@ -311,9 +305,9 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
+        counts = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
-        assert merged >= 1
+        assert (counts.merged, counts.lists) == (0, 1)
         assert local_list.name == "Groceries"
 
     def test_list_rename_with_collision_resolved(self):
@@ -335,11 +329,9 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(
-            window, remote_data, "mac-key", "Mac"
-        )
+        counts = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key", "Mac")
 
-        assert merged >= 1
+        assert (counts.merged, counts.lists) == (0, 1)
         assert local_list.name == "Groceries (from Mac)"
 
     def test_list_updated_at_propagates(self):
@@ -384,8 +376,9 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        _, local_newer, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
+        counts = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
+        assert counts.visible == 0
         assert local_list.name == "Shopping"
         assert local_list.deleted is False
 
@@ -430,7 +423,7 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
+        merged, *_ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
         assert merged >= 1
         assert local_list.items[item.id].reminder == "Oat Milk"
@@ -459,9 +452,10 @@ class TestMergeListMetadataLWW:
         remote_data = json.dumps(remote_db.to_dict()).encode("utf-8")
 
         window = self._make_merge_window(db)
-        merged, _, _, _ = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
+        counts = MainWindow._merge_sync_data_internal(window, remote_data, "mac-key")
 
-        assert merged >= 2  # List metadata + item
+        # The list: the tasks of a deleted list are not shown, so not counted.
+        assert (counts.merged, counts.lists) == (0, 1)
         assert local_list.deleted is True
         assert local_list.items[item.id].complete is True
 

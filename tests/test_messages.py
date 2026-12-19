@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 
 import pytodo_qt
 from pytodo_qt.core.database import DatabaseStorage
+from pytodo_qt.core.list_sharing import MergeCounts
 from pytodo_qt.core.models import Database, create_device, create_sync_group
 from pytodo_qt.crypto.key_exchange import IdentityKeyPair
 from pytodo_qt.gui import main_window, messages
@@ -1259,7 +1260,8 @@ class TestEveryReportIsMadeTheSameWay:
     def test_what_a_pull_from_an_address_brought(self, main, merged, report):
         """After the sync dialog has closed, next to what that reported."""
         main._merge_sync_data_internal = MagicMock(
-            side_effect=merged if isinstance(merged, Exception) else None, return_value=merged
+            side_effect=merged if isinstance(merged, Exception) else None,
+            return_value=None if isinstance(merged, Exception) else MergeCounts(*merged),
         )
         main._record_unseen_changes = MagicMock()
         main._reconcile_board_columns = MagicMock()
