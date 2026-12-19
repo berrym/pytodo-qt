@@ -93,4 +93,8 @@ jobs:
         uses: codecov/codecov-action@v7
         with:
           files: coverage.xml
+          # The report is made by the step before: the uploader looks for
+          # no other, and runs none of its own tools (gcov, Xcode, coverage.py).
+          disable_search: true
+          plugins: noop
           fail_ci_if_error: false

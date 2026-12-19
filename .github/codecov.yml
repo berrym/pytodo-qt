@@ -1,0 +1,5 @@
+# Read by Codecov and by its uploader, which warns when there is none.
+# Both values are the documented defaults: nothing changes.
+coverage:
+  precision: 2
+  round: down
