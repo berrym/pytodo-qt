@@ -1090,3 +1090,93 @@ class TestNoCoroutineWaitsForADialog:
         assert dialogs_waited_for_in_coroutines(sources) == [
             "queue.py: process -> _on_completed: QMessageBox.warning"
         ]
+
+
+# --------------------------------------------------------------------------
+# Every report is made the same way
+# --------------------------------------------------------------------------
+
+# The messages that are waited for all the same, each with its reason.
+WAITED_FOR = {
+    ("__main__.py", "_handle_instance_conflict"): "before the application runs",
+    ("__main__.py", "main"): "before the application runs",
+    ("gui/main_window.py", "_load_database"): "while the application starts",
+    ("gui/main_window.py", "closeEvent"): "it would go with the application",
+    ("gui/main_window.py", "_on_add_todo"): "the dialog it announces opens once it is closed",
+    ("gui/dialogs/device_manager.py", "_on_update_fingerprint"): "it asks, with two buttons",
+}
+
+
+def reports_waited_for(sources):
+    """The functions that call `QMessageBox.information`, `warning` or
+    `critical`, by file."""
+    found = set()
+    for file, source in sources.items():
+        for function in ast.walk(ast.parse(source)):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in own_nodes(function):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"information", "warning", "critical"}
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "QMessageBox"
+                ):
+                    found.add((file, function.name))
+    return found
+
+
+class TestEveryReportIsMadeTheSameWay:
+    def test_in_the_application(self):
+        root = Path(pytodo_qt.__file__).parent
+        sources = {
+            path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+            for path in sorted(root.rglob("*.py"))
+        }
+        assert reports_waited_for(sources) == set(WAITED_FOR)
+
+    def test_the_check_finds_one(self):
+        source = (
+            "def on_click(self):\n    QMessageBox.warning(self, 'a', 'b')\n"
+            "async def sync(self):\n"
+            "    def later():\n        QMessageBox.critical(self, 'a', 'b')\n"
+            "    messages.information(self, 'a', 'b')\n"
+            "def ask(self):\n    return QMessageBox.question(self, 'a', 'b')\n"
+        )
+        assert reports_waited_for({"a.py": source}) == {("a.py", "on_click"), ("a.py", "later")}
+
+    @pytest.mark.parametrize(
+        ("merged", "report"),
+        [
+            ((2, 0, 0, set()), (INFORMATION, "Sync Complete", "Merged 2 items from remote.", 1)),
+            (
+                (0, 3, 0, set()),
+                (
+                    INFORMATION,
+                    "Local Is Newer",
+                    "No items merged - 3 local items are newer.\n"
+                    "Push to update remote with your changes.",
+                    1,
+                ),
+            ),
+            ((0, 0, 5, set()), (INFORMATION, "Already In Sync", "Databases are identical.", 1)),
+            (
+                ValueError("not a database"),
+                (WARNING, "Merge Error", "Failed to merge sync data: not a database", 1),
+            ),
+        ],
+    )
+    def test_what_a_pull_from_an_address_brought(self, main, merged, report):
+        """After the sync dialog has closed, next to what that reported."""
+        main._merge_sync_data_internal = MagicMock(
+            side_effect=merged if isinstance(merged, Exception) else None, return_value=merged
+        )
+        main._record_unseen_changes = MagicMock()
+        main._reconcile_board_columns = MagicMock()
+        main._save_database = MagicMock()
+        messages.information(main, "Sync Complete", "Successfully pulled 20 bytes from host:5364")
+        MainWindow._merge_sync_data(main, b"{}", "Laptop")
+        reports = Reports.of(main).reports()
+        assert len(reports) == 2
+        assert report in reports

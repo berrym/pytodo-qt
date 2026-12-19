@@ -23,7 +23,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
-    QMessageBox,
     QPlainTextEdit,
     QRadioButton,
     QScrollArea,
@@ -37,6 +36,7 @@ from ...core.config import get_config
 from ...core.logger import Logger
 from ...core.models import TodoItem
 from ...core.nlp_parser import EntityKind, ParseResult, replace_or_append_category
+from .. import messages
 from ..styles.themes import border_color, font_px
 from ..widgets.advance_reminder import AdvanceReminderEditor
 from ..widgets.smart_input import SmartInputWidget
@@ -994,7 +994,7 @@ class AddTodoDialog(QDialog):
             # Build item from smart input parse result
             reminder = result.reminder.strip()
             if not reminder:
-                QMessageBox.warning(
+                messages.warning(
                     self, self.tr("Validation Error"), self.tr("Please enter a reminder.")
                 )
                 self._smart_input.set_focus()
@@ -1059,7 +1059,7 @@ class AddTodoDialog(QDialog):
             # Build item from discrete fields
             reminder = self.reminder_edit.text().strip()
             if not reminder:
-                QMessageBox.warning(
+                messages.warning(
                     self, self.tr("Validation Error"), self.tr("Please enter a reminder.")
                 )
                 self.reminder_edit.setFocus()

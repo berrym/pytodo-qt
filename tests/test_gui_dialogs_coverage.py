@@ -210,7 +210,7 @@ class TestAddTodoDialogSmartMode:
     def test_accept_empty_shows_warning(self, app, monkeypatch):
         dialog = AddTodoDialog()
         monkeypatch.setattr(
-            "pytodo_qt.gui.dialogs.add_todo.QMessageBox.warning",
+            "pytodo_qt.gui.dialogs.add_todo.messages.warning",
             lambda *args, **kwargs: None,
         )
         dialog._on_accept()
@@ -597,7 +597,7 @@ class TestAddTodoDialogAdvancedMode:
     def test_accept_with_empty_reminder_does_not_create(self, app, monkeypatch):
         dialog = _make_advanced_dialog()
         monkeypatch.setattr(
-            "pytodo_qt.gui.dialogs.add_todo.QMessageBox.warning",
+            "pytodo_qt.gui.dialogs.add_todo.messages.warning",
             lambda *args, **kwargs: None,
         )
         dialog._on_accept()
@@ -1073,7 +1073,7 @@ class TestAddListDialog:
     def test_accept_empty_name_does_not_create(self, app, monkeypatch):
         dialog = AddListDialog()
         monkeypatch.setattr(
-            "pytodo_qt.gui.dialogs.add_list.QMessageBox.warning",
+            "pytodo_qt.gui.dialogs.add_list.messages.warning",
             lambda *args, **kwargs: None,
         )
         dialog._on_accept()
@@ -1105,7 +1105,7 @@ class TestAddListDialog:
         dialog = AddListDialog(database=db)
         dialog.name_edit.setText("Existing")
         monkeypatch.setattr(
-            "pytodo_qt.gui.dialogs.add_list.QMessageBox.warning",
+            "pytodo_qt.gui.dialogs.add_list.messages.warning",
             lambda *args, **kwargs: None,
         )
         dialog._on_accept()
@@ -1115,7 +1115,7 @@ class TestAddListDialog:
         dialog = AddListDialog()
         dialog.name_edit.setText("   ")
         monkeypatch.setattr(
-            "pytodo_qt.gui.dialogs.add_list.QMessageBox.warning",
+            "pytodo_qt.gui.dialogs.add_list.messages.warning",
             lambda *args, **kwargs: None,
         )
         dialog._on_accept()

@@ -1552,7 +1552,7 @@ class MainWindow(QMainWindow):
         if active_list is None:
             return
         if len(active_list.board_columns) <= 3:
-            QMessageBox.warning(
+            messages.warning(
                 self,
                 self.tr("Cannot Remove"),
                 self.tr(
@@ -1562,7 +1562,7 @@ class MainWindow(QMainWindow):
             return
         # Protect the inbox column (first column)
         if column_name == active_list.board_columns[0]:
-            QMessageBox.warning(
+            messages.warning(
                 self,
                 self.tr("Cannot Remove"),
                 self.tr("Cannot remove the inbox column. New items land here."),
@@ -1570,7 +1570,7 @@ class MainWindow(QMainWindow):
             return
         # Protect the completion column (last column)
         if column_name == active_list.board_columns[-1]:
-            QMessageBox.warning(
+            messages.warning(
                 self,
                 self.tr("Cannot Remove"),
                 self.tr(
@@ -2805,6 +2805,7 @@ class MainWindow(QMainWindow):
         """Handle add to-do action."""
         if self._database.active_list is None:
             if not list(self._database.active_lists()):
+                # Waited for: the dialog it announces opens once it is closed.
                 QMessageBox.information(
                     self, self.tr("No List"), self.tr("You need to create a list first.")
                 )
@@ -2952,7 +2953,7 @@ class MainWindow(QMainWindow):
         """Handle delete to-do action."""
         item_ids = self._active_view_widget().get_selected_item_ids()
         if not item_ids:
-            QMessageBox.information(self, self.tr("Delete"), self.tr("No items selected."))
+            messages.information(self, self.tr("Delete"), self.tr("No items selected."))
             return
 
         active_list = self._database.active_list
@@ -5063,11 +5064,11 @@ class MainWindow(QMainWindow):
                 "Merged %d, local newer %d, identical %d", merged, local_newer, identical
             )
             if merged > 0:
-                QMessageBox.information(
+                messages.information(
                     self, self.tr("Sync Complete"), self.tr(f"Merged {merged} items from remote.")
                 )
             elif local_newer > 0:
-                QMessageBox.information(
+                messages.information(
                     self,
                     self.tr("Local Is Newer"),
                     self.tr(
@@ -5076,13 +5077,13 @@ class MainWindow(QMainWindow):
                     ),
                 )
             else:
-                QMessageBox.information(
+                messages.information(
                     self, self.tr("Already In Sync"), self.tr("Databases are identical.")
                 )
         except Exception as e:
             self.status_bar_widget.set_sync_status("error")
             logger.log.exception("Error merging sync data: %s", e)
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Merge Error"), self.tr(f"Failed to merge sync data: {e}")
             )
 
@@ -5267,13 +5268,13 @@ class MainWindow(QMainWindow):
         """Open the Export Charts dialog with date range, selection, and live preview."""
         active_list = self._database.active_list
         if active_list is None:
-            QMessageBox.warning(self, self.tr("Export Charts"), self.tr("No list selected."))
+            messages.warning(self, self.tr("Export Charts"), self.tr("No list selected."))
             return
 
         try:
             from .dialogs.export_charts import ExportChartsDialog
         except ImportError as e:
-            QMessageBox.critical(
+            messages.critical(
                 self,
                 self.tr("Export Error"),
                 self.tr(f"Chart export module unavailable:\n{e}"),
@@ -5287,7 +5288,7 @@ class MainWindow(QMainWindow):
         """Handle print action."""
         active_list = self._database.active_list
         if active_list is None or active_list.active_item_count() == 0:
-            QMessageBox.information(self, self.tr("Print"), self.tr("No items to print."))
+            messages.information(self, self.tr("Print"), self.tr("No items to print."))
             return
 
         dialog = QPrintDialog(self._printer, self)
@@ -5301,7 +5302,7 @@ class MainWindow(QMainWindow):
 
             doc = QTextDocument("\n".join(lines))
             doc.print(self._printer)
-            QMessageBox.information(self, self.tr("Print"), self.tr("Print job sent."))
+            messages.information(self, self.tr("Print"), self.tr("Print job sent."))
 
     def _on_about(self) -> None:
         """Handle about action."""

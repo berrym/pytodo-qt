@@ -14,10 +14,12 @@ matplotlib = pytest.importorskip("matplotlib")
 matplotlib.use("Agg")
 
 from PyQt6.QtCore import QDate  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QWidget  # noqa: E402
 
+from pytodo_qt.core import chart_export  # noqa: E402
 from pytodo_qt.core.analytics import AnalyticsService  # noqa: E402
 from pytodo_qt.gui.dialogs.export_charts import ExportChartsDialog  # noqa: E402
+from pytodo_qt.gui.messages import Reports, Severity  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -218,3 +220,57 @@ class TestExportChartsDialog:
         )
         canvas.wheelEvent(evt)
         assert not evt.isAccepted()  # event was ignored, will propagate
+
+
+class TestWhatAnExportReports:
+    """A report is shown and not waited for (#168)."""
+
+    @pytest.fixture
+    def exporting(self, app, setup, qtbot, tmp_path, monkeypatch):
+        lst, analytics = setup
+        parent = QWidget()
+        qtbot.addWidget(parent)
+        dialog = ExportChartsDialog(parent, lst, analytics)
+        chosen = (str(tmp_path / "charts.out"), "")
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args, **_kwargs: chosen)
+        return parent, dialog
+
+    @pytest.mark.parametrize("export", ["_on_export_pdf", "_on_export_png"])
+    def test_one_that_worked_is_reported_by_the_window_that_stays(
+        self, exporting, monkeypatch, export
+    ):
+        parent, dialog = exporting
+        monkeypatch.setattr(chart_export, "export_pdf_report", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(chart_export, "export_png", lambda *_args, **_kwargs: None)
+        getattr(dialog, export)()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        assert Reports.of(parent).isVisible()
+        assert Reports.of(parent).reports() == [
+            (Severity.INFORMATION, "Export Complete", "Saved to charts.out", 1)
+        ]
+        assert not [child for child in dialog.children() if isinstance(child, Reports)]
+
+    @pytest.mark.parametrize("export", ["_on_export_pdf", "_on_export_png"])
+    def test_one_that_failed_is_reported_by_the_dialog(self, exporting, monkeypatch, export):
+        parent, dialog = exporting
+
+        def fail(*_args, **_kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(chart_export, "export_pdf_report", fail)
+        monkeypatch.setattr(chart_export, "export_png", fail)
+        getattr(dialog, export)()
+        assert dialog.result() != QDialog.DialogCode.Accepted
+        ((severity, title, text, _times),) = Reports.of(dialog).reports()
+        assert (severity, title) == (Severity.ERROR, "Export Error")
+        assert text.endswith("\ndisk full")
+        assert Reports.of(parent).reports() == []
+
+    def test_nothing_chosen_to_export_is_a_warning(self, exporting):
+        _parent, dialog = exporting
+        for checkbox in dialog.chart_checkboxes.values():
+            checkbox.setChecked(False)
+        dialog._on_export_png()
+        assert Reports.of(dialog).reports() == [
+            (Severity.WARNING, "Export", "Select at least one chart to export.", 1)
+        ]

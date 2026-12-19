@@ -25,7 +25,6 @@ from PyQt6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -33,6 +32,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core.logger import Logger
+from .. import messages
 
 if TYPE_CHECKING:
     from ...core.analytics import AnalyticsService
@@ -377,17 +377,18 @@ class ExportChartsDialog(QDialog):
                 include=self._get_selected_charts(),
             )
         except MatplotlibUnavailable as e:
-            QMessageBox.critical(self, self.tr("Export Error"), str(e))
+            messages.critical(self, self.tr("Export Error"), str(e))
             return
         except Exception as e:
             logger.log.exception("PDF export failed")
-            QMessageBox.critical(
-                self, self.tr("Export Error"), self.tr(f"Could not export PDF:\n{e}")
-            )
+            messages.critical(self, self.tr("Export Error"), self.tr(f"Could not export PDF:\n{e}"))
             return
 
-        QMessageBox.information(
-            self, self.tr("Export Complete"), self.tr(f"Saved to {Path(path).name}")
+        # This dialog closes now: the report is its parent's to show.
+        messages.information(
+            self.parentWidget(),
+            self.tr("Export Complete"),
+            self.tr(f"Saved to {Path(path).name}"),
         )
         self.accept()
 
@@ -395,7 +396,7 @@ class ExportChartsDialog(QDialog):
         """Export the first selected chart as a PNG."""
         selected = self._get_selected_charts()
         if not selected:
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Export"), self.tr("Select at least one chart to export.")
             )
             return
@@ -456,16 +457,17 @@ class ExportChartsDialog(QDialog):
             fig = renderers[key]()
             export_png(fig, path)
         except MatplotlibUnavailable as e:
-            QMessageBox.critical(self, self.tr("Export Error"), str(e))
+            messages.critical(self, self.tr("Export Error"), str(e))
             return
         except Exception as e:
             logger.log.exception("PNG export failed")
-            QMessageBox.critical(
-                self, self.tr("Export Error"), self.tr(f"Could not export PNG:\n{e}")
-            )
+            messages.critical(self, self.tr("Export Error"), self.tr(f"Could not export PNG:\n{e}"))
             return
 
-        QMessageBox.information(
-            self, self.tr("Export Complete"), self.tr(f"Saved to {Path(path).name}")
+        # This dialog closes now: the report is its parent's to show.
+        messages.information(
+            self.parentWidget(),
+            self.tr("Export Complete"),
+            self.tr(f"Saved to {Path(path).name}"),
         )
         self.accept()

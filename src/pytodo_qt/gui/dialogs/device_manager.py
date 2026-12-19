@@ -982,7 +982,7 @@ class DeviceManagerDialog(QDialog):
             self._refresh_devices()
             self._refresh_peers()
             self.device_updated.emit()
-            QMessageBox.information(
+            messages.information(
                 self, self.tr("Device Added"), self.tr(f"Added device: {device.name}")
             )
             return
@@ -995,7 +995,7 @@ class DeviceManagerDialog(QDialog):
         ]
 
         if not peers:
-            QMessageBox.information(
+            messages.information(
                 self,
                 self.tr("No New Devices"),
                 self.tr(
@@ -1032,9 +1032,7 @@ class DeviceManagerDialog(QDialog):
         self._refresh_peers()
         self.device_updated.emit()
 
-        QMessageBox.information(
-            self, self.tr("Device Added"), self.tr(f"Added device: {device.name}")
-        )
+        messages.information(self, self.tr("Device Added"), self.tr(f"Added device: {device.name}"))
 
     @asyncSlot()
     async def _on_ping(self) -> None:
@@ -1249,7 +1247,7 @@ class DeviceManagerDialog(QDialog):
         is_online = self._selected_device.fingerprint in self._get_online_fingerprints()
         self._update_pending_sync_display(self._selected_device, is_online)
 
-        QMessageBox.information(
+        messages.information(
             self,
             self.tr("Sync Queued"),
             self.tr(
@@ -1368,7 +1366,7 @@ class DeviceManagerDialog(QDialog):
         # Get discovered peers
         peers = [p for p in self._discovery.get_peers() if not p.is_local]
         if not peers:
-            QMessageBox.information(
+            messages.information(
                 self,
                 self.tr("No Devices Found"),
                 self.tr("No devices discovered on the network to update fingerprint from."),
@@ -1391,7 +1389,7 @@ class DeviceManagerDialog(QDialog):
         new_fingerprint = peers[idx].fingerprint
 
         if new_fingerprint == self._selected_device.fingerprint:
-            QMessageBox.information(
+            messages.information(
                 self, self.tr("No Change"), self.tr("Selected fingerprint is the same as current.")
             )
             return
@@ -1411,7 +1409,7 @@ class DeviceManagerDialog(QDialog):
         self._show_device_details(self._selected_device)
         self.device_updated.emit()
 
-        QMessageBox.information(
+        messages.information(
             self,
             self.tr("Fingerprint Updated"),
             self.tr(f"Fingerprint for '{self._selected_device.name}' has been updated."),
@@ -1760,7 +1758,7 @@ class DeviceManagerDialog(QDialog):
 
         # Check for duplicate
         if self._storage.get_sync_group_by_name(name.strip()):
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Duplicate Name"), self.tr(f"A group named '{name}' already exists.")
             )
             return
@@ -1792,7 +1790,7 @@ class DeviceManagerDialog(QDialog):
         # Check for duplicate
         existing = self._storage.get_sync_group_by_name(name.strip())
         if existing and existing.id != group.id:
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Duplicate Name"), self.tr(f"A group named '{name}' already exists.")
             )
             return
@@ -1852,7 +1850,7 @@ class DeviceManagerDialog(QDialog):
         current_member_ids = {d.id for d in current_members}
 
         if not all_devices:
-            QMessageBox.information(
+            messages.information(
                 self,
                 self.tr("No Devices"),
                 self.tr("No devices available to add to the group."),
@@ -1930,7 +1928,7 @@ class DeviceManagerDialog(QDialog):
         current_group_ids = {g.id for g in current_groups}
 
         if not all_groups:
-            QMessageBox.information(
+            messages.information(
                 self,
                 self.tr("No Groups"),
                 self.tr("No sync groups exist. Create a group first."),

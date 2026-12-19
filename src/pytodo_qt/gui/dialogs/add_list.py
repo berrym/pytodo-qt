@@ -13,12 +13,12 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QLineEdit,
-    QMessageBox,
     QVBoxLayout,
 )
 
 from ...core.logger import Logger
 from ...core.models import TodoList, create_todo_list
+from .. import messages
 
 if TYPE_CHECKING:
     from ...core.models import Database
@@ -73,14 +73,14 @@ class AddListDialog(QDialog):
         """Handle OK button."""
         name = self.name_edit.text().strip()
         if not name:
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Validation Error"), self.tr("Please enter a list name.")
             )
             self.name_edit.setFocus()
             return
 
         if self._database and self._database.get_list_by_name(name):
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Duplicate"), self.tr(f'A list named "{name}" already exists.')
             )
             self.name_edit.setFocus()

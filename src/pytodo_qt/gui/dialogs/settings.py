@@ -48,6 +48,7 @@ from ...core.notification_policy import (
     settings_from_config,
 )
 from ...crypto import get_or_create_identity
+from .. import messages
 from ..styles.themes import (
     MONO_FONT_FAMILIES,
     apply_current_theme,
@@ -1461,7 +1462,7 @@ class SettingsDialog(QDialog):
 
         # Save to file
         if not self._config_manager.save():
-            QMessageBox.warning(self, self.tr("Error"), self.tr("Failed to save settings."))
+            messages.warning(self, self.tr("Error"), self.tr("Failed to save settings."))
             return False
 
         # Apply theme if changed
@@ -1501,7 +1502,7 @@ class SettingsDialog(QDialog):
         clipboard = QApplication.clipboard()
         if clipboard:
             clipboard.setText(self.fingerprint_edit.text())
-            QMessageBox.information(
+            messages.information(
                 self, self.tr("Copied"), self.tr("Fingerprint copied to clipboard.")
             )
 
@@ -1519,7 +1520,7 @@ class SettingsDialog(QDialog):
         parent = self.parent()
         web_server = getattr(parent, "_web_server", None) if parent else None
         if web_server is None:
-            QMessageBox.information(self, self.tr("Info"), self.tr("Web server is not running."))
+            messages.information(self, self.tr("Info"), self.tr("Web server is not running."))
             return
         if (
             QMessageBox.question(

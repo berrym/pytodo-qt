@@ -24,13 +24,13 @@ from pytodo_qt.gui.widgets.detail_panel import TaskDetailPanel
 
 @pytest.fixture(autouse=True)
 def validation_warning_fails(monkeypatch):
-    """A validation warning fails the test. Left alone it is a modal
-    box, which would block the run instead."""
+    """A validation warning fails the test. Left alone it is shown and
+    not waited for, and the test would go on without the task."""
 
     def fail(_parent, _title, text, *args, **kwargs):
         raise AssertionError(f"validation warning: {text}")
 
-    monkeypatch.setattr("pytodo_qt.gui.dialogs.add_todo.QMessageBox.warning", fail)
+    monkeypatch.setattr("pytodo_qt.gui.dialogs.add_todo.messages.warning", fail)
 
 
 def choose(editor: AdvanceReminderEditor, cadence: str) -> None:

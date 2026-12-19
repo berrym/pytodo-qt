@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core.bar_palette import readable_text_on
+from .. import messages
 from ..styles.themes import border_color, font_px, get_colors
 
 if TYPE_CHECKING:
@@ -1437,7 +1438,7 @@ class MobileAccessWizard(QDialog):
         mw = self._main_window
         if mw and mw._web_server:
             mw._web_server.regenerate_certs()
-            QMessageBox.information(
+            messages.information(
                 self,
                 self.tr("Certificate Regenerated"),
                 self.tr(
