@@ -57,6 +57,7 @@ from ..net.discovery import get_discovery_service
 from ..net.server import AsyncServer
 from ..net.sync_queue import SyncQueue, SyncStatus, create_pull_operation, create_push_operation
 from ..web.server import WebServer
+from . import messages
 from .auto_sync import AutoSyncScheduler
 from .completion_report import MESSAGE_MS as COMPLETION_MESSAGE_MS
 from .completion_report import (
@@ -173,6 +174,10 @@ class MainWindow(QMainWindow):
         self._printer = QPrinter()
         self._server: AsyncServer | None = None
         self._auto_syncing_devices: set[UUID] = set()
+        # A bulk sync from the menu that was asked for and is not over.
+        self._bulk_sync_in_flight = False
+        # The message of the save that failed, until a save succeeds.
+        self._not_saved: str | None = None
         self._unseen_changes: set[UUID] = set()  # Lists with unviewed sync changes
         self._force_quit = False
         # Set when a new interface size was accepted in the settings
@@ -2362,18 +2367,42 @@ class MainWindow(QMainWindow):
 
         self._refresh_ui()
 
-    def _save_database(self) -> bool:
-        """Save the database to SQLite."""
+    def _save_database(self, report: bool = True) -> bool:
+        """Save the database to SQLite.
+
+        Hardly a caller reads the result, and a save is made from
+        coroutines too, where a message cannot be waited for (#168). So a
+        failure is marked in the status bar until a later save succeeds,
+        and said in one message for a run of failures (not with `report`
+        False: the caller says it).
+        """
         try:
             self._storage.save_database(self._database)
-            logger.log.info("Saved database to %s", self._config_manager.db_file)
-            return True
         except Exception as e:
             logger.log.exception("Error saving database: %s", e)
-            QMessageBox.warning(
-                self, self.tr("Save Error"), self.tr(f"Failed to save database: {e}")
-            )
+            text = self.tr(f"Failed to save database: {e}")
+            self.status_bar_widget.set_not_saved(text)
+            first = self._not_saved is None
+            self._not_saved = text
+            if first and report:
+                messages.warning(self, self.tr("Save Error"), text)
             return False
+        logger.log.info("Saved database to %s", self._config_manager.db_file)
+        if self._not_saved is not None:
+            self._saved_again(self._not_saved)
+        return True
+
+    def _saved_again(self, failure: str) -> None:
+        """A save succeeded after one that failed: it wrote everything."""
+        self._not_saved = None
+        self.status_bar_widget.set_not_saved(None)
+        text = self.tr("The database is saved again.")
+        if messages.shows(self, self.tr("Save Error"), failure):
+            # Added to the message, which stays: someone who was away
+            # still reads that a save failed.
+            messages.information(self, self.tr("Saved Again"), text)
+        else:
+            self.status_bar_widget.show_message(text)
 
     def _check_timed_overdue(self) -> None:
         """Auto-advance overdue recurring items and refresh UI for timed items."""
@@ -4606,39 +4635,68 @@ class MainWindow(QMainWindow):
         """Handle sync group from menu."""
         asyncio.ensure_future(self._async_sync_group(group_id))
 
-    async def _async_sync_group(self, group_id) -> None:
-        """Async handler for syncing a group."""
-        group = self._storage.get_sync_group(group_id)
-        if group is None:
-            return
+    def _group_devices_online(self, group_id) -> list[Device]:
+        """The devices of a group that are online now.
 
-        # Get online devices in group
+        None for a group that was deleted: its devices went with it.
+        """
         discovery = get_discovery_service()
         online_fps = {p.fingerprint for p in discovery.get_peers() if not p.is_local}
         devices = self._storage.get_devices_in_group(group_id)
-        online_devices = [d for d in devices if d.fingerprint in online_fps]
+        return [d for d in devices if d.fingerprint in online_fps]
 
-        if not online_devices:
-            QMessageBox.information(
+    def _trusted_devices_online(self) -> list[Device]:
+        """The trusted devices that are online now."""
+        discovery = get_discovery_service()
+        online_fps = {p.fingerprint for p in discovery.get_peers() if not p.is_local}
+        return [
+            d
+            for d in self._storage.get_all_devices()
+            if d.trust_level == "trusted" and d.fingerprint in online_fps
+        ]
+
+    async def _async_sync_group(self, group_id) -> None:
+        """Async handler for syncing a group."""
+        group = self._storage.get_sync_group(group_id)
+        if group is None or self._bulk_sync_in_flight:
+            return
+
+        # From before the question: its answer is awaited, and until it
+        # is given a second bulk sync could be started.
+        self._bulk_sync_in_flight = True
+        try:
+            online_devices = self._group_devices_online(group_id)
+
+            if not online_devices:
+                messages.information(
+                    self,
+                    self.tr("No Online Devices"),
+                    self.tr(f"No devices in '{group.name}' are currently online."),
+                )
+                return
+
+            if not await messages.question(
                 self,
-                self.tr("No Online Devices"),
-                self.tr(f"No devices in '{group.name}' are currently online."),
+                self.tr("Sync Group"),
+                self.tr(f"Sync with {len(online_devices)} online device(s) in '{group.name}'?")
+                + "\n\n"
+                + "\n".join(f"  - {d.name or self.tr('Unnamed')}" for d in online_devices),
+            ):
+                return
+
+            # Read again: while the question was open a device may have
+            # gone offline, or have been blocked or taken out of the
+            # group, and the group may have been deleted.
+            asked = {d.id for d in online_devices}
+            online_devices = [d for d in self._group_devices_online(group_id) if d.id in asked]
+            left_out = len(asked) - len(online_devices)
+            note = self.tr(f"{left_out} left out: no longer online or in the group.")
+
+            await self._do_bulk_sync(
+                online_devices, f"Syncing '{group.name}'", left_out=note if left_out else ""
             )
-            return
-
-        result = QMessageBox.question(
-            self,
-            self.tr("Sync Group"),
-            self.tr(f"Sync with {len(online_devices)} online device(s) in '{group.name}'?")
-            + "\n\n"
-            + "\n".join(f"  - {d.name or self.tr('Unnamed')}" for d in online_devices),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-
-        if result != QMessageBox.StandardButton.Yes:
-            return
-
-        await self._do_bulk_sync(online_devices, f"Syncing '{group.name}'")
+        finally:
+            self._bulk_sync_in_flight = False
 
     def _on_sync_all_trusted(self) -> None:
         """Handle sync all trusted devices."""
@@ -4646,39 +4704,51 @@ class MainWindow(QMainWindow):
 
     async def _async_sync_all_trusted(self) -> None:
         """Async handler for syncing all trusted devices."""
-        # Get online trusted devices
-        discovery = get_discovery_service()
-        online_fps = {p.fingerprint for p in discovery.get_peers() if not p.is_local}
-        devices = [
-            d
-            for d in self._storage.get_all_devices()
-            if d.trust_level == "trusted" and d.fingerprint in online_fps
-        ]
+        if self._bulk_sync_in_flight:
+            return
 
-        if not devices:
-            QMessageBox.information(
+        # From before the question: its answer is awaited, and until it
+        # is given a second bulk sync could be started.
+        self._bulk_sync_in_flight = True
+        try:
+            devices = self._trusted_devices_online()
+
+            if not devices:
+                messages.information(
+                    self,
+                    self.tr("No Trusted Devices"),
+                    self.tr("No trusted devices are currently online."),
+                )
+                return
+
+            if not await messages.question(
                 self,
-                self.tr("No Trusted Devices"),
-                self.tr("No trusted devices are currently online."),
+                self.tr("Sync All Trusted"),
+                self.tr(f"Sync with {len(devices)} trusted online device(s)?")
+                + "\n\n"
+                + "\n".join(f"  - {d.name or self.tr('Unnamed')}" for d in devices),
+            ):
+                return
+
+            # Read again: while the question was open a device may have
+            # gone offline, or have been blocked or removed.
+            asked = {d.id for d in devices}
+            devices = [d for d in self._trusted_devices_online() if d.id in asked]
+            left_out = len(asked) - len(devices)
+            note = self.tr(f"{left_out} left out: no longer online or trusted.")
+
+            await self._do_bulk_sync(
+                devices, "Syncing trusted devices", left_out=note if left_out else ""
             )
-            return
-
-        result = QMessageBox.question(
-            self,
-            self.tr("Sync All Trusted"),
-            self.tr(f"Sync with {len(devices)} trusted online device(s)?")
-            + "\n\n"
-            + "\n".join(f"  - {d.name or self.tr('Unnamed')}" for d in devices),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-
-        if result != QMessageBox.StandardButton.Yes:
-            return
-
-        await self._do_bulk_sync(devices, "Syncing trusted devices")
+        finally:
+            self._bulk_sync_in_flight = False
 
     async def _do_bulk_sync(
-        self, devices: list, operation_name: str, queue_offline: bool = False
+        self,
+        devices: list,
+        operation_name: str,
+        queue_offline: bool = False,
+        left_out: str = "",
     ) -> None:
         """Perform bulk sync with multiple devices with progress reporting.
 
@@ -4686,6 +4756,8 @@ class MainWindow(QMainWindow):
             devices: List of Device objects to sync with
             operation_name: Name of the operation for status display
             queue_offline: If True, queue syncs for offline devices
+            left_out: A line on the devices that were asked about and are
+                not synced with, for the result message
         """
         discovery = get_discovery_service()
         success_count = 0
@@ -4753,12 +4825,14 @@ class MainWindow(QMainWindow):
         self._refresh_ui(background=True)
 
         # Show result
+        also = f"\n{left_out}" if left_out else ""
         if fail_count == 0 and queued_count == 0:
             self.status_bar_widget.set_sync_status("success")
-            QMessageBox.information(
+            report = messages.warning if left_out else messages.information
+            report(
                 self,
                 self.tr("Sync Complete"),
-                self.tr(f"Successfully synced with {success_count} device(s)."),
+                self.tr(f"Successfully synced with {success_count} device(s).") + also,
             )
         elif queued_count > 0:
             self.status_bar_widget.set_sync_status("success")
@@ -4767,13 +4841,13 @@ class MainWindow(QMainWindow):
                 msg += self.tr(f"\n{queued_count} device(s) offline - syncs queued.")
             if fail_count > 0:
                 msg += self.tr(f"\n{fail_count} failed.")
-            QMessageBox.information(self, self.tr("Sync Complete"), msg)
+            messages.information(self, self.tr("Sync Complete"), msg + also)
         else:
             self.status_bar_widget.set_sync_status("error")
-            QMessageBox.warning(
+            messages.warning(
                 self,
                 self.tr("Sync Partial"),
-                self.tr(f"Synced with {success_count} device(s).\n{fail_count} failed."),
+                self.tr(f"Synced with {success_count} device(s).\n{fail_count} failed.") + also,
             )
 
     def queue_sync_for_device(self, device_id: UUID) -> bool:
@@ -4872,13 +4946,13 @@ class MainWindow(QMainWindow):
                     self._refresh_ui(background=True)
                     self.status_bar_widget.set_sync_status("success")
                     if merged > 0:
-                        QMessageBox.information(
+                        messages.information(
                             self,
                             self.tr("Pull Complete"),
                             self.tr(f"Pulled and merged {merged} items from {host}:{port}"),
                         )
                     elif local_newer > 0:
-                        QMessageBox.information(
+                        messages.information(
                             self,
                             self.tr("Local Is Newer"),
                             self.tr(
@@ -4887,20 +4961,20 @@ class MainWindow(QMainWindow):
                             ),
                         )
                     else:
-                        QMessageBox.information(
+                        messages.information(
                             self,
                             self.tr("Already In Sync"),
                             self.tr(f"Databases are identical with {host}:{port}"),
                         )
                 else:
                     self.status_bar_widget.set_sync_status("error")
-                    QMessageBox.warning(
+                    messages.warning(
                         self, self.tr("Pull Failed"), self.tr(f"Could not pull from {host}:{port}")
                     )
             except Exception as e:
                 self.status_bar_widget.set_sync_status("error")
                 logger.log.exception("Menu pull failed: %s", e)
-                QMessageBox.critical(self, self.tr("Pull Error"), self.tr(f"Pull failed: {e}"))
+                messages.critical(self, self.tr("Pull Error"), self.tr(f"Pull failed: {e}"))
 
         asyncio.ensure_future(do_pull())
 
@@ -4921,7 +4995,7 @@ class MainWindow(QMainWindow):
                         self._track_device(peer_fingerprint, f"{host}:{port}")
 
                     self.status_bar_widget.set_sync_status("success")
-                    QMessageBox.information(
+                    messages.information(
                         self,
                         self.tr("Push Complete"),
                         self.tr(
@@ -4930,13 +5004,13 @@ class MainWindow(QMainWindow):
                     )
                 else:
                     self.status_bar_widget.set_sync_status("error")
-                    QMessageBox.warning(
+                    messages.warning(
                         self, self.tr("Push Failed"), self.tr(f"Could not push to {host}:{port}")
                     )
             except Exception as e:
                 self.status_bar_widget.set_sync_status("error")
                 logger.log.exception("Menu push failed: %s", e)
-                QMessageBox.critical(self, self.tr("Push Error"), self.tr(f"Push failed: {e}"))
+                messages.critical(self, self.tr("Push Error"), self.tr(f"Push failed: {e}"))
 
         asyncio.ensure_future(do_push())
 
@@ -5337,8 +5411,10 @@ class MainWindow(QMainWindow):
         # Stop discovery service
         self._stop_discovery()
 
-        # Save database
-        self._save_database()
+        # Save database. A message shown and not waited for would go
+        # with the application, so a failure is said here and waited for.
+        if not self._save_database(report=False):
+            QMessageBox.warning(self, self.tr("Save Error"), self._not_saved or "")
 
         # Close database connection
         self._storage.close()

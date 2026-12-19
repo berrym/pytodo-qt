@@ -333,11 +333,30 @@ class TestStatusBarStates:
         status_bar.set_web_status(True, 8080)
         status_bar.set_sync_status("error")
         status_bar.set_pending_sync_count(2)
+        status_bar.set_not_saved("Failed to save database: disk full")
 
         assert status_bar.server_status_label.styleSheet() == f"color: {themed['due_soon']};"
         assert status_bar.web_status_label.styleSheet() == f"color: {themed['due_soon']};"
         assert status_bar.sync_status_label.styleSheet() == f"color: {themed['due_overdue']};"
         assert status_bar.pending_sync_label.styleSheet() == f"color: {themed['due_today']};"
+        assert status_bar.not_saved_label.styleSheet() == f"color: {themed['due_overdue']};"
+
+    def test_a_save_that_failed_is_marked_until_one_succeeds(self, status_bar):
+        assert status_bar.not_saved_label.isHidden()
+        assert status_bar._not_saved_separator.isHidden()
+
+        status_bar.set_not_saved("Failed to save database: disk full")
+        assert not status_bar.not_saved_label.isHidden()
+        assert not status_bar._not_saved_separator.isHidden()
+        assert status_bar.not_saved_label.text() == "Not saved"
+        assert status_bar.not_saved_label.toolTip() == "Failed to save database: disk full"
+
+        status_bar.set_not_saved(None)
+        assert status_bar.not_saved_label.isHidden()
+        assert status_bar._not_saved_separator.isHidden()
+        assert status_bar.not_saved_label.text() == ""
+        assert status_bar.not_saved_label.toolTip() == ""
+        assert status_bar.not_saved_label.styleSheet() == ""
 
     @pytest.mark.parametrize("key", ["due_soon", "due_overdue", "due_today", "completed_text"])
     def test_a_state_can_be_read_on_the_status_bar(self, themed, key):

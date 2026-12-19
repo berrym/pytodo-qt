@@ -10,10 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import aiohttp
-import pytest
 from aiohttp import web
-from PyQt6.QtWidgets import QMessageBox, QPushButton
-from qasync import QEventLoop
+from PyQt6.QtWidgets import QPushButton
 
 from pytodo_qt.core.database import DatabaseStorage
 from pytodo_qt.core.models import Database, create_device, create_sync_group
@@ -23,19 +21,6 @@ from pytodo_qt.net import client as client_module
 from pytodo_qt.net import server as server_module
 from pytodo_qt.net.client import AsyncClient
 from pytodo_qt.net.server import AsyncServer
-
-
-@pytest.fixture
-def run(qapp):
-    """Run a coroutine in the application's event loop."""
-    loop = QEventLoop(qapp)
-
-    def run(coroutine):
-        return loop.run_until_complete(asyncio.wait_for(coroutine, 20))
-
-    with loop:
-        yield run
-    asyncio.set_event_loop(None)
 
 
 def with_identity(module):
@@ -91,9 +76,9 @@ def test_a_group_chosen_in_the_menu(run, qtbot, tmp_path):
     discovery = SimpleNamespace(get_peers=lambda: [peer])
     asked = []
 
-    def question(_parent, _title, text, *_buttons):
+    async def question(_parent, _title, text):
         asked.append(text)
-        return QMessageBox.StandardButton.No
+        return False
 
     async def choose(dialog):
         menus = [button.menu() for button in dialog.findChildren(QPushButton) if button.menu()]
@@ -107,7 +92,7 @@ def test_a_group_chosen_in_the_menu(run, qtbot, tmp_path):
 
     with (
         patch.object(device_manager, "get_discovery_service", return_value=discovery),
-        patch.object(QMessageBox, "question", question),
+        patch.object(device_manager.messages, "question", question),
     ):
         dialog = device_manager.DeviceManagerDialog(None, Database(), storage)
         qtbot.addWidget(dialog)

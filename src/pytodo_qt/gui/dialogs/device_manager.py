@@ -39,6 +39,7 @@ from ...core.models import Database, Device, create_device, create_sync_group
 from ...core.offline_queue import OfflineQueue
 from ...net.client import AsyncClient
 from ...net.discovery import DiscoveredPeer, get_discovery_service
+from .. import messages
 from ..styles.themes import get_colors, make_font
 
 if TYPE_CHECKING:
@@ -77,6 +78,8 @@ class DeviceManagerDialog(QDialog):
         self._offline_queue = OfflineQueue(storage) if storage else None
         self._selected_device: Device | None = None
         self._selected_group_id = None
+        # A "Sync All" or "Sync Group" that was asked for and is not over.
+        self._bulk_sync_in_flight = False
 
         self._setup_ui()
         self._refresh_all()
@@ -1045,7 +1048,7 @@ class DeviceManagerDialog(QDialog):
         try:
             success, latency = await self._client.ping(peer.address, peer.port)
             if success:
-                QMessageBox.information(
+                messages.information(
                     self,
                     self.tr("Connection Successful"),
                     self.tr(
@@ -1056,14 +1059,14 @@ class DeviceManagerDialog(QDialog):
                     ),
                 )
             else:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Connection Failed"),
                     self.tr(f"Could not connect to {peer.name} at {peer.address}:{peer.port}"),
                 )
         except Exception as e:
             logger.log.exception("Ping failed: %s", e)
-            QMessageBox.critical(self, self.tr("Error"), self.tr(f"Connection failed: {e}"))
+            messages.critical(self, self.tr("Error"), self.tr(f"Connection failed: {e}"))
         finally:
             self._set_busy(False)
 
@@ -1094,7 +1097,7 @@ class DeviceManagerDialog(QDialog):
                 self._track_device(fingerprint, f"{peer.address}:{peer.port}")
 
             if pull_ok and push_ok:
-                QMessageBox.information(
+                messages.information(
                     self,
                     self.tr("Sync Complete"),
                     self.tr(
@@ -1103,14 +1106,14 @@ class DeviceManagerDialog(QDialog):
                     ),
                 )
             else:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Sync Partial"),
                     self.tr(f"Sync with {peer.name} partially failed."),
                 )
         except Exception as e:
             logger.log.exception("Peer sync failed: %s", e)
-            QMessageBox.critical(self, self.tr("Error"), self.tr(f"Sync failed: {e}"))
+            messages.critical(self, self.tr("Error"), self.tr(f"Sync failed: {e}"))
         finally:
             self._set_busy(False)
             self._refresh_devices()
@@ -1123,7 +1126,7 @@ class DeviceManagerDialog(QDialog):
         port = self.manual_port_spin.value()
 
         if not host:
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Error"), self.tr("Please enter a hostname or IP address.")
             )
             return
@@ -1133,20 +1136,20 @@ class DeviceManagerDialog(QDialog):
         try:
             success, latency = await self._client.ping(host, port)
             if success:
-                QMessageBox.information(
+                messages.information(
                     self,
                     self.tr("Connection Successful"),
                     self.tr(f"Connected to {host}:{port}\nLatency: {latency:.1f}ms"),
                 )
             else:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Connection Failed"),
                     self.tr(f"Could not connect to {host}:{port}"),
                 )
         except Exception as e:
             logger.log.exception("Manual connect failed: %s", e)
-            QMessageBox.critical(self, self.tr("Error"), self.tr(f"Connection failed: {e}"))
+            messages.critical(self, self.tr("Error"), self.tr(f"Connection failed: {e}"))
         finally:
             self._set_busy(False)
 
@@ -1427,7 +1430,7 @@ class DeviceManagerDialog(QDialog):
         # Find peer info
         peer = self._find_peer_for_device(self._selected_device)
         if peer is None:
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Device Offline"), self.tr("Cannot sync - device is not online.")
             )
             return
@@ -1453,7 +1456,7 @@ class DeviceManagerDialog(QDialog):
                 self._storage.save_device(self._selected_device)
 
             if success and push_success:
-                QMessageBox.information(
+                messages.information(
                     self,
                     self.tr("Sync Complete"),
                     self.tr(
@@ -1462,14 +1465,14 @@ class DeviceManagerDialog(QDialog):
                     ),
                 )
             else:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Sync Partial"),
                     self.tr(f"Sync with {self._selected_device.name} partially failed."),
                 )
         except Exception as e:
             logger.log.exception("Sync failed: %s", e)
-            QMessageBox.critical(self, self.tr("Sync Error"), self.tr(f"Sync failed: {e}"))
+            messages.critical(self, self.tr("Sync Error"), self.tr(f"Sync failed: {e}"))
         finally:
             self._set_busy(False)
 
@@ -1489,14 +1492,14 @@ class DeviceManagerDialog(QDialog):
                 if len(parts) == 2:
                     host, port = parts[0], int(parts[1])
                 else:
-                    QMessageBox.warning(
+                    messages.warning(
                         self,
                         self.tr("Cannot Test"),
                         self.tr("Device is offline and no valid last address available."),
                     )
                     return
             else:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Cannot Test"),
                     self.tr("Device is offline and no last address known."),
@@ -1516,7 +1519,7 @@ class DeviceManagerDialog(QDialog):
                     self._storage.save_device(self._selected_device)
                 self._show_device_details(self._selected_device)
 
-                QMessageBox.information(
+                messages.information(
                     self,
                     self.tr("Connection Successful"),
                     self.tr(
@@ -1526,180 +1529,219 @@ class DeviceManagerDialog(QDialog):
                     ),
                 )
             else:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Connection Failed"),
                     self.tr(f"Could not connect to {self._selected_device.name} at {host}:{port}"),
                 )
         except Exception as e:
             logger.log.exception("Test connection failed: %s", e)
-            QMessageBox.critical(self, self.tr("Error"), self.tr(f"Connection test failed: {e}"))
+            messages.critical(self, self.tr("Error"), self.tr(f"Connection test failed: {e}"))
         finally:
             self._set_busy(False)
 
-    @asyncSlot()
-    async def _on_sync_all(self) -> None:
-        """Sync with all online trusted devices."""
-        if self._storage is None or self._database is None:
-            return
-
-        # Get online trusted devices
+    def _trusted_devices_online(self) -> list[Device]:
+        """The trusted devices that are online now."""
+        if self._storage is None:
+            return []
         online_fps = self._get_online_fingerprints()
-        devices = [
+        return [
             d
             for d in self._storage.get_all_devices()
             if d.trust_level == "trusted" and d.fingerprint in online_fps
         ]
 
-        if not devices:
-            QMessageBox.information(
+    def _group_devices_online(self, group_id) -> tuple[str, list[Device]] | None:
+        """The name of a group and its devices that are online now.
+
+        None when there is no such group.
+        """
+        if self._storage is None or group_id is None:
+            return None
+        if group_id == _ALL_DEVICES_SENTINEL:
+            # "All Devices": all non-blocked devices
+            devices = self._storage.get_all_devices(include_blocked=False)
+            group_name = "All Devices"
+        else:
+            group = self._storage.get_sync_group(cast(UUID, group_id))
+            if group is None:
+                return None
+            devices = self._storage.get_devices_in_group(group.id)
+            group_name = group.name
+        online_fps = self._get_online_fingerprints()
+        return group_name, [d for d in devices if d.fingerprint in online_fps]
+
+    @asyncSlot()
+    async def _on_sync_all(self) -> None:
+        """Sync with all online trusted devices."""
+        if self._storage is None or self._database is None or self._bulk_sync_in_flight:
+            return
+
+        # From before the question: its answer is awaited, and until it
+        # is given a second bulk sync could be started.
+        self._bulk_sync_in_flight = True
+        try:
+            devices = self._trusted_devices_online()
+
+            if not devices:
+                messages.information(
+                    self,
+                    self.tr("No Devices"),
+                    self.tr("No trusted devices are currently online."),
+                )
+                return
+
+            if not await messages.question(
                 self,
-                self.tr("No Devices"),
-                self.tr("No trusted devices are currently online."),
-            )
-            return
+                self.tr("Sync All"),
+                self.tr(f"Sync with {len(devices)} trusted online device(s)?\n\n")
+                + "\n".join(f"  - {d.name}" for d in devices),
+            ):
+                return
 
-        result = QMessageBox.question(
-            self,
-            self.tr("Sync All"),
-            self.tr(f"Sync with {len(devices)} trusted online device(s)?\n\n")
-            + "\n".join(f"  - {d.name}" for d in devices),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
+            # Read again: while the question was open a device may have
+            # gone offline, or have been blocked or removed.
+            asked = {d.id for d in devices}
+            devices = [d for d in self._trusted_devices_online() if d.id in asked]
+            left_out = len(asked) - len(devices)
 
-        if result != QMessageBox.StandardButton.Yes:
-            return
+            success_count = 0
+            fail_count = 0
 
-        success_count = 0
-        fail_count = 0
-
-        for device in devices:
-            peer = self._find_peer_for_device(device)
-            if peer is None:
-                fail_count += 1
-                continue
-
-            self._set_busy(True, f"Syncing with {device.name}...")
-
-            try:
-                # Pull
-                pull_ok, data = await self._client.sync_pull(peer.address, peer.port)
-                if pull_ok:
-                    self._merge_sync_data(data, device.name)
-                    self.sync_data_received.emit(data)
-
-                # Push (filtered by sync rules for this device)
-                push_data = self._get_sync_data_for_device(device)
-                push_ok = await self._client.sync_push(peer.address, peer.port, push_data)
-
-                if pull_ok and push_ok:
-                    success_count += 1
-                    device.update_seen(f"{peer.address}:{peer.port}")
-                    self._storage.save_device(device)
-                else:
+            for device in devices:
+                peer = self._find_peer_for_device(device)
+                if peer is None:
                     fail_count += 1
-            except Exception as e:
-                logger.log.exception("Sync with %s failed: %s", device.name, e)
-                fail_count += 1
+                    continue
 
-        self._set_busy(False)
-        self._refresh_devices()
+                self._set_busy(True, f"Syncing with {device.name}...")
 
-        QMessageBox.information(
-            self,
-            self.tr("Sync All Complete"),
-            self.tr(f"Synced with {success_count} device(s).\n{fail_count} failed.")
-            if fail_count
-            else "",
-        )
+                try:
+                    # Pull
+                    pull_ok, data = await self._client.sync_pull(peer.address, peer.port)
+                    if pull_ok:
+                        self._merge_sync_data(data, device.name)
+                        self.sync_data_received.emit(data)
+
+                    # Push (filtered by sync rules for this device)
+                    push_data = self._get_sync_data_for_device(device)
+                    push_ok = await self._client.sync_push(peer.address, peer.port, push_data)
+
+                    if pull_ok and push_ok:
+                        success_count += 1
+                        device.update_seen(f"{peer.address}:{peer.port}")
+                        self._storage.save_device(device)
+                    else:
+                        fail_count += 1
+                except Exception as e:
+                    logger.log.exception("Sync with %s failed: %s", device.name, e)
+                    fail_count += 1
+
+            self._set_busy(False)
+            self._refresh_devices()
+
+            msg = f"Synced with {success_count} device(s)."
+            if fail_count:
+                msg += f"\n{fail_count} failed."
+            if left_out:
+                msg += f"\n{left_out} left out: no longer online or trusted."
+            report = messages.warning if fail_count or left_out else messages.information
+            report(self, self.tr("Sync All Complete"), self.tr(msg))
+        finally:
+            self._bulk_sync_in_flight = False
 
     @asyncSlot()
     async def _on_sync_group(self) -> None:
         """Sync with all online devices in the selected group."""
-        if self._storage is None or self._database is None:
+        if self._storage is None or self._database is None or self._bulk_sync_in_flight:
             return
 
-        if self._selected_group_id == _ALL_DEVICES_SENTINEL:
-            # "All Devices" — sync all non-blocked online devices
-            devices = self._storage.get_all_devices(include_blocked=False)
-            group_name = "All Devices"
-        elif self._selected_group_id is not None:
-            group = self._storage.get_sync_group(cast(UUID, self._selected_group_id))
-            if group is None:
+        # From before the question: its answer is awaited, and until it
+        # is given a second bulk sync could be started.
+        self._bulk_sync_in_flight = True
+        try:
+            # The group of the question, also if the selection changes.
+            group_id = self._selected_group_id
+            found = self._group_devices_online(group_id)
+            if found is None:
                 return
-            devices = self._storage.get_devices_in_group(group.id)
-            group_name = group.name
-        else:
-            return
+            group_name, online_devices = found
 
-        online_fps = self._get_online_fingerprints()
-        online_devices = [d for d in devices if d.fingerprint in online_fps]
+            if not online_devices:
+                messages.information(
+                    self,
+                    self.tr("No Online Devices"),
+                    self.tr(f"No devices in '{group_name}' are currently online."),
+                )
+                return
 
-        if not online_devices:
-            QMessageBox.information(
+            if not await messages.question(
                 self,
-                self.tr("No Online Devices"),
-                self.tr(f"No devices in '{group_name}' are currently online."),
-            )
-            return
+                self.tr("Sync Group"),
+                self.tr(f"Sync with {len(online_devices)} online device(s) in '{group_name}'?\n\n")
+                + "\n".join(f"  - {d.name}" for d in online_devices),
+            ):
+                return
 
-        result = QMessageBox.question(
-            self,
-            self.tr("Sync Group"),
-            self.tr(f"Sync with {len(online_devices)} online device(s) in '{group_name}'?\n\n")
-            + "\n".join(f"  - {d.name}" for d in online_devices),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
+            # Read again: while the question was open a device may have
+            # gone offline, or have been blocked or taken out of the
+            # group, and the group may have been deleted.
+            asked = {d.id for d in online_devices}
+            found = self._group_devices_online(group_id)
+            online_devices = [d for d in found[1] if d.id in asked] if found else []
+            left_out = len(asked) - len(online_devices)
 
-        if result != QMessageBox.StandardButton.Yes:
-            return
+            success_count = 0
+            fail_count = 0
 
-        success_count = 0
-        fail_count = 0
-
-        for device in online_devices:
-            peer = self._find_peer_for_device(device)
-            if peer is None:
-                fail_count += 1
-                continue
-
-            self._set_busy(True, f"Syncing with {device.name}...")
-
-            try:
-                # Pull
-                pull_ok, data = await self._client.sync_pull(peer.address, peer.port)
-                if pull_ok:
-                    self._merge_sync_data(data, device.name)
-                    self.sync_data_received.emit(data)
-
-                # Push (filtered by sync rules for this device)
-                push_data = self._get_sync_data_for_device(device)
-                push_ok = await self._client.sync_push(peer.address, peer.port, push_data)
-
-                if pull_ok and push_ok:
-                    success_count += 1
-                    device.update_seen(f"{peer.address}:{peer.port}")
-                    self._storage.save_device(device)
-                else:
+            for device in online_devices:
+                peer = self._find_peer_for_device(device)
+                if peer is None:
                     fail_count += 1
-            except Exception as e:
-                logger.log.exception("Sync with %s failed: %s", device.name, e)
-                fail_count += 1
+                    continue
 
-        self._set_busy(False)
-        self._refresh_devices()
+                self._set_busy(True, f"Syncing with {device.name}...")
 
-        if self._selected_group_id == _ALL_DEVICES_SENTINEL:
-            self._show_group_details_all_devices()
-        elif self._selected_group_id is not None:
-            group = self._storage.get_sync_group(cast(UUID, self._selected_group_id))
-            if group:
-                self._show_group_details(group)
+                try:
+                    # Pull
+                    pull_ok, data = await self._client.sync_pull(peer.address, peer.port)
+                    if pull_ok:
+                        self._merge_sync_data(data, device.name)
+                        self.sync_data_received.emit(data)
 
-        msg = f"Synced with {success_count} device(s) in '{group_name}'."
-        if fail_count:
-            msg += f"\n{fail_count} failed."
-        QMessageBox.information(self, self.tr("Sync Group Complete"), msg)
+                    # Push (filtered by sync rules for this device)
+                    push_data = self._get_sync_data_for_device(device)
+                    push_ok = await self._client.sync_push(peer.address, peer.port, push_data)
+
+                    if pull_ok and push_ok:
+                        success_count += 1
+                        device.update_seen(f"{peer.address}:{peer.port}")
+                        self._storage.save_device(device)
+                    else:
+                        fail_count += 1
+                except Exception as e:
+                    logger.log.exception("Sync with %s failed: %s", device.name, e)
+                    fail_count += 1
+
+            self._set_busy(False)
+            self._refresh_devices()
+
+            if self._selected_group_id == _ALL_DEVICES_SENTINEL:
+                self._show_group_details_all_devices()
+            elif self._selected_group_id is not None:
+                group = self._storage.get_sync_group(cast(UUID, self._selected_group_id))
+                if group:
+                    self._show_group_details(group)
+
+            msg = f"Synced with {success_count} device(s) in '{group_name}'."
+            if fail_count:
+                msg += f"\n{fail_count} failed."
+            if left_out:
+                msg += f"\n{left_out} left out: no longer online or in the group."
+            report = messages.warning if fail_count or left_out else messages.information
+            report(self, self.tr("Sync Group Complete"), msg)
+        finally:
+            self._bulk_sync_in_flight = False
 
     # ------------------------------------------------------------------ #
     # Group actions (business logic — unchanged)

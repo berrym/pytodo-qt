@@ -308,6 +308,7 @@ class StatusBarWidget(QStatusBar):
         self.web_status_label = QLabel()
         self.web_status_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self.web_status_label.installEventFilter(self)
+        self.not_saved_label = QLabel()
         self.pending_sync_label = QLabel()
         self.sync_status_label = QLabel()
 
@@ -351,9 +352,12 @@ class StatusBarWidget(QStatusBar):
         # pushes the right section to the far right.
         layout.addWidget(self._message_label, 1)
 
-        # Right section: sync and server info
+        # Right section: sync and server info, and a save that failed
         layout.addWidget(self.pending_sync_label)
         layout.addWidget(self._create_separator())
+        layout.addWidget(self.not_saved_label)
+        self._not_saved_separator = self._create_separator()
+        layout.addWidget(self._not_saved_separator)
         layout.addWidget(self.sync_status_label)
         layout.addWidget(self._create_separator())
         layout.addWidget(self.web_status_label)
@@ -379,6 +383,7 @@ class StatusBarWidget(QStatusBar):
         self.set_server_status(False, "", 0)
         self.set_sync_status("idle")
         self.set_pending_sync_count(0)
+        self.set_not_saved(None)
 
     def _create_separator(self) -> QWidget:
         """Create a visual separator line."""
@@ -663,3 +668,16 @@ class StatusBarWidget(QStatusBar):
         else:
             self.pending_sync_label.setText("")
             self.pending_sync_label.setVisible(False)
+
+    def set_not_saved(self, failure: str | None) -> None:
+        """Mark that the last save failed; None takes the mark away.
+
+        The mark stays until a save succeeds, unlike a message, which
+        may be closed unread. Its tooltip is what the failure was.
+        """
+        failed = failure is not None
+        self.not_saved_label.setText(self.tr("Not saved") if failed else "")
+        self.not_saved_label.setToolTip(failure or "")
+        self._set_state_color(self.not_saved_label, "due_overdue" if failed else None)
+        self.not_saved_label.setVisible(failed)
+        self._not_saved_separator.setVisible(failed)

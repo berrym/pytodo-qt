@@ -18,7 +18,6 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QSpinBox,
     QTableWidget,
@@ -32,6 +31,7 @@ from ...core.logger import Logger
 from ...core.models import Database, Device
 from ...net.client import AsyncClient
 from ...net.discovery import DiscoveredPeer, get_discovery_service
+from .. import messages
 
 if TYPE_CHECKING:
     pass
@@ -231,7 +231,7 @@ class PeerManagerDialog(QDialog):
             success, latency = await self._client.ping(peer.address, peer.port)
             logger.log.debug("Ping returned: success=%s, latency=%s", success, latency)
             if success:
-                QMessageBox.information(
+                messages.information(
                     self,
                     self.tr("Connection Successful"),
                     self.tr(
@@ -242,14 +242,14 @@ class PeerManagerDialog(QDialog):
                     ),
                 )
             else:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Connection Failed"),
                     self.tr(f"Could not connect to {peer.name} at {peer.address}:{peer.port}"),
                 )
         except Exception as e:
             logger.log.exception("Ping failed: %s", e)
-            QMessageBox.critical(self, self.tr("Error"), self.tr(f"Connection failed: {e}"))
+            messages.critical(self, self.tr("Error"), self.tr(f"Connection failed: {e}"))
         finally:
             self._set_busy(False)
 
@@ -301,7 +301,7 @@ class PeerManagerDialog(QDialog):
             # Report results
             if pull_success and push_success:
                 if merged_count > 0:
-                    QMessageBox.information(
+                    messages.information(
                         self,
                         self.tr("Sync Complete"),
                         self.tr(
@@ -311,7 +311,7 @@ class PeerManagerDialog(QDialog):
                         ),
                     )
                 elif local_newer > 0:
-                    QMessageBox.information(
+                    messages.information(
                         self,
                         self.tr("Sync Complete"),
                         self.tr(
@@ -321,7 +321,7 @@ class PeerManagerDialog(QDialog):
                         ),
                     )
                 else:
-                    QMessageBox.information(
+                    messages.information(
                         self,
                         self.tr("Already In Sync"),
                         self.tr(
@@ -331,26 +331,26 @@ class PeerManagerDialog(QDialog):
                         ),
                     )
             elif pull_success:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Partial Sync"),
                     self.tr(f"Pulled {merged_count} items from {peer.name}\nbut push failed."),
                 )
             elif push_success:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Partial Sync"),
                     self.tr(f"Pushed to {peer.name}\nbut pull failed."),
                 )
             else:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Sync Failed"),
                     self.tr(f"Could not sync with {peer.name}"),
                 )
         except Exception as e:
             logger.log.exception("Sync failed: %s", e)
-            QMessageBox.critical(self, self.tr("Error"), self.tr(f"Sync failed: {e}"))
+            messages.critical(self, self.tr("Error"), self.tr(f"Sync failed: {e}"))
         finally:
             self._set_busy(False)
 
@@ -435,7 +435,7 @@ class PeerManagerDialog(QDialog):
         port = self.manual_port_spin.value()
 
         if not host:
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Error"), self.tr("Please enter a hostname or IP address.")
             )
             return
@@ -445,20 +445,20 @@ class PeerManagerDialog(QDialog):
         try:
             success, latency = await self._client.ping(host, port)
             if success:
-                QMessageBox.information(
+                messages.information(
                     self,
                     self.tr("Connection Successful"),
                     self.tr(f"Connected to {host}:{port}\nLatency: {latency:.1f}ms"),
                 )
             else:
-                QMessageBox.warning(
+                messages.warning(
                     self,
                     self.tr("Connection Failed"),
                     self.tr(f"Could not connect to {host}:{port}"),
                 )
         except Exception as e:
             logger.log.exception("Manual connect failed: %s", e)
-            QMessageBox.critical(self, self.tr("Error"), self.tr(f"Connection failed: {e}"))
+            messages.critical(self, self.tr("Error"), self.tr(f"Connection failed: {e}"))
         finally:
             self._set_busy(False)
 

@@ -15,7 +15,6 @@ from PyQt6.QtWidgets import (
     QGroupBox,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QProgressBar,
     QSpinBox,
     QVBoxLayout,
@@ -26,6 +25,7 @@ from ...core.config import get_config
 from ...core.logger import Logger
 from ...core.models import Database
 from ...net.client import AsyncClient
+from .. import messages
 
 if TYPE_CHECKING:
     pass
@@ -118,7 +118,7 @@ class SyncDialog(QDialog):
         """Handle sync button click."""
         host = self.host_edit.text().strip()
         if not host:
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Validation Error"), self.tr("Please enter a hostname or IP address.")
             )
             self.host_edit.setFocus()
@@ -143,7 +143,7 @@ class SyncDialog(QDialog):
         except Exception as e:
             logger.log.exception("Sync failed: %s", e)
             self.status_label.setText(self.tr(f"Error: {e}"))
-            QMessageBox.critical(self, self.tr("Sync Error"), self.tr(f"Sync failed: {e}"))
+            messages.critical(self, self.tr("Sync Error"), self.tr(f"Sync failed: {e}"))
         finally:
             self.progress_bar.setRange(0, 1)
             self.progress_bar.setValue(1)
@@ -157,8 +157,9 @@ class SyncDialog(QDialog):
         if success:
             self._sync_result = data
             self.status_label.setText(self.tr(f"Pulled {len(data)} bytes"))
-            QMessageBox.information(
-                self,
+            # This dialog closes now: the report is its parent's to show.
+            messages.information(
+                self.parentWidget(),
                 self.tr("Sync Complete"),
                 self.tr(f"Successfully pulled {len(data)} bytes from {host}:{port}"),
             )
@@ -166,14 +167,14 @@ class SyncDialog(QDialog):
             self.accept()
         else:
             self.status_label.setText(self.tr("Pull failed"))
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Sync Failed"), self.tr(f"Could not pull from {host}:{port}")
             )
 
     async def _do_push(self, host: str, port: int) -> None:
         """Perform sync push operation (excludes private lists)."""
         if self._database is None:
-            QMessageBox.warning(self, self.tr("Error"), self.tr("No database available for push"))
+            messages.warning(self, self.tr("Error"), self.tr("No database available for push"))
             return
 
         self.status_label.setText(self.tr(f"Pushing to {host}:{port}..."))
@@ -183,8 +184,9 @@ class SyncDialog(QDialog):
 
         if success:
             self.status_label.setText(self.tr(f"Pushed {len(data)} bytes"))
-            QMessageBox.information(
-                self,
+            # This dialog closes now: the report is its parent's to show.
+            messages.information(
+                self.parentWidget(),
                 self.tr("Sync Complete"),
                 self.tr(f"Successfully pushed {len(data)} bytes to {host}:{port}"),
             )
@@ -192,7 +194,7 @@ class SyncDialog(QDialog):
             self.accept()
         else:
             self.status_label.setText(self.tr("Push failed"))
-            QMessageBox.warning(
+            messages.warning(
                 self, self.tr("Sync Failed"), self.tr(f"Could not push to {host}:{port}")
             )
 

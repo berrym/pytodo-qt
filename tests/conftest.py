@@ -163,6 +163,35 @@ def qtbot(qtbot, request):
     return qtbot
 
 
+@pytest.fixture
+def run(qapp):
+    """Run a coroutine in the event loop the application runs in.
+
+    The other tests run in asyncio's own loop. The application runs in
+    the one of qasync, where a dialog that is waited for inside a
+    coroutine keeps every other task from being stepped (#168).
+    """
+    import asyncio
+
+    from qasync import QEventLoop
+
+    loop = QEventLoop(qapp)
+
+    def run(coroutine):
+        # A task that fell due while a dialog was waited for is never
+        # stepped again, so it cannot be cancelled either, and a test
+        # that waits for it would hang: the loop is stopped instead.
+        deadline = loop.call_later(25, loop.stop)
+        try:
+            return loop.run_until_complete(asyncio.wait_for(coroutine, 20))
+        finally:
+            deadline.cancel()
+
+    with loop:
+        yield run
+    asyncio.set_event_loop(None)
+
+
 @pytest.fixture(scope="session")
 def exit_report(tmp_path_factory: pytest.TempPathFactory) -> tuple[int, dict, str]:
     """Launch and quit the real application once per test session.
