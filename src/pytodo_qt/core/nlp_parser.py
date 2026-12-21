@@ -2311,6 +2311,10 @@ def _extract_dates_and_times(
     tod = intents["time_of_day"]
     tod_phrases = intents["time_of_day_phrases"]
     time_block_words = intents.get("time_block_words", {})
+    part_of_day_time_links: set[str] = intents["part_of_day_time_links"]
+    range_words: set[str] = intents["range_words"]
+    # A range closer does not open a clock expression for the AM/PM hint.
+    time_introducers = part_of_day_time_links - range_words
     _today_implying_words = {"tonight"}
     # Meal words set the block but stay in the reminder (they're meaningful content).
     _meal_words = {"breakfast", "lunch", "dinner", "supper", "lunchtime"}
@@ -2367,27 +2371,15 @@ def _extract_dates_and_times(
             if span is not None and span.kind is EntityKind.DATE:
                 return True
 
-        # Preserve the leading block in an explicit cadence with one
-        # activity word: "late afternoon snack daily".
-        if start == 0 and stop > 1 and stop + 1 < len(tokens):
-            cadence = tracker.span_at(tokens[stop + 1].start)
-            if cadence is not None and cadence.kind is EntityKind.RECURRENCE:
-                return True
-
         following = tokens[stop]
         # "Tonight" dates the task on its own, except in a name such as
         # "Tonight Show".
         if stop == start + 1 and tokens[start].text in intents["night_words"]:
             return following.text not in intents["night_word_names"]
 
-        # A leading block can introduce an instruction ("morning call mom").
-        # Prefer the title reading for a noun phrase like "morning call with Bob".
-        if (
-            start == 0
-            and stop + 1 < len(tokens)
-            and following.text in intents["task_verbs"]
-            and tokens[stop + 1].text not in intents["task_verb_noun_links"]
-        ):
+        # At the start, a part of day introduces a schedule, including
+        # a block whose modifier starts the text.
+        if prev < 0:
             return True
 
         span = tracker.span_at(following.start)
@@ -2418,7 +2410,7 @@ def _extract_dates_and_times(
             word.isdigit() or _parse_time_token(word) is not None for word in (first, last)
         ):
             return True
-        if stop + 1 < len(tokens) and following.text in intents["part_of_day_time_links"]:
+        if stop + 1 < len(tokens) and following.text in part_of_day_time_links:
             word = tokens[stop + 1].text
             return (
                 word in tod
@@ -2428,7 +2420,7 @@ def _extract_dates_and_times(
         if (
             stop + 1 < len(tokens)
             and _token_to_number(following.text) is not None
-            and tokens[stop + 1].text in intents["range_words"]
+            and tokens[stop + 1].text in range_words
         ):
             return True
         # Another part of day after a lead-in: "morning in the evening".
@@ -2501,7 +2493,7 @@ def _extract_dates_and_times(
         if (
             (tok.text in tod or tok.text in part_of_day_words)
             and j + 2 < len(tokens)
-            and tokens[j + 1].text in ("at", "by", "before", "after", "between", "from")
+            and tokens[j + 1].text in time_introducers
         ):
             _skipped_tod_context = tok.text
             continue
@@ -2684,7 +2676,7 @@ def _extract_dates_and_times(
 
     # --- Time ranges (between X and Y, from X to Y, X-Y) ---
     _range_closers_between = {"and"}
-    _range_closers_from = {"to", "through", "till", "until"}
+    _range_closers_from = range_words
     _ampm_tokens = {"am", "pm", "a.m.", "p.m.", "a", "p"}
     number_words = intents["number_words"]
 
