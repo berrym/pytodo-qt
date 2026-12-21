@@ -181,6 +181,9 @@ function page(disk, options) {
       called("updatePendingBadge"),
       called("updateConnectionIndicator"),
       called("showQueuedChanges"),
+      // A search on screen is made again with the queue (#143); counted
+      // apart from what is drawn.
+      "function searchAgain() { env.searches = (env.searches || 0) + 1; }",
       called("clearOfflineUndo"),
       called("refreshCurrentList"),
       functionText("getOfflineQueue"),
@@ -281,6 +284,14 @@ test("a save draws the list again, unless it is asked not to", () => {
     "updatePendingBadge",
     "updateConnectionIndicator",
   ]);
+});
+
+test("a save makes a search on screen again, unless it is asked not to draw", () => {
+  const made = page(device({}));
+  made.save([A]);
+  assert.equal(made.env.searches, 1);
+  made.save([A, B], true);
+  assert.equal(made.env.searches, 1);
 });
 
 test("the write to IndexedDB is asked to be on disk before it is done", async () => {

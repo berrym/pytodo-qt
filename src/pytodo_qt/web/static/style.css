@@ -1709,6 +1709,16 @@ body {
   gap: 6px;
 }
 
+/* What a search was made from, where that was not the server's answers:
+   read as text, and in line with the names of the lists under it. */
+#search-note {
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.4;
+  margin: 0;
+  padding: 0 16px 8px;
+}
+
 .search-list-group {
   margin-bottom: 12px;
 }
@@ -2587,6 +2597,7 @@ body {
 
 @media (min-width: 600px) {
   #items-container,
+  #search-note,
   #search-results {
     max-width: 640px;
     margin: 0 auto;

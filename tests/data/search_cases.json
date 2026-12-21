@@ -1,0 +1,70 @@
+{
+  "about": "What a search finds. The server applies these rules to a list it is asked for (_apply_filters in src/pytodo_qt/web/api.py) and the web page applies them to a list stored on the device (searchMatches in src/pytodo_qt/web/static/app.js). tests/test_search_cases.py and tests/js/search.test.js hold both to every case. A case has what is searched for as the page keeps it (wanted), the query the page sends for it (address), the time on the clock where it is not the one below (now) and the tasks found (expected).",
+  "now": "2026-03-10T14:30:00",
+  "items": [
+    {"id": "bank", "reminder": "Call the bank", "priority": 1, "complete": false, "due_date": "2026-03-10", "due_time": "10:00:00", "tags": ["calls", "money"]},
+    {"id": "bob", "reminder": "call Bob about the Bank holiday", "priority": 2, "complete": true, "due_date": "2026-03-10", "due_time": "16:00:00", "tags": ["calls"]},
+    {"id": "plants", "reminder": "Water the plants", "priority": 3, "complete": false, "due_date": "2026-03-09", "due_time": null, "tags": ["garden"]},
+    {"id": "trip", "reminder": "Pack for the trip", "priority": 2, "complete": false, "due_date": "2026-03-17", "due_time": "18:00:00", "tags": []},
+    {"id": "insurance", "reminder": "Renew the insurance", "priority": 1, "complete": false, "due_date": "2026-03-18", "due_time": null, "tags": ["money"]},
+    {"id": "gutters", "reminder": "Clean the gutters", "priority": 3, "complete": false, "due_date": null, "due_time": null, "tags": []},
+    {"id": "map", "reminder": "Buy a Straße map of ΟΔΟΣ in İstanbul", "priority": 2, "complete": false, "due_date": null, "due_time": null, "tags": ["travel"]},
+    {"id": "old", "reminder": "Send the old form", "priority": 2, "complete": true, "due_date": "2026-03-01", "due_time": null, "tags": []},
+    {"id": "untimed", "reminder": "Read the letter", "priority": 2, "complete": false, "due_date": "2026-03-10", "due_time": null, "tags": []},
+    {"id": "now", "reminder": "Take the bread out", "priority": 2, "complete": false, "due_date": "2026-03-10", "due_time": "14:30:00", "tags": []},
+    {"id": "tomorrow", "reminder": "Post the parcel", "priority": 2, "complete": false, "due_date": "2026-03-11", "due_time": null, "tags": []},
+    {"id": "january", "reminder": "Open the new calendar", "priority": 2, "complete": false, "due_date": "2027-01-04", "due_time": null, "tags": []},
+    {"id": "later", "reminder": "File the yearly papers", "priority": 2, "complete": false, "due_date": "2027-01-05", "due_time": null, "tags": []}
+  ],
+  "cases": [
+    {"name": "nothing asked for: every task", "wanted": {"text": "", "priority": null, "status": "all", "due": null, "tags": null}, "address": "", "expected": ["bank", "bob", "plants", "trip", "insurance", "gutters", "map", "old", "untimed", "now", "tomorrow", "january", "later"]},
+
+    {"name": "text: anywhere in the reminder, whatever the case", "wanted": {"text": "bank", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=bank", "expected": ["bank", "bob"]},
+    {"name": "text: typed in capitals", "wanted": {"text": "BANK", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=BANK", "expected": ["bank", "bob"]},
+    {"name": "text: several words, with the space between them", "wanted": {"text": "the bank", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=the%20bank", "expected": ["bank", "bob"]},
+    {"name": "text: the words are not looked for apart", "wanted": {"text": "bank the", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=bank%20the", "expected": []},
+    {"name": "text: the spaces around it are no part of it", "wanted": {"text": "  bank ", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=%20%20bank%20", "expected": ["bank", "bob"]},
+    {"name": "text: in no reminder", "wanted": {"text": "zebra", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=zebra", "expected": []},
+    {"name": "text: a tag is not searched", "wanted": {"text": "garden", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=garden", "expected": []},
+    {"name": "text: signs that mean something in an address", "wanted": {"text": "&q=x", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=%26q%3Dx", "expected": []},
+    {"name": "text: a letter that is not ASCII", "wanted": {"text": "straße", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=stra%C3%9Fe", "expected": ["map"]},
+    {"name": "text: ß is not ss", "wanted": {"text": "strasse", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=strasse", "expected": []},
+    {"name": "text: Greek capitals, the last sigma of a word", "wanted": {"text": "ΟΔΟΣ", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=%CE%9F%CE%94%CE%9F%CE%A3", "expected": ["map"]},
+    {"name": "text: the dotted capital I", "wanted": {"text": "İstanbul", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=%C4%B0stanbul", "expected": ["map"]},
+    {"name": "text: a plain i is not the dotted one", "wanted": {"text": "istanbul", "priority": null, "status": "all", "due": null, "tags": null}, "address": "q=istanbul", "expected": []},
+
+    {"name": "priority: one", "wanted": {"text": "", "priority": "1", "status": "all", "due": null, "tags": null}, "address": "priority=1", "expected": ["bank", "insurance"]},
+    {"name": "priority: any of several", "wanted": {"text": "", "priority": "1, 3", "status": "all", "due": null, "tags": null}, "address": "priority=1, 3", "expected": ["bank", "plants", "insurance", "gutters"]},
+    {"name": "priority: one no task has", "wanted": {"text": "", "priority": "7", "status": "all", "due": null, "tags": null}, "address": "priority=7", "expected": []},
+    {"name": "priority: no number filters nothing", "wanted": {"text": "", "priority": "high", "status": "all", "due": null, "tags": null}, "address": "priority=high", "expected": ["bank", "bob", "plants", "trip", "insurance", "gutters", "map", "old", "untimed", "now", "tomorrow", "january", "later"]},
+    {"name": "priority: one part that is no number filters nothing", "wanted": {"text": "", "priority": "1,", "status": "all", "due": null, "tags": null}, "address": "priority=1,", "expected": ["bank", "bob", "plants", "trip", "insurance", "gutters", "map", "old", "untimed", "now", "tomorrow", "january", "later"]},
+
+    {"name": "status: active", "wanted": {"text": "", "priority": null, "status": "active", "due": null, "tags": null}, "address": "status=active", "expected": ["bank", "plants", "trip", "insurance", "gutters", "map", "untimed", "now", "tomorrow", "january", "later"]},
+    {"name": "status: completed", "wanted": {"text": "", "priority": null, "status": "completed", "due": null, "tags": null}, "address": "status=completed", "expected": ["bob", "old"]},
+    {"name": "status: whatever the case", "wanted": {"text": "", "priority": null, "status": "Completed", "due": null, "tags": null}, "address": "status=Completed", "expected": ["bob", "old"]},
+    {"name": "status: an unknown one is all", "wanted": {"text": "", "priority": null, "status": "done", "due": null, "tags": null}, "address": "status=done", "expected": ["bank", "bob", "plants", "trip", "insurance", "gutters", "map", "old", "untimed", "now", "tomorrow", "january", "later"]},
+
+    {"name": "due: overdue is a day before today, or a time today that is past; never a completed task", "wanted": {"text": "", "priority": null, "status": "all", "due": "overdue", "tags": null}, "address": "due=overdue", "expected": ["bank", "plants"]},
+    {"name": "due: overdue, half a second after a task's time", "now": "2026-03-10T14:30:00.500", "wanted": {"text": "", "priority": null, "status": "all", "due": "overdue", "tags": null}, "address": "due=overdue", "expected": ["bank", "plants", "now"]},
+    {"name": "due: overdue, a second before a task's time", "now": "2026-03-10T09:59:59", "wanted": {"text": "", "priority": null, "status": "all", "due": "overdue", "tags": null}, "address": "due=overdue", "expected": ["plants"]},
+    {"name": "due: overdue, at the last second of the day", "now": "2026-03-10T23:59:59", "wanted": {"text": "", "priority": null, "status": "all", "due": "overdue", "tags": null}, "address": "due=overdue", "expected": ["bank", "plants", "now"]},
+    {"name": "due: overdue, the next morning", "now": "2026-03-11T00:00:00", "wanted": {"text": "", "priority": null, "status": "all", "due": "overdue", "tags": null}, "address": "due=overdue", "expected": ["bank", "plants", "untimed", "now"]},
+    {"name": "due: today, completed or not", "wanted": {"text": "", "priority": null, "status": "all", "due": "today", "tags": null}, "address": "due=today", "expected": ["bank", "bob", "untimed", "now"]},
+    {"name": "due: week is today and the seven days after it", "wanted": {"text": "", "priority": null, "status": "all", "due": "week", "tags": null}, "address": "due=week", "expected": ["bank", "bob", "trip", "untimed", "now", "tomorrow"]},
+    {"name": "due: week, across the end of a year", "now": "2026-12-28T09:00:00", "wanted": {"text": "", "priority": null, "status": "all", "due": "week", "tags": null}, "address": "due=week", "expected": ["january"]},
+    {"name": "due: week, on the last day of a month", "now": "2026-02-28T12:00:00", "wanted": {"text": "", "priority": null, "status": "all", "due": "week", "tags": null}, "address": "due=week", "expected": ["old"]},
+    {"name": "due: none is a task without a date", "wanted": {"text": "", "priority": null, "status": "all", "due": "none", "tags": null}, "address": "due=none", "expected": ["gutters", "map"]},
+    {"name": "due: whatever the case", "wanted": {"text": "", "priority": null, "status": "all", "due": "None", "tags": null}, "address": "due=None", "expected": ["gutters", "map"]},
+    {"name": "due: an unknown one filters nothing", "wanted": {"text": "", "priority": null, "status": "all", "due": "soon", "tags": null}, "address": "due=soon", "expected": ["bank", "bob", "plants", "trip", "insurance", "gutters", "map", "old", "untimed", "now", "tomorrow", "january", "later"]},
+
+    {"name": "tags: one", "wanted": {"text": "", "priority": null, "status": "all", "due": null, "tags": "calls"}, "address": "tags=calls", "expected": ["bank", "bob"]},
+    {"name": "tags: any of several", "wanted": {"text": "", "priority": null, "status": "all", "due": null, "tags": "garden, travel"}, "address": "tags=garden%2C%20travel", "expected": ["plants", "map"]},
+    {"name": "tags: the whole tag, in its own case", "wanted": {"text": "", "priority": null, "status": "all", "due": null, "tags": "Call"}, "address": "tags=Call", "expected": []},
+    {"name": "tags: a sign that means something in an address is part of the tag", "wanted": {"text": "", "priority": null, "status": "all", "due": null, "tags": "calls&q=zebra"}, "address": "tags=calls%26q%3Dzebra", "expected": []},
+    {"name": "tags: commas alone name no tag, and no task has none of them", "wanted": {"text": "", "priority": null, "status": "all", "due": null, "tags": ","}, "address": "tags=%2C", "expected": []},
+
+    {"name": "together: every filter has to hold", "wanted": {"text": "call", "priority": null, "status": "active", "due": "today", "tags": "calls"}, "address": "q=call&status=active&due=today&tags=calls", "expected": ["bank"]},
+    {"name": "together: text and priority", "wanted": {"text": "the", "priority": "1", "status": "all", "due": null, "tags": null}, "address": "q=the&priority=1", "expected": ["bank", "insurance"]},
+    {"name": "together: completed and overdue is nothing", "wanted": {"text": "", "priority": null, "status": "completed", "due": "overdue", "tags": null}, "address": "status=completed&due=overdue", "expected": []}
+  ]
+}

@@ -281,6 +281,9 @@ function page(disk, network, options) {
       "var listReadsBegun = 0;",
       "async function refreshCurrentList() { listReadsBegun += 1; env.calls.push('refreshCurrentList'); if (env.listRead) await env.listRead(); }",
       "function showQueuedChanges() { env.calls.push('showQueuedChanges'); }",
+      // A search on screen is made again when a run ends and when the
+      // stored queue is followed (#143); counted apart from the calls.
+      "function searchAgain() { env.searches = (env.searches || 0) + 1; }",
       "function updatePendingBadge() {}",
       "function updateConnectionIndicator() {}",
       "function sendQueueAgainSoon() { env.calls.push('sendQueueAgainSoon'); }",
@@ -1537,6 +1540,21 @@ test("outside a run a notice is followed at once: a read for a shorter queue, a 
   assert.deepEqual(made.env.calls, ["refreshCurrentList"]);
   made.notice(false);
   assert.deepEqual(made.env.calls, ["refreshCurrentList", "showQueuedChanges"]);
+  // Each time a search on screen is made again as well (#143).
+  assert.equal(made.env.searches, 2);
+});
+
+test("a search on screen is made again when a run ends, sent or not (#143)", async () => {
+  const disk = device([atOnce(1, ITEM_A)]);
+  const network = server();
+  const made = page(disk, network);
+  await made.send();
+  assert.equal(made.env.searches, 1);
+  // With nothing to send the run ends at once, as it does when the
+  // server is found again with an empty queue.
+  disk.queue = [];
+  await made.send();
+  assert.equal(made.env.searches, 2);
 });
 
 test("a notice while this copy waits for the lock is shown by the read at the run's end, once", async () => {

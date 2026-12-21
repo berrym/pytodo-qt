@@ -478,7 +478,10 @@ class TestQueuedChangesShown:
     def test_every_change_to_the_queue_redraws(self):
         js = self._app()
         body = js.split("function saveOfflineQueue(queue, quiet) {")[1].split("\n  }\n")[0]
-        assert "if (!quiet) showQueuedChanges();" in body
+        redraw = body.split("if (!quiet) {")[1].split("}")[0]
+        assert "showQueuedChanges();" in redraw
+        # A search on screen is made from the queue as well (#143).
+        assert "searchAgain();" in redraw
 
     def test_rows_and_cards_carry_the_label(self):
         js = self._app()
@@ -597,8 +600,11 @@ class TestRowEntryAnimation:
         )
 
     def test_search_results_keep_the_animation(self):
-        body = self._app().split("results.forEach(function (group) {")[1].split("\n    });\n")[0]
-        assert 'row.classList.add("item-enter");' in body
+        """Every task of a new search; of a draw that takes the place of
+        the search's own, the tasks that were not there (#143)."""
+        body = self._function("showSearch")
+        assert "var before = replaces ? searchDrawn.ids : {};" in body
+        assert 'if (!before[item.id]) row.classList.add("item-enter");' in body
 
 
 class TestPressHoldsRedraw:
@@ -643,11 +649,11 @@ class TestPressHoldsRedraw:
 
     def test_press_is_followed_from_the_window(self):
         """Before any handler of the pressed element, which may stop the
-        event; in the three views only."""
+        event; in the three views and the results of a search only."""
         js = self._app()
         start = js.index('  window.addEventListener(\n    "pointerdown",')
         down = js[start : js.index("    true,\n  );", start)]
-        assert 'e.target.closest("#list-view, #board-view, #calendar-view")' in down
+        assert '"#list-view, #board-view, #calendar-view, #search-results",' in down
         assert "if (e.button !== 0) return;" in down
         assert "pressHeld = true;" in down
 
@@ -2056,6 +2062,27 @@ class TestServerNotReached:
     def test_a_page_loaded_again_is_where_it_was(self):
         """tests/js/chosen_list.test.js, run under Node (#140)."""
         self._node("chosen_list.test.js")
+
+    def test_the_search_finds_what_is_stored_without_the_server(self):
+        """tests/js/search.test.js, run under Node (#143)."""
+        self._node("search.test.js")
+
+    def test_the_search_says_what_it_was_made_from_as_text(self):
+        """The note over the results: announced when it changes, not
+        smaller than the settings' notes, and at 4.5:1 on the page in
+        both themes."""
+        html = (STATIC_DIR / "index.html").read_text()
+        note = '<p id="search-note" class="hidden" role="status"></p>'
+        assert html.index(note) < html.index('<div id="search-results"></div>')
+        contrast = TestCalendarContrast()
+        css = (STATIC_DIR / "style.css").read_text()
+        rule = css.split("\n#search-note {")[1].split("}")[0]
+        assert "font-size: 14px;" in rule
+        assert "color: var(--text-secondary);" in rule
+        assert "opacity" not in rule
+        for theme, colors in contrast._themes().items():
+            ratio = contrast._contrast(colors["text-secondary"], colors["bg"])
+            assert ratio >= 4.5, (theme, round(ratio, 2))
 
     def test_the_undo_keys_are_the_browsers_in_a_text_field(self):
         """tests/js/undo_keys.test.js, run under Node (#138)."""

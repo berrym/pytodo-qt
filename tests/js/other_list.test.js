@@ -164,6 +164,17 @@ function page(options) {
       "var document = { createElement: env.element, getElementById: env.element, querySelectorAll: function () { return []; } };",
       "function createItemCard(item) { var card = env.element(); card.id = item.id; return card; }",
       "function api(url) { return env.ask(url); }",
+      // The search itself is tested in search.test.js: here the server
+      // answers it, and nothing is stored to search in its place.
+      "var SEARCH_STORED_AFTER = 1000, serverConnected = true, searchNote = null;",
+      "var pressHeld = false, searchDrawWaiting = null;",
+      "var searchDrawn = { search: 0, from: '', ids: {} };",
+      "var fingerprint = JSON.stringify;",
+      "var clearTimeout = function () {};",
+      "async function storedList() { return null; }",
+      functionText("searchWanted"),
+      functionText("searchAddress"),
+      functionText("showSearch"),
       functionText("doSearch"),
       functionText("otherListOf"),
       "var STORED_TASK_SHOWN_AFTER = 1000;",

@@ -242,6 +242,7 @@
   var searchInput = document.getElementById("search-input");
   var searchResults = document.getElementById("search-results");
   var searchEmpty = document.getElementById("search-empty");
+  var searchNote = document.getElementById("search-note");
   var searchTagChips = document.getElementById("search-tag-chips");
   var searchTagFilters = document.getElementById("search-tag-filters");
   var settingsStatus = document.getElementById("settings-status");
@@ -1090,7 +1091,12 @@
     storeQueue(queueCounter() + 1, queue);
     updatePendingBadge();
     updateConnectionIndicator();
-    if (!quiet) showQueuedChanges();
+    if (!quiet) {
+      showQueuedChanges();
+      // What a search found in the stored lists follows from the queue
+      // as well.
+      searchAgain();
+    }
   }
 
   // --- The queue is stored twice ---
@@ -1374,6 +1380,7 @@
   function showStoredQueue(shorter) {
     if (shorter) refreshCurrentList();
     else showQueuedChanges();
+    searchAgain();
   }
 
   function storedQueueLength(text) {
@@ -1500,6 +1507,9 @@
     Object.keys(pending).forEach(function (timestamp) {
       pending[timestamp]({ outcome: queued[timestamp] ? "queued" : "sent" });
     });
+    // A search on screen was made without the server, or before the
+    // queue was sent to it.
+    searchAgain();
   }
 
   // The queue is sent when the server is found again (resumeWithServer)
@@ -2774,6 +2784,10 @@
   var pressStartY = 0;
   var pressEndTimer = null;
   var redrawWaiting = false;
+  // The draw of the search's results that waits for a press to end:
+  // the server's answers, come after the stored ones were shown, do
+  // not take a task away from under a finger. null where none waits.
+  var searchDrawWaiting = null;
   var PRESS_MOVE_THRESHOLD = 10;
   var PRESS_CLICK_WAIT_MS = 300;
 
@@ -2794,6 +2808,11 @@
       redrawWaiting = false;
       showQueuedChanges();
     }
+    if (searchDrawWaiting !== null) {
+      var draw = searchDrawWaiting;
+      searchDrawWaiting = null;
+      draw();
+    }
   }
 
   window.addEventListener(
@@ -2803,7 +2822,12 @@
       // button can go to the browser's own menu.
       if (e.button !== 0) return;
       if (!e.target || !e.target.closest) return;
-      if (!e.target.closest("#list-view, #board-view, #calendar-view")) return;
+      if (
+        !e.target.closest(
+          "#list-view, #board-view, #calendar-view, #search-results",
+        )
+      )
+        return;
       clearTimeout(pressEndTimer);
       pressEndTimer = null;
       pressHeld = true;
@@ -8068,19 +8092,46 @@
 
   var searchFilters = { priority: null, status: "all", due: null, tags: null };
 
+  // The search is made at once, with the filters as they stand; the
+  // tags to filter by are asked for meanwhile, and a server that does
+  // not answer for them holds no search back.
   async function refreshSearch() {
+    doSearch();
     await fetchTags();
     renderSearchTagChips();
-    doSearch();
   }
 
+  // The search on screen is made again: what it was made from has
+  // changed (the queue of changes, the server being back).
+  function searchAgain() {
+    if (appReady && getRoute().view === "search") doSearch(true);
+  }
+
+  // The tags to filter by: the server's, or without it those of the
+  // lists stored here.
   async function fetchTags() {
     try {
       var data = await api("/tags");
       allTags = data.tags || [];
     } catch (e) {
-      allTags = [];
+      allTags = await storedTags();
     }
+  }
+
+  // Every tag of the tasks stored here, sorted, as the server gives
+  // the tags of its own.
+  async function storedTags() {
+    var tags = {};
+    var lists = cachedLists.slice();
+    for (var i = 0; i < lists.length; i++) {
+      var stored = await storedList(lists[i].id);
+      ((stored && stored.items) || []).forEach(function (item) {
+        (item.tags || []).forEach(function (tag) {
+          tags[tag] = true;
+        });
+      });
+    }
+    return Object.keys(tags).sort();
   }
 
   function renderSearchTagChips() {
@@ -8159,51 +8210,327 @@
   // begins is dropped: both showed their results, one under the other.
   var searchesBegun = 0;
 
-  async function doSearch() {
+  // How long a search waits for the server, in milliseconds, before it
+  // shows what the lists stored here have. The server's answers take
+  // their place when they come.
+  var SEARCH_STORED_AFTER = 1000;
+
+  // What is searched for: the text as typed, and the filters.
+  function searchWanted() {
+    return {
+      text: searchInput ? searchInput.value.trim() : "",
+      priority: searchFilters.priority,
+      status: searchFilters.status,
+      due: searchFilters.due,
+      tags: searchFilters.tags,
+    };
+  }
+
+  // The address of those tasks of a list that the search is for.
+  function searchAddress(listId, wanted) {
+    var params = [];
+    if (wanted.text) params.push("q=" + encodeURIComponent(wanted.text));
+    if (wanted.priority) params.push("priority=" + wanted.priority);
+    if (wanted.status !== "all") params.push("status=" + wanted.status);
+    if (wanted.due) params.push("due=" + wanted.due);
+    if (wanted.tags) params.push("tags=" + encodeURIComponent(wanted.tags));
+    return "/lists/" + listId + (params.length ? "?" + params.join("&") : "");
+  }
+
+  // Whether a task is one the search is for, by the server's own rules
+  // (_apply_filters in web/api.py): the page applies them to a list
+  // the server does not answer for. Both are held to the cases in
+  // tests/data/search_cases.json. now is a Date, the device's clock.
+  function searchMatches(item, wanted, now) {
+    var text = String(wanted.text || "")
+      .trim()
+      .toLowerCase();
+    if (text && String(item.reminder).toLowerCase().indexOf(text) === -1) {
+      return false;
+    }
+
+    // Any of the tags named.
+    var tagsNamed = String(wanted.tags || "").trim();
+    if (tagsNamed) {
+      var itemTags = item.tags || [];
+      var hasOne = tagsNamed.split(",").some(function (tag) {
+        tag = tag.trim();
+        return tag !== "" && itemTags.indexOf(tag) !== -1;
+      });
+      if (!hasOne) return false;
+    }
+
+    // Any of the priorities named. A value that is no number filters
+    // nothing.
+    var prioritiesNamed = String(wanted.priority || "").trim();
+    if (prioritiesNamed) {
+      var priorities = prioritiesNamed.split(",").map(function (part) {
+        part = part.trim();
+        return /^[+-]?[0-9]+$/.test(part) ? parseInt(part, 10) : NaN;
+      });
+      if (!priorities.some(isNaN) && priorities.indexOf(item.priority) === -1) {
+        return false;
+      }
+    }
+
+    var status = String(wanted.status || "all")
+      .trim()
+      .toLowerCase();
+    if (status === "active" && item.complete) return false;
+    if (status === "completed" && !item.complete) return false;
+
+    var due = String(wanted.due || "")
+      .trim()
+      .toLowerCase();
+    var today = _dayKey(now);
+    if (due === "overdue") return !item.complete && dueIsPast(item, now);
+    if (due === "today") return item.due_date === today;
+    if (due === "week") {
+      var last = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7);
+      return (
+        Boolean(item.due_date) &&
+        item.due_date >= today &&
+        item.due_date <= _dayKey(last)
+      );
+    }
+    if (due === "none") return !item.due_date;
+    return true;
+  }
+
+  // Whether a task's due date, and its time on the day itself, is past
+  // (is_overdue in core/models.py).
+  function dueIsPast(item, now) {
+    if (!item.due_date) return false;
+    var today = _dayKey(now);
+    if (item.due_date < today) return true;
+    if (item.due_date !== today || !item.due_time) return false;
+    // Both in microseconds of the day, to which the server writes a
+    // time: at the time itself the task is not past yet.
+    var time = /^(\d+):(\d+)(?::(\d+)(?:\.(\d+))?)?/.exec(item.due_time);
+    if (!time) return false;
+    var due =
+      ((Number(time[1]) * 60 + Number(time[2])) * 60 + Number(time[3] || 0)) *
+        1000000 +
+      Number(((time[4] || "") + "000000").slice(0, 6));
+    var at =
+      ((now.getHours() * 60 + now.getMinutes()) * 60 + now.getSeconds()) *
+        1000000 +
+      now.getMilliseconds() * 1000;
+    return at > due;
+  }
+
+  // A list as it is kept on this device: its tasks with the changes
+  // that wait to be sent, the tasks that wait to be added, and its
+  // columns. From the copy the page stores or, where there is none,
+  // from the answer the service worker has stored. null when the
+  // device has nothing of the list.
+  async function storedList(listId) {
+    var record = await getCachedListRecord(listId);
+    var worker = navigator.serviceWorker && navigator.serviceWorker.controller;
+    if (!record && worker) {
+      try {
+        record = (await apiAnswer("/lists/" + listId)).data;
+      } catch (e) {
+        record = null;
+      }
+    }
+    if (!record) return null;
+    var queue = waitingChanges();
+    var columns = record.board_columns || [];
+    return {
+      items: QueueRules.withQueuedChanges(record.items || [], queue, columns),
+      adds: QueueRules.queuedAdds(queue, listId),
+      columns: columns,
+    };
+  }
+
+  // What the search finds in a stored list (see storedList). A task
+  // that waits to be added has only its text so far: the server reads
+  // its date, tags and priority when it is sent, so it is found by
+  // text alone, and by no filter of those.
+  function searchStored(stored, wanted, now) {
+    var byTextAlone =
+      !wanted.priority &&
+      !wanted.due &&
+      !wanted.tags &&
+      wanted.status !== "completed";
+    var adds = byTextAlone
+      ? stored.adds.filter(function (row) {
+          return searchMatches(row, { text: wanted.text }, now);
+        })
+      : [];
+    return {
+      items: adds.concat(
+        stored.items.filter(function (item) {
+          return searchMatches(item, wanted, now);
+        }),
+      ),
+      columns: stored.columns,
+    };
+  }
+
+  // Searches every list. Each list is asked of the server, all at once,
+  // and the answers are shown together. A list the server does not
+  // answer for is searched in its stored copy: at once where its read
+  // fails or the server is known to be away, and after
+  // SEARCH_STORED_AFTER where the server is slow. The server's answer
+  // takes the stored one's place when it comes.
+  //
+  // The reads ask for no stored answer: the service worker neither
+  // stores what a search found nor gives an old search's answer for it.
+  //
+  // A server the page knows to be away is not asked: the search is
+  // made again when it is back (resumeWithServer).
+  //
+  // again is true for a search made again by the page itself
+  // (searchAgain): its draw takes the place of the one on screen as a
+  // later draw of the same search does.
+  //
+  // Resolves when every read has ended and its outcome is shown.
+  async function doSearch(again) {
     if (!searchResults) return;
     searchesBegun += 1;
     var search = searchesBegun;
+    var wanted = searchWanted();
+    var now = new Date();
+    var lists = cachedLists.slice();
+    var away = !serverConnected;
+    // What is known of each list: the server's answer (answered), that
+    // none came (failed), and what its stored copy has (stored: null
+    // where there is none; undefined until read, which storedRead does).
+    var known = lists.map(function () {
+      return { answered: null, failed: away, stored: undefined };
+    });
+    var waited = away;
+    var follows = again === true;
 
-    var query = searchInput ? searchInput.value.trim() : "";
-    var results = [];
-
-    for (var i = 0; i < cachedLists.length; i++) {
-      var lst = cachedLists[i];
-      try {
-        var params = [];
-        if (query) params.push("q=" + encodeURIComponent(query));
-        if (searchFilters.priority)
-          params.push("priority=" + searchFilters.priority);
-        if (searchFilters.status !== "all")
-          params.push("status=" + searchFilters.status);
-        if (searchFilters.due) params.push("due=" + searchFilters.due);
-        if (searchFilters.tags)
-          params.push("tags=" + encodeURIComponent(searchFilters.tags));
-        var url =
-          "/lists/" + lst.id + (params.length ? "?" + params.join("&") : "");
-        var data = await api(url);
-        if (data.items && data.items.length > 0) {
-          results.push({
-            list: lst,
-            items: data.items,
-            columns: data.board_columns || [],
+    async function settle() {
+      if (search !== searchesBegun) return;
+      var unanswered = known.filter(function (list) {
+        return !list.answered;
+      });
+      var asked = unanswered.some(function (list) {
+        return !list.failed;
+      });
+      if (asked && !waited) return;
+      var reads = [];
+      unanswered.forEach(function (list) {
+        if (!list.storedRead) {
+          var at = known.indexOf(list);
+          list.storedRead = storedList(lists[at].id).then(function (stored) {
+            list.stored = stored && searchStored(stored, wanted, now);
           });
         }
-      } catch (e) {
-        /* skip failed lists */
+        if (list.stored === undefined) reads.push(list.storedRead);
+      });
+      if (reads.length > 0) {
+        await Promise.all(reads);
+        return settle();
       }
-      if (search !== searchesBegun) return;
+      showSearch(search, lists, known, follows);
     }
 
-    searchResults.innerHTML = "";
-    foundTasks = {};
-    if (results.length === 0) {
-      if (searchEmpty) searchEmpty.classList.remove("hidden");
+    var timer = null;
+    if (away) {
+      await settle();
       return;
     }
-    if (searchEmpty) searchEmpty.classList.add("hidden");
+    var reads = lists.map(function (lst, at) {
+      return api(searchAddress(lst.id, wanted), { cache: "no-store" })
+        .then(
+          function (data) {
+            known[at].answered = {
+              items: data.items || [],
+              columns: data.board_columns || [],
+            };
+          },
+          function () {
+            known[at].failed = true;
+          },
+        )
+        .then(settle);
+    });
+    timer = setTimeout(function () {
+      waited = true;
+      settle();
+    }, SEARCH_STORED_AFTER);
+    await Promise.all(reads);
+    clearTimeout(timer);
+    if (lists.length === 0) await settle();
+  }
 
-    results.forEach(function (group) {
+  // The last draw of the search's results: the search it was of, what
+  // it was drawn from, and the tasks it showed.
+  var searchDrawn = { search: 0, from: "", ids: {} };
+
+  // Draws what is known of a search (see doSearch): the tasks found,
+  // list by list, and under the filters what was not the server's own.
+  // "No results found" is said only when every list was searched.
+  //
+  // A draw that takes the place of the one on screen (a later draw of
+  // the same search, or the first of one that follows it) is left out
+  // where it would show the same, waits for a press on a task to end,
+  // and brings in only the tasks that were not there.
+  function showSearch(search, lists, known, follows) {
+    if (search !== searchesBegun) return;
+    var groups = [];
+    var stored = [];
+    var unsearched = [];
+    var asked = false;
+    lists.forEach(function (lst, at) {
+      var list = known[at];
+      var found = list.answered || list.stored;
+      if (!list.answered) {
+        if (list.stored) stored.push(lst.name);
+        else if (list.failed) unsearched.push(lst.name);
+        else asked = true;
+      }
+      if (found && found.items.length > 0) {
+        groups.push({ list: lst, items: found.items, columns: found.columns });
+      }
+    });
+    var notes = [];
+    if (stored.length > 0 && stored.length === lists.length) {
+      notes.push(
+        "The server has not answered. Searched what is saved on this device.",
+      );
+    } else if (stored.length > 0) {
+      notes.push(
+        "The server has not answered for " +
+          stored.join(", ") +
+          ". Searched what is saved of it on this device.",
+      );
+    }
+    if (unsearched.length > 0) {
+      notes.push(
+        "Not searched: " +
+          unsearched.join(", ") +
+          ". The server has not answered, and nothing of it is saved on" +
+          " this device.",
+      );
+    }
+    var none = groups.length === 0 && unsearched.length === 0 && !asked;
+
+    var from = fingerprint([groups, notes, none]);
+    var replaces = follows || searchDrawn.search === search;
+    if (replaces && searchDrawn.from === from) return;
+    if (replaces && pressHeld) {
+      searchDrawWaiting = function () {
+        showSearch(search, lists, known, follows);
+      };
+      return;
+    }
+    var before = replaces ? searchDrawn.ids : {};
+    searchDrawn = { search: search, from: from, ids: {} };
+
+    if (searchNote) {
+      searchNote.textContent = notes.join(" ");
+      searchNote.classList.toggle("hidden", notes.length === 0);
+    }
+    if (searchEmpty) searchEmpty.classList.toggle("hidden", !none);
+    searchResults.innerHTML = "";
+    foundTasks = {};
+    groups.forEach(function (group) {
       var groupDiv = document.createElement("div");
       groupDiv.className = "search-list-group";
       var nameDiv = document.createElement("div");
@@ -8212,14 +8539,46 @@
       groupDiv.appendChild(nameDiv);
 
       group.items.forEach(function (item) {
-        foundTasks[item.id] = { listId: group.list.id, columns: group.columns };
-        // The results of a search are all new.
-        var row = createItemCard(item, null);
-        row.classList.add("item-enter");
+        var row;
+        if (item.provisional) {
+          row = createQueuedAddRow(item);
+        } else {
+          foundTasks[item.id] = {
+            listId: group.list.id,
+            columns: group.columns,
+          };
+          row = createItemCard(item, null);
+        }
+        // The results of a search are all new; of a draw that replaces
+        // its own, those that were not there before.
+        if (!before[item.id]) row.classList.add("item-enter");
+        searchDrawn.ids[item.id] = true;
         groupDiv.appendChild(row);
       });
       searchResults.appendChild(groupDiv);
     });
+  }
+
+  // Deletes the answers to earlier searches from the service worker's
+  // store: the worker kept one for every list and every text searched
+  // for, and gave it again for the same search without the server,
+  // whatever had changed since. Searches no longer leave any.
+  async function forgetSearchAnswers() {
+    try {
+      var cache = await caches.open(DATA_CACHE);
+      var requests = await cache.keys();
+      await Promise.all(
+        requests.map(function (request) {
+          var url = new URL(request.url);
+          return url.search !== "" && /^\/api\/lists\/[^/]+$/.test(url.pathname)
+            ? cache.delete(request)
+            : null;
+        }),
+      );
+    } catch (e) {
+      /* a browser without the store, or one that cannot reach it, has
+         nothing in it to give */
+    }
   }
 
   // ====================================================================
@@ -9610,6 +9969,7 @@
   async function init() {
     showConnection();
     await openIDB();
+    forgetSearchAnswers();
     updatePendingBadge();
     hideLoginScreen();
     await refreshLists();
