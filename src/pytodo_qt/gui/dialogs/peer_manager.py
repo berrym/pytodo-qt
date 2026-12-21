@@ -31,7 +31,7 @@ from ...core.logger import Logger
 from ...core.models import Database
 from ...net.client import AsyncClient
 from ...net.discovery import DiscoveredPeer, get_discovery_service
-from .. import counted, messages
+from .. import counted, messages, peer_rows
 from ..device_approvals import DeviceApprovals
 
 if TYPE_CHECKING:
@@ -160,57 +160,37 @@ class PeerManagerDialog(QDialog):
         self.peer_table.itemSelectionChanged.connect(self._on_selection_changed)
 
     def _refresh_peers(self) -> None:
-        """Refresh the peer list."""
+        """Refresh the peer list. The selected device stays selected."""
         peers = self._discovery.get_peers()
 
-        self.peer_table.setRowCount(0)
-
-        for peer in peers:
-            row = self.peer_table.rowCount()
-            self.peer_table.insertRow(row)
-
-            # Name
+        def cells(peer: DiscoveredPeer) -> list[QTableWidgetItem]:
             name_item = QTableWidgetItem(peer.display_name)
             if peer.is_local:
                 name_item.setForeground(QColor("gray"))
-            self.peer_table.setItem(row, 0, name_item)
-
-            # Address
-            self.peer_table.setItem(row, 1, QTableWidgetItem(peer.address))
-
-            # Port
-            self.peer_table.setItem(row, 2, QTableWidgetItem(str(peer.port)))
-
-            # Version
-            self.peer_table.setItem(row, 3, QTableWidgetItem(f"v{peer.protocol_version}"))
 
             # Fingerprint (truncated)
             fp = peer.fingerprint[:20] + "..." if len(peer.fingerprint) > 20 else peer.fingerprint
             fp_item = QTableWidgetItem(fp)
             fp_item.setToolTip(peer.fingerprint)
-            self.peer_table.setItem(row, 4, fp_item)
+
+            return [
+                name_item,
+                QTableWidgetItem(peer.address),
+                QTableWidgetItem(str(peer.port)),
+                QTableWidgetItem(f"v{peer.protocol_version}"),
+                fp_item,
+            ]
+
+        peer_rows.fill(self.peer_table, peers, cells)
+        # What the buttons may do depends on the row.
+        self._on_selection_changed()
 
         self.status_label.setText(self.tr(f"Found {len(peers)} peer(s)"))
 
     def _get_selected_peer(self) -> DiscoveredPeer | None:
-        """Get the currently selected peer."""
-        sel = self.peer_table.selectionModel()
-        assert sel is not None
-        rows = sel.selectedRows()
-        if not rows:
-            return None
-
-        row = rows[0].row()
-        name_item = self.peer_table.item(row, 0)
-        if name_item is None:
-            return None
-
-        # Find peer by name (strip "(this device)" suffix if present)
-        name = name_item.text()
-        if name.endswith(" (this device)"):
-            name = name[:-14]
-
-        return self._discovery.get_peer(name)
+        """The device of the selected row, while it is still the one on
+        the network under that name."""
+        return peer_rows.selected(self.peer_table, self._discovery)
 
     def _on_selection_changed(self) -> None:
         """Handle selection change."""
@@ -226,6 +206,8 @@ class PeerManagerDialog(QDialog):
         peer = self._get_selected_peer()
         if peer is None:
             logger.log.debug("No peer selected")
+            # The device of the row is gone: the table shows that at once.
+            self._refresh_peers()
             return
 
         logger.log.debug("Pinging peer: %s", peer.name)
@@ -267,6 +249,8 @@ class PeerManagerDialog(QDialog):
         peer = self._get_selected_peer()
         if peer is None:
             logger.log.debug("No peer selected")
+            # The device of the row is gone: the table shows that at once.
+            self._refresh_peers()
             return
 
         if self._approvals is None or not await self._approvals.confirm(
