@@ -11,6 +11,61 @@
   var AUTH_TOKEN_KEY = "pytodo_auth_token";
   var COLLAPSED_PARENTS_KEY = "pytodo_collapsed_parents";
   var THEME_KEY = "pytodo_theme";
+  var CHOSEN_LIST_KEY = "pytodo_chosen_list";
+
+  // ====================================================================
+  // The page's place: the chosen list and the kind of view
+  // ====================================================================
+  //
+  // Kept in two stores of the browser. sessionStorage is this tab's: a
+  // page loaded again, by hand or by itself for a new version, is where
+  // the tab was, whatever other tabs show. localStorage is the device's:
+  // a page opened anew starts where the person last chose.
+  //
+  // A browser can refuse either store (private browsing, storage turned
+  // off). The place is then kept only while the page is open.
+  var PLACE_STORES = ["sessionStorage", "localStorage"];
+
+  // What is kept under key: this tab's, else the device's, else null.
+  function placeKept(key) {
+    for (var i = 0; i < PLACE_STORES.length; i++) {
+      try {
+        var value = window[PLACE_STORES[i]].getItem(key);
+        if (value !== null) return value;
+      } catch (e) {
+        /* a store the browser refuses holds nothing */
+      }
+    }
+    return null;
+  }
+
+  // Keeps value under key for this tab, and for the device as well
+  // unless tabOnly: the device's is what the person chose, not what a
+  // tab happens to show.
+  function keepPlace(key, value, tabOnly) {
+    PLACE_STORES.slice(0, tabOnly ? 1 : 2).forEach(function (name) {
+      try {
+        window[name].setItem(key, value);
+      } catch (e) {
+        /* not kept: the page goes on without */
+      }
+    });
+  }
+
+  // Forgets the chosen list in each store, unless still(listId) says
+  // that the list kept there may stay.
+  function forgetChosenList(still) {
+    PLACE_STORES.forEach(function (name) {
+      try {
+        var kept = window[name].getItem(CHOSEN_LIST_KEY);
+        if (kept !== null && !(still && still(kept))) {
+          window[name].removeItem(CHOSEN_LIST_KEY);
+        }
+      } catch (e) {
+        /* nothing is kept in a store the browser refuses */
+      }
+    });
+  }
 
   var currentListId = null;
   var cachedLists = [];
@@ -52,7 +107,10 @@
   var dataSavedAt = null;
   var parseDebounceTimer = null;
   var saveDebounceTimer = null;
-  var viewMode = localStorage.getItem(VIEW_MODE_KEY) || "list";
+  var viewMode = placeKept(VIEW_MODE_KEY) || "list";
+  // This tab's from here on: a view chosen later in another tab is not
+  // taken over when this one is loaded again.
+  keepPlace(VIEW_MODE_KEY, viewMode, true);
   var lastItemsFingerprint = "";
   var lastListsFingerprint = "";
   var lastBoardFingerprint = "";
@@ -467,6 +525,8 @@
   // person has chosen on this device: the theme, the view.
   function forgetStoredData() {
     clearShownData();
+    // Which list was chosen is the server's data as well.
+    forgetChosenList();
     forgetting = forgetting
       .then(function () {
         return Promise.all([
@@ -2203,6 +2263,8 @@
     // Trigger view-specific actions
     if (activeView === "search") refreshSearch();
     if (activeView === "settings") refreshSettings();
+    // The address has changed: a tap is not counted for a later one.
+    tappedTask = null;
   }
 
   window.addEventListener("hashchange", onRouteChange);
@@ -2211,9 +2273,15 @@
   // View mode toggle (list <-> board)
   // ====================================================================
 
+  // The person chose a kind of view: it is kept for this tab and for
+  // the device. Showing the view a page starts with keeps nothing new.
+  function chooseViewMode(mode) {
+    keepPlace(VIEW_MODE_KEY, mode);
+    setViewMode(mode);
+  }
+
   function setViewMode(mode) {
     viewMode = mode;
-    localStorage.setItem(VIEW_MODE_KEY, mode);
 
     var listView = document.getElementById("list-view");
     var boardView = document.getElementById("board-view");
@@ -2238,7 +2306,7 @@
 
   viewBtns.forEach(function (btn) {
     btn.addEventListener("click", function () {
-      setViewMode(btn.dataset.view);
+      chooseViewMode(btn.dataset.view);
     });
   });
 
@@ -2248,7 +2316,7 @@
       e.preventDefault();
       var modes = ["list", "board", "calendar"];
       var nextIdx = (modes.indexOf(viewMode) + 1) % modes.length;
-      setViewMode(modes[nextIdx]);
+      chooseViewMode(modes[nextIdx]);
     }
   });
 
@@ -2926,6 +2994,7 @@
       icon: "\u270F\uFE0F",
       label: "Edit",
       onTap: function () {
+        tappedTask = item.id;
         location.hash = "#/item/" + item.id;
       },
     });
@@ -4264,6 +4333,7 @@
 
     // Tap card to open detail
     div.addEventListener("click", function () {
+      tappedTask = item.id;
       location.hash = "#/item/" + item.id;
     });
 
@@ -4555,8 +4625,10 @@
   // itself for a new version. The date is not kept; the calendar opens
   // on today.
   var CAL_VIEWS = ["month", "week", "day", "timeline"];
-  var calSubView = localStorage.getItem(CAL_VIEW_KEY);
+  var calSubView = placeKept(CAL_VIEW_KEY);
   if (CAL_VIEWS.indexOf(calSubView) === -1) calSubView = "month";
+  // This tab's from here on, as the page's view is.
+  keepPlace(CAL_VIEW_KEY, calSubView, true);
   var calDate = new Date();
   // The calendar shows today until the arrows take it to another month,
   // week or day, and again once the arrows or Today bring it back. A
@@ -4590,7 +4662,7 @@
     tab.classList.toggle("active", tab.dataset.cal === calSubView);
     tab.addEventListener("click", function () {
       calSubView = tab.dataset.cal;
-      localStorage.setItem(CAL_VIEW_KEY, calSubView);
+      keepPlace(CAL_VIEW_KEY, calSubView);
       calTabs.forEach(function (t) {
         t.classList.toggle("active", t === tab);
       });
@@ -4985,7 +5057,7 @@
       Number(parts[2]),
     );
     calSubView = "day";
-    localStorage.setItem(CAL_VIEW_KEY, calSubView);
+    keepPlace(CAL_VIEW_KEY, calSubView);
     calTabs.forEach(function (tab) {
       tab.classList.toggle("active", tab.dataset.cal === calSubView);
     });
@@ -7105,6 +7177,12 @@
     return null;
   }
 
+  // The task the person tapped in the page, until the address has
+  // changed to it (onRouteChange). A task of another list brings its
+  // list with it: a tapped one for the device, as a list chosen in the
+  // list sheet is; one opened by its address for this tab only.
+  var tappedTask = null;
+
   var STORED_TASK_SHOWN_AFTER = 1000;
   // While a list chosen to open a task in is read: its id, and that of
   // the list chosen before (from), to go back to where the server no
@@ -7118,6 +7196,9 @@
   // for the server's refusal of the list (leaveList).
   async function openTaskOfAnotherList(itemId) {
     var atStart = !appReady;
+    // Tapped here, its list is the person's choice. One that came by
+    // its address alone, at the start or from a link, is this tab's.
+    var byAddress = tappedTask !== itemId;
     // Whether the task is still the one asked for, after each wait.
     function wanted() {
       return getRoute().id === itemId;
@@ -7131,7 +7212,7 @@
     if (listId !== null && wanted()) {
       var opening = { list: listId, from: currentListId };
       openingIn = opening;
-      var read = chooseList(listId).finally(function () {
+      var read = chooseList(listId, byAddress).finally(function () {
         if (openingIn === opening) openingIn = null;
       });
       // As the server has it, or, where the server is slow to answer,
@@ -8649,8 +8730,20 @@
       });
       if (current && listPickerName) listPickerName.textContent = current.name;
     } else if (lists.length > 0) {
-      currentListId = lists[0].id;
-      if (listPickerName) listPickerName.textContent = lists[0].name;
+      // None is chosen yet: the list that is kept (the one this tab
+      // showed before it was loaded again, else the one last chosen on
+      // this device), where it is among these; else the first.
+      var kept = placeKept(CHOSEN_LIST_KEY);
+      var back = lists.find(function (l) {
+        return l.id === kept;
+      });
+      var shown = back || lists[0];
+      currentListId = shown.id;
+      // This tab's from here on, as the first list is where none was
+      // kept. A kept one that is only missing here stays kept: these
+      // can be a stored copy of the lists, older than the choice.
+      if (back || kept === null) keepPlace(CHOSEN_LIST_KEY, shown.id, true);
+      if (listPickerName) listPickerName.textContent = shown.name;
     }
 
     // Update sheet body if open
@@ -8660,9 +8753,12 @@
   }
 
   // Shows another list. Resolves once it has been read, or its stored
-  // copy is shown in place of an answer.
-  function chooseList(listId) {
+  // copy is shown in place of an answer. The list is kept as this
+  // tab's, and as the device's too unless tabOnly: one that only came
+  // with the address of a task was not chosen by the person.
+  function chooseList(listId, tabOnly) {
     currentListId = listId;
+    keepPlace(CHOSEN_LIST_KEY, listId, tabOnly);
     var chosen = cachedLists.find(function (lst) {
       return lst.id === listId;
     });
@@ -8830,6 +8926,11 @@
           body: JSON.stringify(delListFields),
         });
         showToast("List deleted");
+        // The server has deleted it: it is no place to come back to,
+        // whatever lists are read next.
+        forgetChosenList(function (kept) {
+          return kept !== listId;
+        });
         if (currentListId === listId) {
           currentListId = null;
         }
@@ -8875,6 +8976,7 @@
         listCreateInput.value = "";
         showToast("List created");
         currentListId = result.id;
+        keepPlace(CHOSEN_LIST_KEY, result.id);
         await refreshLists();
         if (listPickerName) listPickerName.textContent = name;
         renderListSheetBody(cachedLists);
@@ -8917,6 +9019,21 @@
           return lst.id === chosenBefore;
         });
       if (leaves) leaveList();
+      // A list the server no longer has for this page, deleted or made
+      // private, is not kept as the place to come back to. Only by the
+      // server's own answer: a stored copy can be older than the list.
+      // The list on screen stays kept: it may be newer than the answer
+      // and is left above where it is not.
+      if (answer.savedAt === null) {
+        forgetChosenList(function (listId) {
+          return (
+            listId === currentListId ||
+            lists.some(function (lst) {
+              return lst.id === listId;
+            })
+          );
+        });
+      }
       renderLists(lists);
       cacheListsData(lists);
       if (answer.savedAt === null) forgetListsNotIn(lists);
@@ -8944,6 +9061,9 @@
   function leaveList() {
     var forTask = openingIn !== null && openingIn.list === currentListId;
     currentListId = forTask ? openingIn.from : null;
+    // The list gone back to is this tab's again. The one left is
+    // forgotten where it was kept (refreshLists).
+    if (currentListId) keepPlace(CHOSEN_LIST_KEY, currentListId, true);
     if (listPickerName) listPickerName.textContent = "No lists";
     closeContextMenu();
     if (detailSheet && !detailSheet.classList.contains("hidden")) {

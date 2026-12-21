@@ -89,6 +89,18 @@ function page(options) {
   env.nothing = element();
   env.input = { value: "" };
   env.location = { hash: "#/" };
+  // The tab's store and the device's, as far as a list is kept in them.
+  const store = () => {
+    const kept = {};
+    return {
+      kept: kept,
+      setItem: (key, value) => {
+        kept[key] = value;
+      },
+    };
+  };
+  env.tab = store();
+  env.device = store();
   env.items = (id) => env.lists[id].items.map((item) => ({ id: item }));
   env.read = (id) => {
     if (!env.slow) return Promise.resolve();
@@ -107,6 +119,12 @@ function page(options) {
     "env",
     [
       "var currentListId = 'home';",
+      // The list a task brings with it is kept (chosen_list.test.js).
+      "var CHOSEN_LIST_KEY = 'pytodo_chosen_list';",
+      "var PLACE_STORES = ['sessionStorage', 'localStorage'];",
+      "var window = { sessionStorage: env.tab, localStorage: env.device };",
+      functionText("keepPlace"),
+      "var tappedTask = null;",
       "var appReady = !env.starting;",
       "var location = env.location;",
       "var cachedLists = Object.keys(env.lists).map(function (id) { return { id: id, name: env.lists[id].name }; });",
@@ -167,6 +185,10 @@ function page(options) {
       "return {",
       "  env: env,",
       "  go: function (hash) { location.hash = hash; onRouteChange(); },",
+      // As a tap on a task's card does it.
+      "  tap: function (id) { tappedTask = id; location.hash = '#/item/' + id; onRouteChange(); },",
+      "  tapWithout: function (id) { tappedTask = id; },",
+      "  tapped: function () { return tappedTask; },",
       "  search: function (text) { env.input.value = text; return doSearch(); },",
       "  choose: chooseList,",
       "  dropList: function (id) { cachedLists = cachedLists.filter(function (lst) { return lst.id !== id; }); },",
@@ -194,6 +216,82 @@ test("a task the search found in another list opens, in its list", async () => {
   assert.deepEqual(made.env.toasts, []);
   // The search knew the list: no stored copy is read for it.
   assert.deepEqual(made.env.calls, []);
+});
+
+// --- Which list is kept as the place to come back to (#140) ---
+
+const keptList = (made) => [
+  made.env.tab.kept.pytodo_chosen_list,
+  made.env.device.kept.pytodo_chosen_list,
+];
+
+test("a task tapped in the page brings its list for the tab and the device", async () => {
+  const made = page();
+  await made.search("g1");
+  made.tap("g1");
+  await settled();
+  assert.equal(made.list(), "garden");
+  assert.deepEqual(keptList(made), ["garden", "garden"]);
+});
+
+test("a task opened by its address brings its list for the tab only", async () => {
+  // At the start of a page, from a link, or with Back: found by the
+  // search before or by the stored copies, the list was not chosen.
+  for (const searched of [true, false]) {
+    const made = page({ stored: { garden: ["g1"] } });
+    if (searched) await made.search("g1");
+    made.go("#/item/g1");
+    await settled();
+    assert.equal(made.list(), "garden");
+    assert.deepEqual(keptList(made), ["garden", undefined]);
+  }
+});
+
+test("a tap counts for the address it made, and for no later one", async () => {
+  const made = page({ stored: { garden: ["g1"] } });
+  made.tap("h2");
+  assert.equal(made.tapped(), null);
+  await settled();
+  assert.equal(made.env.opened, "h2");
+  // A task of the chosen list chooses none.
+  assert.deepEqual(keptList(made), [undefined, undefined]);
+  made.go("#/item/g1");
+  await settled();
+  assert.deepEqual(keptList(made), ["garden", undefined]);
+});
+
+test("a tap on one task does not make another task's list the device's", async () => {
+  const made = page({ stored: { garden: ["g1"], work: ["w1"] } });
+  // The address changes to another task than the one tapped, as it
+  // can where two changes come close together.
+  made.tapWithout("g1");
+  made.go("#/item/w1");
+  await settled();
+  assert.equal(made.list(), "work");
+  assert.deepEqual(keptList(made), ["work", undefined]);
+});
+
+test("a list left for the one before it: that one is the tab's again", async () => {
+  const made = page({ stored: { garden: ["g1"] } });
+  made.choose("work");
+  await settled();
+  assert.deepEqual(keptList(made), ["work", "work"]);
+  made.env.refused = "garden";
+  made.go("#/item/g1");
+  await settled();
+  assert.equal(made.list(), "work");
+  assert.deepEqual(keptList(made), ["work", "work"]);
+});
+
+test("going back makes no choice for the device", async () => {
+  // On the first list, which nobody chose: the tab's again, and the
+  // device still has no choice of its own.
+  const made = page({ stored: { garden: ["g1"] } });
+  made.env.refused = "garden";
+  made.go("#/item/g1");
+  await settled();
+  assert.equal(made.list(), "home");
+  assert.deepEqual(keptList(made), ["home", undefined]);
 });
 
 test("a task of the chosen list opens as before", async () => {

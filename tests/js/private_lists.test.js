@@ -65,6 +65,25 @@ function page(options) {
     { current: "garden", view: "home", answers: [], toasts: [], calls: [] },
     options,
   );
+  // The tab's store and the device's, each with the list that was
+  // chosen in it.
+  const store = (list) => {
+    const kept = list ? { pytodo_chosen_list: list } : {};
+    return {
+      kept: kept,
+      getItem: (key) => (key in kept ? kept[key] : null),
+      setItem: (key, value) => {
+        kept[key] = value;
+      },
+      removeItem: (key) => {
+        delete kept[key];
+      },
+    };
+  };
+  env.tab = store(env.current);
+  env.device = store(
+    env.deviceList === undefined ? env.current : env.deviceList,
+  );
   env.server = { home: ["h1"], garden: ["g1", "g2"], work: ["w1"] };
   env.kept = { home: ["h1"], garden: ["g1", "g2"], work: ["w1"] };
   env.drawn = [];
@@ -181,6 +200,14 @@ function page(options) {
       "function getRoute() { return { view: env.view }; }",
       "function refreshSearch() { env.calls.push('search again'); }",
       "function refreshTrash() { env.calls.push('trash again'); }",
+      // The list that is left is no longer kept as the place to come
+      // back to, in the tab or on the device (chosen_list.test.js).
+      "var CHOSEN_LIST_KEY = 'pytodo_chosen_list';",
+      "var PLACE_STORES = ['sessionStorage', 'localStorage'];",
+      "var window = { sessionStorage: env.tab, localStorage: env.device };",
+      functionText("placeKept"),
+      functionText("keepPlace"),
+      functionText("forgetChosenList"),
       functionText("renderLists"),
       functionText("leaveList"),
       functionText("forgetListsNotIn"),
@@ -275,6 +302,107 @@ test("with no list left the page shows none, and asks again", async () => {
   assert.equal(made.list(), "work");
   assert.equal(made.listName(), "List work");
   assert.deepEqual(made.items(), ["w1"]);
+});
+
+// --- The list kept as the place to come back to (#140) ---
+
+const keptList = (made) => [
+  made.env.tab.kept.pytodo_chosen_list,
+  made.env.device.kept.pytodo_chosen_list,
+];
+
+test("the list that is left is forgotten, in the tab and on the device", async () => {
+  const made = page();
+  assert.deepEqual(keptList(made), ["garden", "garden"]);
+  delete made.env.server.garden;
+  await made.told();
+  await settled();
+  assert.equal(made.list(), "home");
+  // The first list is the tab's now; the device has no choice left.
+  assert.deepEqual(keptList(made), ["home", undefined]);
+});
+
+test("the list last chosen on the device, still there, is the one gone to", async () => {
+  const made = page({ deviceList: "work" });
+  delete made.env.server.garden;
+  await made.told();
+  await settled();
+  assert.equal(made.list(), "work");
+  assert.equal(made.listName(), "List work");
+  assert.deepEqual(keptList(made), ["work", "work"]);
+});
+
+test("a list kept on the device and gone is forgotten with another on screen", async () => {
+  const made = page({ current: "home", deviceList: "garden" });
+  delete made.env.server.garden;
+  await made.refreshLists();
+  await settled();
+  assert.equal(made.list(), "home");
+  assert.deepEqual(keptList(made), ["home", undefined]);
+});
+
+test("lists that are all there forget none", async () => {
+  const made = page({ current: "home", deviceList: "garden" });
+  await made.refreshLists();
+  await settled();
+  assert.deepEqual(keptList(made), ["home", "garden"]);
+});
+
+test("lists from the service worker's store forget no list", async () => {
+  // Without the server a stored copy is all there is, and it can be
+  // older than the choice.
+  const made = page({ current: "home", deviceList: "garden" });
+  made.env.storedLists = ["home", "work"];
+  await made.refreshLists();
+  await settled();
+  assert.deepEqual(keptList(made), ["home", "garden"]);
+});
+
+test("a page that starts on stored lists shows the kept list, and keeps it", async () => {
+  const made = page({ current: null });
+  made.env.tab.kept.pytodo_chosen_list = "garden";
+  made.env.device.kept.pytodo_chosen_list = "garden";
+  made.env.storedLists = ["home", "garden", "work"];
+  await made.refreshLists();
+  await settled();
+  assert.equal(made.list(), "garden");
+  assert.deepEqual(keptList(made), ["garden", "garden"]);
+});
+
+test("stored lists without the kept one: the first is shown, the kept one stays", async () => {
+  const made = page({ current: null });
+  made.env.tab.kept.pytodo_chosen_list = "garden";
+  made.env.device.kept.pytodo_chosen_list = "garden";
+  made.env.storedLists = ["home", "work"];
+  await made.refreshLists();
+  await settled();
+  assert.equal(made.list(), "home");
+  assert.deepEqual(keptList(made), ["garden", "garden"]);
+});
+
+test("no answer and no stored lists: nothing is forgotten", async () => {
+  const made = page({ current: null });
+  made.env.tab.kept.pytodo_chosen_list = "garden";
+  made.env.device.kept.pytodo_chosen_list = "garden";
+  made.env.silent = true;
+  await made.refreshLists();
+  await settled();
+  assert.equal(made.list(), null);
+  assert.deepEqual(keptList(made), ["garden", "garden"]);
+});
+
+test("a list made on the page stays kept while an older answer comes", async () => {
+  const made = page({ current: "home" });
+  made.env.before = async () => {
+    made.env.before = null;
+    made.choose("new");
+    made.env.tab.kept.pytodo_chosen_list = "new";
+    made.env.device.kept.pytodo_chosen_list = "new";
+  };
+  await made.refreshLists();
+  await settled();
+  assert.equal(made.list(), "new");
+  assert.deepEqual(keptList(made), ["new", "new"]);
 });
 
 // --- Where the server has not said so ---

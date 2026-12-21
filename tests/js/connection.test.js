@@ -173,6 +173,8 @@ function page(options) {
   // and the worker's stores.
   const kept = {
     pytodo_auth_token: env.token === undefined ? "token" : env.token,
+    pytodo_chosen_list: "list-2",
+    pytodo_view_mode: "board",
   };
   if (env.sweptAt !== undefined) kept.pytodo_swept_at = String(env.sweptAt);
   env.pinInput = { value: env.pin || "", focus() {} };
@@ -185,6 +187,17 @@ function page(options) {
     },
     removeItem: (key) => {
       delete kept[key];
+    },
+  };
+  // The tab's own store, for the list it shows.
+  const tabs = { pytodo_chosen_list: "list-1" };
+  env.sessionStorage = {
+    getItem: (key) => (key in tabs ? tabs[key] : null),
+    setItem: (key, value) => {
+      tabs[key] = value;
+    },
+    removeItem: (key) => {
+      delete tabs[key];
     },
   };
   env.workers = ["worker"];
@@ -312,6 +325,12 @@ function page(options) {
       constantText("DATA_CACHE"),
       constantText("WORKER_FORGETS_WITHIN"),
       "var forgetting = Promise.resolve();",
+      // Which list was chosen goes with the stored data
+      // (chosen_list.test.js).
+      "var CHOSEN_LIST_KEY = 'pytodo_chosen_list';",
+      "var PLACE_STORES = ['sessionStorage', 'localStorage'];",
+      "var window = { sessionStorage: env.sessionStorage, localStorage: env.localStorage };",
+      functionText("forgetChosenList"),
       functionText("forgetStoredData"),
       functionText("workerForgets"),
       functionText("deleteDataCache"),
@@ -1285,6 +1304,29 @@ test("a start the server refuses asks for the PIN and forgets the token", async 
   await made.forgetting();
   assert.deepEqual(made.env.workers, ["worker"]);
   assert.deepEqual(made.env.stores, ["pytodo-static-1"]);
+});
+
+test("a device the server refuses forgets which list was chosen (#140)", async () => {
+  const made = page({ fetch: async () => answer({}, 401) });
+  const tab = made.env.sessionStorage;
+  const device = made.env.localStorage;
+  assert.equal(tab.getItem("pytodo_chosen_list"), "list-1");
+  assert.equal(device.getItem("pytodo_chosen_list"), "list-2");
+  await made.startPage();
+  // In the tab and on the device: the name of a list that was made
+  // private, or of a device that was removed, is not left behind.
+  assert.equal(tab.getItem("pytodo_chosen_list"), null);
+  assert.equal(device.getItem("pytodo_chosen_list"), null);
+  // The kind of view is the person's own choice, and stays.
+  assert.equal(device.getItem("pytodo_view_mode"), "board");
+});
+
+test("a refusal that is not the server's own forgets no list", async () => {
+  const marked = { "X-Pytodo-Source": "store", "X-Pytodo-Stored-At": "0" };
+  const made = page({ fetch: async () => answer(marked, 401) });
+  await made.startPage();
+  assert.equal(made.env.sessionStorage.getItem("pytodo_chosen_list"), "list-1");
+  assert.equal(made.env.localStorage.getItem("pytodo_chosen_list"), "list-2");
 });
 
 test("a start without a token asks for the PIN when the server wants one", async () => {

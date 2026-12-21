@@ -758,7 +758,8 @@ class TestCalendarViewIsRemembered:
     def test_calendars_view_is_read_from_the_browser(self):
         js = self._app()
         assert 'var CAL_VIEW_KEY = "pytodo_cal_view";' in js
-        assert "var calSubView = localStorage.getItem(CAL_VIEW_KEY);" in js
+        # The tab's own first, then the device's (#140).
+        assert "var calSubView = placeKept(CAL_VIEW_KEY);" in js
 
     def test_a_stored_value_that_is_not_a_view_gives_the_month(self):
         js = self._app()
@@ -769,7 +770,7 @@ class TestCalendarViewIsRemembered:
         js = self._app()
         start = js.index("  calTabs.forEach(function (tab) {")
         tabs = js[start : js.index("\n  });\n", start)]
-        assert "localStorage.setItem(CAL_VIEW_KEY, calSubView);" in tabs
+        assert "keepPlace(CAL_VIEW_KEY, calSubView);" in tabs
 
     def test_the_tab_of_the_view_in_use_is_marked_when_the_page_loads(self):
         """The page's markup marks the Month."""
@@ -1604,7 +1605,7 @@ class TestCalendarHourGrid:
         assert "if(r.day)_openCalendarDay(r.day);" in click
         opened = self._function("_openCalendarDay")
         assert 'calSubView = "day";' in opened
-        assert "localStorage.setItem(CAL_VIEW_KEY, calSubView);" in opened
+        assert "keepPlace(CAL_VIEW_KEY, calSubView);" in opened
         assert "renderCalendar();" in opened
 
     def test_the_page_works_no_zone_out_for_itself(self):
@@ -2051,6 +2052,10 @@ class TestServerNotReached:
     def test_a_list_made_private_is_let_go_of(self):
         """tests/js/private_lists.test.js, run under Node (#142)."""
         self._node("private_lists.test.js")
+
+    def test_a_page_loaded_again_is_where_it_was(self):
+        """tests/js/chosen_list.test.js, run under Node (#140)."""
+        self._node("chosen_list.test.js")
 
     def test_the_undo_keys_are_the_browsers_in_a_text_field(self):
         """tests/js/undo_keys.test.js, run under Node (#138)."""
