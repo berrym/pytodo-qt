@@ -2284,7 +2284,12 @@ class TestServerNotReached:
         for begun in ("renameColumn(", "setWipLimit(", "deleteColumn(", "applyPreset("):
             body = js.split("async function " + begun)[1].split("\n  }\n")[0]
             assert "if (withoutServer()) return;" in body, begun
-        assert "newName !== currentName && withoutServer()" in js
+        # A list's new name is refused only where there is one to send.
+        rename = js.split("function startRenameList(")[1].split("\n  }\n")[0]
+        assert (
+            "if (!newName || newName === currentName) return;\n      if (withoutServer()) return;"
+            in rename
+        )
         assert "if (!confirm(msg)) return;\n    if (withoutServer()) return;" in js
         # One listener refuses a press on any of them, before their own.
         assert 'document.addEventListener("click", refuseWithoutServer, true);' in js
@@ -2515,6 +2520,223 @@ class TestServerNotReached:
         assert "check-connection" not in (STATIC_DIR / "style.css").read_text()
         assert "check-connection" not in self._app()
         assert "check-connection" not in Path(api.__file__).read_text()
+
+
+# ===========================================================================
+# The arrangement of a wide window
+# ===========================================================================
+
+
+class TestWideWindow:
+    """A window of 1024 px or more has the bar at the side with the lists
+    in it, and the view beside it (#66). Narrower windows are as they
+    were. What the page's script does for it is tested in
+    tests/js/wide_window.test.js."""
+
+    WIDE = "@media (min-width: 1024px) {"
+
+    def _app(self) -> str:
+        return (STATIC_DIR / "app.js").read_text()
+
+    def _css(self) -> str:
+        return (STATIC_DIR / "style.css").read_text()
+
+    def _index(self) -> str:
+        return (STATIC_DIR / "index.html").read_text()
+
+    def _wide(self) -> str:
+        """The rules of a wide window."""
+        css = self._css()
+        assert css.count(self.WIDE) == 1
+        return css.split(self.WIDE)[1].split("\n}\n")[0]
+
+    def _rule(self, selector: str) -> str:
+        """One rule of a wide window, by its selector."""
+        wide = self._wide()
+        start = "\n  " + selector + " {\n"
+        assert wide.count(start) == 1, selector
+        return wide.split(start)[1].split("\n  }\n")[0]
+
+    def test_wide_window_under_node(self):
+        """tests/js/wide_window.test.js, run under Node (#66)."""
+        TestServerNotReached()._node("wide_window.test.js")
+
+    def test_the_script_and_the_style_sheet_begin_at_the_same_width(self):
+        assert 'var wideWindow = window.matchMedia("(min-width: 1024px)");' in self._app()
+        assert "padding-left: var(--sidebar-width);" in self._rule("#app-container")
+        assert "width: var(--sidebar-width);" in self._rule("#bottom-nav")
+        assert "  --sidebar-width: 240px;\n" in self._css()
+
+    def test_the_page_is_arranged_before_anything_is_read(self):
+        """No moment with the lists missing from the bar: the page is
+        arranged as its script ends, before the server is asked."""
+        assert self._app().endswith("  arrangePage();\n  startPage();\n})();\n")
+
+    def test_a_narrow_window_has_none_of_it(self):
+        """What the bar has at the side is not shown at the bottom, and
+        no rule outside the wide window's uses the sidebar's width."""
+        css = self._css()
+        before, _wide, after = css.partition(self.WIDE)
+        assert ".nav-add-label,\n.nav-label-wide,\n.nav-lists {\n  display: none;\n}" in before
+        rest = before + after.split("\n}\n", 1)[1]
+        assert rest.count("var(--sidebar-width)") == 0
+        assert rest.count("--sidebar-width") == 1  # where it is given its value
+
+    def test_the_lists_have_one_place_in_the_sheet_and_one_in_the_bar(self):
+        html = self._index()
+        sheet = html.split('id="list-sheet"')[1].split("<!-- Smart add sheet -->")[0]
+        panel = sheet.split('<div id="list-panel">')[1]
+        assert '<div id="list-sheet-body"></div>' in panel
+        assert 'id="list-create-input"' in panel
+        nav = html.split('<nav id="bottom-nav">')[1].split("</nav>")[0]
+        assert nav.count('id="nav-lists"') == 1
+        assert '<h2 id="nav-lists-title">Lists</h2>' in nav
+        assert 'aria-labelledby="nav-lists-title"' in nav
+        # After the bar's own buttons.
+        assert nav.index('data-view="settings"') < nav.index('id="nav-lists"')
+
+    def test_the_bar_at_the_side_has_no_home_and_says_settings(self):
+        """A list leads back to the tasks. The bottom bar keeps Home and
+        "More"."""
+        html = self._index()
+        assert '<span class="nav-label-narrow">More</span>' in html
+        assert '<span class="nav-label-wide">Settings</span>' in html
+        assert '<span class="nav-add-label">Add task</span>' in html
+        hidden = '\n  #bottom-nav .nav-btn[data-view="home"],\n  .nav-label-narrow {\n    display: none;\n  }\n'
+        assert hidden in self._wide()
+        assert "display: inline;" in self._wide().split(".nav-label-wide,\n  .nav-add-label {")[1]
+
+    def test_the_badge_in_the_bar_keeps_its_size(self):
+        """The words are larger at the side; the count of unsent changes
+        inside the icon is not a word."""
+        assert "font-size: 15px;" in self._rule("#bottom-nav .nav-btn > span")
+        assert "#bottom-nav .nav-btn span {" not in self._wide()
+
+    def test_what_is_marked_is_not_marked_by_its_tint_alone(self):
+        """The tint is about 1.2:1 against the bar. The marked view and
+        the marked list have a bar of the accent color as well, 3:1 or
+        more against the bar and against the tint."""
+        fills = TestTextOnFills()
+        mark = "box-shadow: inset 3px 0 0 var(--accent);"
+        assert mark in self._rule("#bottom-nav .nav-btn.active")
+        assert mark in self._rule(".nav-lists .list-row.active")
+        for theme, v in fills._themes().items():
+            r, g, b, _ = fills._rgba(v["accent"])
+            tint = fills._over((r, g, b, 0.15), v["bg"])
+            assert fills._contrast(tint, v["bg"]) < 3, theme
+            assert fills._contrast(v["accent"], v["bg"]) >= 3, theme
+            assert fills._contrast(v["accent"], tint) >= 3, theme
+
+    def test_the_text_of_the_bar_at_the_side_is_readable(self):
+        """4.5:1 for every text of it on every ground it stands on, in
+        both themes: plain, under the pointer, and marked."""
+        fills = TestTextOnFills()
+        css = self._css()
+        assert "color: var(--text);" in self._rule("#bottom-nav .nav-btn")
+        assert "background: var(--hover);" in self._rule("#bottom-nav .nav-btn:hover")
+        assert "color-mix(in srgb, var(--accent) 15%, transparent)" in self._rule(
+            "#bottom-nav .nav-btn.active"
+        )
+        assert "color: var(--text-secondary);" in self._rule(".nav-lists h2")
+        add = self._rule("#bottom-nav .nav-btn.add-btn")
+        assert "color: var(--on-accent);" in add
+        assert "background: var(--accent-hover);" in self._rule(
+            "#bottom-nav .nav-btn.add-btn:hover"
+        )
+        # The bar itself and the add button are of the page's ground and
+        # the accent, as at the bottom.
+        bar = css.split("\n#bottom-nav {")[1].split("\n}\n")[0]
+        assert "background: var(--bg);" in bar
+        assert "background: var(--accent);" in css.split("\n.nav-btn.add-btn {")[1].split("}")[0]
+        for theme, v in fills._themes().items():
+            r, g, b, _ = fills._rgba(v["accent"])
+            tint = fills._over((r, g, b, 0.15), v["bg"])
+            hover = fills._over(v["hover"], v["bg"])
+            pairs = {
+                "text on the bar": (v["text"], v["bg"]),
+                "text under the pointer": (v["text"], hover),
+                "text on the mark": (v["text"], tint),
+                "heading and counts on the bar": (v["text-secondary"], v["bg"]),
+                "counts and buttons under the pointer": (v["text-secondary"], hover),
+                "the add button": (v["on-accent"], v["accent"]),
+                "the add button under the pointer": (v["on-accent"], v["accent-hover"]),
+            }
+            for what, (text, ground) in pairs.items():
+                ratio = fills._contrast(text, ground)
+                assert ratio >= 4.5, (theme, what, round(ratio, 2))
+            # The bar's edge is a line that parts it from the view.
+            assert fills._contrast(v["border"], v["bg"]) >= 3, theme
+
+    def test_a_lists_buttons_are_shown_where_they_can_be_reached(self):
+        """Under the pointer and with the keyboard's focus in the row;
+        always on a screen with nothing to hover with."""
+        wide = self._wide()
+        assert "display: none;" in self._rule(".nav-lists .list-row-actions")
+        shown = (
+            "\n  .nav-lists .list-row:hover .list-row-actions,"
+            "\n  .nav-lists .list-row:focus-within .list-row-actions {\n    display: flex;\n  }\n"
+        )
+        assert shown in wide
+        touched = (
+            self._css().split("@media (min-width: 1024px) and (hover: none) {")[1].split("\n}\n")[0]
+        )
+        assert ".nav-lists .list-row-actions {\n    display: flex;\n  }" in touched
+        # A button of 32 by 36 px: above the 24 px of WCAG 2.5.8.
+        assert "width: 32px;" in self._rule(".nav-lists .list-action-btn")
+
+    def test_a_lists_name_is_a_button_that_looks_as_the_name_did(self):
+        """And one that the hidden attribute hides while the list is
+        renamed, which `display: block` alone would undo."""
+        css = self._css()
+        name = css.split("\n.list-row-name {")[1].split("\n}\n")[0]
+        for line in (
+            "display: block;",
+            "width: 100%;",
+            "padding: 0;",
+            "border: none;",
+            "background: transparent;",
+            "font-family: inherit;",
+            "line-height: inherit;",
+            "text-align: left;",
+        ):
+            assert line in name, line
+        assert "\n.list-row-name[hidden] {\n  display: none;\n}\n" in css
+        assert css.index("\n.list-row-name {") < css.index("\n.list-row-name[hidden] {")
+
+    def test_the_header_is_one_line_without_the_list_button(self):
+        assert "display: flex;" in self._rule("#header")
+        assert "margin-bottom: 0;" in self._rule(".header-top")
+        assert "display: none;" in self._rule(".list-picker-btn")
+
+    def test_lines_of_text_keep_to_a_reading_width_at_the_left(self):
+        """The list, the search and the settings; the board and the
+        calendar have the whole view."""
+        wide = self._wide()
+        assert "  --reading-width: 860px;\n" in self._css()
+        views = "\n  #list-view,\n  #view-search,\n  #view-settings {\n    max-width: var(--reading-width);\n  }\n"
+        assert views in wide
+        # Not centered as in a tablet's window: a row stays where it is
+        # when a panel opens beside it.
+        rows = "\n  #items-container,\n  #search-note,\n  #search-results {\n    max-width: none;\n    margin: 0;\n  }\n"
+        assert rows in wide
+        assert "#board-view" not in wide
+        assert "#calendar-view" not in wide
+
+    def test_nothing_of_the_view_leaves_room_for_a_bar_at_the_bottom(self):
+        """The room under the view, a board column's height and the
+        place of a notice counted the bottom bar's height in."""
+        wide = self._wide()
+        assert "--nav-height" not in wide
+        assert "padding-bottom: 24px;" in self._rule("#main")
+        assert "max-height: calc(100dvh - 140px);" in self._rule(".board-column")
+        toast = self._rule("#toast-container")
+        assert "bottom: calc(var(--safe-bottom) + 16px);" in toast
+        # In the middle of the view, not of the window.
+        assert "left: calc(var(--sidebar-width) + (100% - var(--sidebar-width)) / 2);" in toast
+
+    def test_the_install_banner_is_for_a_screen_that_is_touched(self):
+        banner = self._app().split("function showInstallBanner() {")[1].split("\n  }\n")[0]
+        assert 'window.matchMedia("(hover: none) and (pointer: coarse)").matches' in banner
 
 
 # ===========================================================================

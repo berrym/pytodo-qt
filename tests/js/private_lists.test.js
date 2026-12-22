@@ -181,6 +181,14 @@ function page(options) {
       "var storedCopies = env.copies === undefined ? { home: {}, garden: {}, work: {} } : env.copies;",
       "var listPickerName = { textContent: 'List ' + env.current };",
       "var listSheet = null;",
+      // The header's title and the mark among the lists follow the
+      // chosen list (wide_window.test.js). Here the window is narrow
+      // and neither is on the page.
+      "var wideWindow = { matches: false }, headerTitle = null, listSheetBody = null;",
+      functionText("shownView"),
+      functionText("showHeaderTitle"),
+      functionText("markChosenList"),
+      functionText("nameChosenList"),
       "var detailSheet = { classList: { contains: function () { return env.open !== 'task'; } } };",
       "function closeDetailSheet() { env.open = null; }",
       "function closeContextMenu() { if (env.open === 'menu') env.open = null; }",

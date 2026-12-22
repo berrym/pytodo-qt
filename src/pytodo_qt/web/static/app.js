@@ -249,6 +249,10 @@
   var versionText = document.getElementById("version-text");
   var toastContainer = document.getElementById("toast-container");
   var bottomNav = document.getElementById("bottom-nav");
+  var navLists = document.getElementById("nav-lists");
+  var listPanel = document.getElementById("list-panel");
+  // A window wide enough for the lists to stand beside the view (#66).
+  var wideWindow = window.matchMedia("(min-width: 1024px)");
   var undoBtn = document.getElementById("undo-btn");
   var redoBtn = document.getElementById("redo-btn");
 
@@ -596,7 +600,7 @@
     if (itemsContainer) itemsContainer.innerHTML = "";
     if (boardContainer) boardContainer.innerHTML = "";
     if (calContainer) calContainer.innerHTML = "";
-    if (listPickerName) listPickerName.textContent = "Loading...";
+    nameChosenList("Loading...");
   }
 
   // ====================================================================
@@ -2265,10 +2269,8 @@
       viewToggle.classList.toggle("hidden", activeView !== "home");
     }
 
-    // Update header title
-    var titles = { home: "PyTodo-Qt", search: "Search", settings: "Settings" };
-    if (headerTitle)
-      headerTitle.textContent = titles[activeView] || "PyTodo-Qt";
+    showHeaderTitle();
+    markChosenList();
 
     // Trigger view-specific actions
     if (activeView === "search") refreshSearch();
@@ -2278,6 +2280,83 @@
   }
 
   window.addEventListener("hashchange", onRouteChange);
+
+  // ====================================================================
+  // The arrangement of a wide window (#66)
+  // ====================================================================
+
+  // The view the address is of. A task opens over the home view.
+  function shownView() {
+    var view = getRoute().view;
+    return view === "item" ? "home" : view;
+  }
+
+  // The header names the view. In a wide window the home view is named
+  // by its list: the button that names it in a narrow one is not there.
+  function showHeaderTitle() {
+    if (!headerTitle) return;
+    var view = shownView();
+    var titles = { home: "PyTodo-Qt", search: "Search", settings: "Settings" };
+    var title = titles[view] || "PyTodo-Qt";
+    if (view === "home" && wideWindow.matches) {
+      var chosen = cachedLists.find(function (lst) {
+        return lst.id === currentListId;
+      });
+      if (chosen) title = chosen.name;
+    }
+    headerTitle.textContent = title;
+  }
+
+  // Marks the list on screen among the lists. In a wide window none is
+  // marked beside Search or Settings: the view is of no one list there.
+  function markChosenList() {
+    if (!listSheetBody) return;
+    var shown = !wideWindow.matches || shownView() === "home";
+    listSheetBody.querySelectorAll(".list-row").forEach(function (row) {
+      var chosen = shown && row.dataset.listId === currentListId;
+      row.classList.toggle("active", chosen);
+      var name = row.querySelector(".list-row-name");
+      if (!name) return;
+      if (chosen) name.setAttribute("aria-current", "true");
+      else name.removeAttribute("aria-current");
+    });
+  }
+
+  // The words on the list button, and what follows the chosen list
+  // with them: the header's title and the mark among the lists.
+  function nameChosenList(text) {
+    if (listPickerName) listPickerName.textContent = text;
+    showHeaderTitle();
+    markChosenList();
+  }
+
+  // Puts the lists and the bar where the window's width has them. In a
+  // wide window the bar stands at the side with the lists in it, and
+  // comes first in the page, for Tab and a screen reader as for the
+  // eye. In a narrow one it is at the bottom and last, and the lists
+  // are in their sheet.
+  function arrangePage() {
+    if (!bottomNav || !navLists || !listPanel || !listSheet) return;
+    var container = bottomNav.parentElement;
+    if (wideWindow.matches) {
+      releaseFocusTrap(listSheet);
+      listSheet.classList.remove("closing");
+      listSheet.classList.add("hidden");
+      navLists.appendChild(listPanel);
+      container.insertBefore(bottomNav, container.firstChild);
+      renderListSheetBody(cachedLists);
+    } else {
+      listSheet.querySelector(".sheet-content").appendChild(listPanel);
+      container.appendChild(bottomNav);
+    }
+    showHeaderTitle();
+    markChosenList();
+  }
+
+  wideWindow.addEventListener("change", function () {
+    arrangePage();
+    _fitCalendar();
+  });
 
   // ====================================================================
   // View mode toggle (list <-> board)
@@ -5350,7 +5429,12 @@
   // The height between the top of an element and the bottom bar.
   function _roomAboveBottomBar(el) {
     var nav = document.getElementById("bottom-nav");
-    var bottom = nav ? nav.getBoundingClientRect().top : window.innerHeight;
+    // In a wide window the bar is at the side: the room ends with the
+    // window.
+    var bottom =
+      nav && !wideWindow.matches
+        ? nav.getBoundingClientRect().top
+        : window.innerHeight;
     return Math.floor(bottom - el.getBoundingClientRect().top - 8);
   }
 
@@ -9087,7 +9171,7 @@
       var current = lists.find(function (l) {
         return l.id === currentListId;
       });
-      if (current && listPickerName) listPickerName.textContent = current.name;
+      if (current) nameChosenList(current.name);
     } else if (lists.length > 0) {
       // None is chosen yet: the list that is kept (the one this tab
       // showed before it was loaded again, else the one last chosen on
@@ -9102,11 +9186,15 @@
       // kept. A kept one that is only missing here stays kept: these
       // can be a stored copy of the lists, older than the choice.
       if (back || kept === null) keepPlace(CHOSEN_LIST_KEY, shown.id, true);
-      if (listPickerName) listPickerName.textContent = shown.name;
+      nameChosenList(shown.name);
     }
 
-    // Update sheet body if open
-    if (listSheet && !listSheet.classList.contains("hidden")) {
+    // Draw the lists where they are on screen: always at the side of a
+    // wide window, in a narrow one while their sheet is open.
+    if (
+      wideWindow.matches ||
+      (listSheet && !listSheet.classList.contains("hidden"))
+    ) {
       renderListSheetBody(lists);
     }
   }
@@ -9122,11 +9210,34 @@
       return lst.id === listId;
     });
     if (chosen && listPickerName) listPickerName.textContent = chosen.name;
+    showHeaderTitle();
+    markChosenList();
     return refreshCurrentList();
+  }
+
+  // The lists changed while one of them was being renamed: they are
+  // drawn once the name field is gone.
+  var listsDrawWaits = false;
+
+  // Which control among the lists has the keyboard's focus: the list
+  // and the control's class, or null.
+  function focusedListControl() {
+    var el = document.activeElement;
+    var row = el && el.closest ? el.closest(".list-row") : null;
+    if (!row) return null;
+    return { listId: row.dataset.listId, control: el.className };
   }
 
   function renderListSheetBody(lists) {
     if (!listSheetBody) return;
+    // A name being typed is not drawn over. At the side the lists are
+    // always on screen, and any change to one of them draws them.
+    if (listSheetBody.querySelector(".list-rename-input")) {
+      listsDrawWaits = true;
+      return;
+    }
+    listsDrawWaits = false;
+    var focused = focusedListControl();
     listSheetBody.innerHTML = "";
     // Another list can be chosen without the server; the lists
     // themselves cannot be changed.
@@ -9137,16 +9248,27 @@
     );
     lists.forEach(function (lst) {
       var row = document.createElement("div");
-      row.className = "list-row" + (lst.id === currentListId ? " active" : "");
+      row.className = "list-row";
+      row.dataset.listId = lst.id;
 
       var info = document.createElement("div");
       info.className = "list-row-info";
-      info.addEventListener("click", function () {
-        closeListSheet();
+      info.addEventListener("click", function (e) {
+        // A click in the name field places the caret there.
+        if (e.target.closest(".list-rename-input")) return;
+        if (wideWindow.matches) {
+          // Beside Search or Settings a list leads back to the tasks.
+          if (shownView() !== "home") navigateTo("home");
+        } else {
+          closeListSheet();
+        }
         chooseList(lst.id);
       });
 
-      var name = document.createElement("div");
+      // The name is the button that shows the list, for the keyboard
+      // and a screen reader. A click anywhere on the row does the same.
+      var name = document.createElement("button");
+      name.type = "button";
       name.className = "list-row-name";
       name.textContent = lst.name;
       info.appendChild(name);
@@ -9172,6 +9294,7 @@
       var renameBtn = document.createElement("button");
       renameBtn.className = "list-action-btn";
       renameBtn.title = "Rename";
+      renameBtn.setAttribute("aria-label", "Rename " + lst.name);
       renameBtn.innerHTML = "&#9998;";
       needsServer(renameBtn);
       renameBtn.addEventListener("click", function (e) {
@@ -9183,6 +9306,7 @@
       var deleteBtn = document.createElement("button");
       deleteBtn.className = "list-action-btn danger";
       deleteBtn.title = "Delete";
+      deleteBtn.setAttribute("aria-label", "Delete " + lst.name);
       deleteBtn.innerHTML = "&times;";
       needsServer(deleteBtn);
       deleteBtn.addEventListener("click", function (e) {
@@ -9194,6 +9318,23 @@
       row.appendChild(actions);
       listSheetBody.appendChild(row);
     });
+    markChosenList();
+    // The keyboard's focus is on the same control of the same list as
+    // before. A row's buttons can take it once the row has it: at the
+    // side they are shown only then.
+    if (focused) {
+      var again = Array.prototype.find.call(
+        listSheetBody.querySelectorAll(".list-row"),
+        function (row) {
+          return row.dataset.listId === focused.listId;
+        },
+      );
+      if (again) {
+        again.querySelector(".list-row-name").focus();
+        var control = again.getElementsByClassName(focused.control)[0];
+        if (control) control.focus();
+      }
+    }
   }
 
   function openListSheet() {
@@ -9212,55 +9353,73 @@
     input.type = "text";
     input.className = "list-rename-input";
     input.value = currentName;
-    nameEl.textContent = "";
-    nameEl.appendChild(input);
+    input.setAttribute("aria-label", "New name for " + currentName);
+    // The field stands in the name's place, not inside it: the name is
+    // a button.
+    nameEl.hidden = true;
+    nameEl.parentElement.insertBefore(input, nameEl);
     input.focus();
     input.select();
 
-    async function commitRename() {
+    // The field has been left, by a key or by the focus going
+    // elsewhere. Taking it out of the page can itself send the focus
+    // elsewhere: that is no second leaving.
+    var left = false;
+
+    // The name is back in the field's place. Left with a key, the name
+    // has the keyboard's focus again; a click elsewhere keeps what it
+    // clicked. Lists that changed meanwhile are drawn now.
+    function leaveField(byKey) {
+      left = true;
+      input.remove();
+      nameEl.hidden = false;
+      if (byKey) nameEl.focus();
+      if (listsDrawWaits) renderListSheetBody(cachedLists);
+    }
+
+    async function commitRename(byKey) {
+      if (left) return;
       var newName = input.value.trim();
-      if (newName && newName !== currentName && withoutServer()) {
+      leaveField(byKey);
+      if (!newName || newName === currentName) return;
+      if (withoutServer()) return;
+      var renameFields = { name: newName };
+      var renameUa = getListUpdatedAt(listId);
+      if (renameUa !== undefined) renameFields.updated_at = renameUa;
+      // The new name is on screen while the server is asked.
+      nameEl.textContent = newName;
+      try {
+        await serverOnly("/lists/" + listId, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(renameFields),
+        });
+        showToast("List renamed");
+        await refreshLists();
+        renderListSheetBody(cachedLists);
+      } catch (e) {
         nameEl.textContent = currentName;
-      } else if (newName && newName !== currentName) {
-        var renameFields = { name: newName };
-        var renameUa = getListUpdatedAt(listId);
-        if (renameUa !== undefined) renameFields.updated_at = renameUa;
-        try {
-          await serverOnly("/lists/" + listId, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(renameFields),
-          });
-          showToast("List renamed");
+        if (e.status === 409) {
+          showToast("List was modified \u2014 refreshing");
           await refreshLists();
           renderListSheetBody(cachedLists);
-        } catch (e) {
-          if (e.status === 409) {
-            showToast("List was modified \u2014 refreshing");
-            await refreshLists();
-            renderListSheetBody(cachedLists);
-            nameEl.textContent = e.body.current
-              ? e.body.current.name
-              : currentName;
-          } else {
-            if (!e.noAnswer) showToast("Failed to rename list");
-            nameEl.textContent = currentName;
-          }
+        } else if (!e.noAnswer) {
+          showToast("Failed to rename list");
         }
-      } else {
-        nameEl.textContent = currentName;
       }
     }
 
-    input.addEventListener("blur", commitRename);
+    input.addEventListener("blur", function () {
+      commitRename(false);
+    });
     input.addEventListener("keydown", function (e) {
       if (e.key === "Enter") {
         e.preventDefault();
-        input.blur();
+        commitRename(true);
       }
-      if (e.key === "Escape") {
-        nameEl.textContent = currentName;
-      }
+      // The name stays as it was. In a narrow window the same key
+      // closes the sheet the lists are in.
+      if (e.key === "Escape" && !left) leaveField(true);
     });
   }
 
@@ -9297,7 +9456,7 @@
         renderListSheetBody(cachedLists);
         if (!currentListId && cachedLists.length > 0) {
           currentListId = cachedLists[0].id;
-          if (listPickerName) listPickerName.textContent = cachedLists[0].name;
+          nameChosenList(cachedLists[0].name);
         }
         refreshCurrentList();
       } catch (e) {
@@ -9337,8 +9496,11 @@
         currentListId = result.id;
         keepPlace(CHOSEN_LIST_KEY, result.id);
         await refreshLists();
-        if (listPickerName) listPickerName.textContent = name;
+        nameChosenList(name);
         renderListSheetBody(cachedLists);
+        // Made beside Search or Settings of a wide window, the new
+        // list is shown as any list chosen there is.
+        if (wideWindow.matches && shownView() !== "home") navigateTo("home");
         refreshCurrentList();
       } catch (e) {
         if (!e.noAnswer) showToast(e.message || "Failed to create list");
@@ -9423,7 +9585,7 @@
     // The list gone back to is this tab's again. The one left is
     // forgotten where it was kept (refreshLists).
     if (currentListId) keepPlace(CHOSEN_LIST_KEY, currentListId, true);
-    if (listPickerName) listPickerName.textContent = "No lists";
+    nameChosenList("No lists");
     closeContextMenu();
     if (detailSheet && !detailSheet.classList.contains("hidden")) {
       closeDetailSheet();
@@ -9938,6 +10100,10 @@
     if (!installBanner) return;
     if (window.matchMedia("(display-mode: standalone)").matches) return;
     if (localStorage.getItem(INSTALL_DISMISSED_KEY)) return;
+    // "Add to Home Screen" is what a phone or a tablet has: a screen
+    // that is touched, with no pointer to hover with.
+    if (!window.matchMedia("(hover: none) and (pointer: coarse)").matches)
+      return;
     installBanner.classList.remove("hidden");
   }
 
@@ -10329,5 +10495,6 @@
     // worker makes up when it has none: the page, in each case.
     init();
   }
+  arrangePage();
   startPage();
 })();

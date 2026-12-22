@@ -151,6 +151,14 @@ function page(options) {
       "function closeContextMenu() {}",
       "function closeDetailSheet() { env.calls.push('closed'); detailSheet.classList.add('hidden'); }",
       "var openingIn = null;",
+      // The header's title and the mark among the lists follow the
+      // chosen list (wide_window.test.js). Here the window is narrow
+      // and neither is on the page.
+      "var wideWindow = { matches: false }, listSheetBody = null;",
+      functionText("shownView"),
+      functionText("showHeaderTitle"),
+      functionText("markChosenList"),
+      functionText("nameChosenList"),
       functionText("leaveList"),
       functionText("getRoute"),
       functionText("chooseList"),

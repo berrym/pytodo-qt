@@ -431,17 +431,28 @@
               &times;
             </button>
           </div>
-          <div id="list-sheet-body"></div>
-          <div class="list-create-row">
-            <input
-              type="text"
-              id="list-create-input"
-              placeholder="New list name..."
-              autocomplete="off"
-            />
-            <button type="button" id="list-create-btn" class="btn-small">
-              +
-            </button>
+          <!-- The lists and the row that makes one. The page's script
+               has them here in a narrow window and in the bar at the
+               side of a wide one. -->
+          <div id="list-panel">
+            <div id="list-sheet-body"></div>
+            <div class="list-create-row">
+              <input
+                type="text"
+                id="list-create-input"
+                placeholder="New list name..."
+                aria-label="Name of a new list"
+                autocomplete="off"
+              />
+              <button
+                type="button"
+                id="list-create-btn"
+                class="btn-small"
+                aria-label="Add the list"
+              >
+                +
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -623,6 +634,7 @@
             <line x1="12" y1="5" x2="12" y2="19" />
             <line x1="5" y1="12" x2="19" y2="12" />
           </svg>
+          <span class="nav-add-label">Add task</span>
         </button>
         <button class="nav-btn" data-view="search" aria-label="Search">
           <svg
@@ -655,8 +667,18 @@
             </svg>
             <span id="nav-pending-badge" class="nav-badge hidden">0</span>
           </span>
-          <span>More</span>
+          <span class="nav-label-narrow">More</span>
+          <span class="nav-label-wide">Settings</span>
         </button>
+        <!-- In a wide window the bar is at the side and the lists are
+             in it. -->
+        <section
+          id="nav-lists"
+          class="nav-lists"
+          aria-labelledby="nav-lists-title"
+        >
+          <h2 id="nav-lists-title">Lists</h2>
+        </section>
       </nav>
     </div>
     <!-- /app-container -->

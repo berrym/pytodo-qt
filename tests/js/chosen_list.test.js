@@ -114,6 +114,14 @@ function page(options) {
       "var fingerprint = JSON.stringify;",
       "var listPickerName = { textContent: '' };",
       "var listSheet = null;",
+      // The header's title and the mark among the lists follow the
+      // chosen list (wide_window.test.js). Here the window is narrow
+      // and neither is on the page.
+      "var wideWindow = { matches: false }, headerTitle = null, listSheetBody = null;",
+      functionText("shownView"),
+      functionText("showHeaderTitle"),
+      functionText("markChosenList"),
+      functionText("nameChosenList"),
       functionText("renderLists"),
       "function refreshCurrentList() { env.read = currentListId; return Promise.resolve(); }",
       functionText("chooseList"),

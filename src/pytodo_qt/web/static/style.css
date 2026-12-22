@@ -68,6 +68,10 @@
   --shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
   --shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.12);
   --nav-height: 56px;
+  /* In a window of 1024px or more the bar stands at the side, this
+     wide, and a view of lines of text is no wider than a line reads. */
+  --sidebar-width: 240px;
+  --reading-width: 860px;
   --header-height: auto;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-top: env(safe-area-inset-top, 0px);
@@ -450,13 +454,29 @@ body {
   min-width: 0;
 }
 
+/* The name is a button, so that the keyboard reaches a list. It looks
+   as the plain name did. */
 .list-row-name {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
   font-size: 15px;
   font-weight: 500;
+  line-height: inherit;
+  text-align: left;
   color: var(--text);
+  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* While the list is renamed, the field is in the name's place. */
+.list-row-name[hidden] {
+  display: none;
 }
 
 .list-row-stats {
@@ -2591,6 +2611,14 @@ body {
   text-align: center;
 }
 
+/* What the bar has only at the side of a wide window: words on the
+   add button, "Settings" for "More", and the lists. */
+.nav-add-label,
+.nav-label-wide,
+.nav-lists {
+  display: none;
+}
+
 /* ============================================================
    Responsive: tablet (600px+)
    ============================================================ */
@@ -2619,11 +2647,210 @@ body {
    Responsive: desktop (1024px+)
    ============================================================ */
 
+/* The bar stands at the side with the lists in it, and the view has
+   the rest of the window (#66). The page's script puts the lists
+   there and the bar first in the page (arrangePage in app.js). */
+
 @media (min-width: 1024px) {
+  #app-container {
+    padding-left: var(--sidebar-width);
+  }
+
+  /* -- The bar at the side -- */
+
+  #bottom-nav {
+    top: 0;
+    right: auto;
+    width: var(--sidebar-width);
+    height: auto;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 2px;
+    padding: calc(12px + var(--safe-top)) 8px calc(12px + var(--safe-bottom));
+    border-top: none;
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+  }
+
+  #bottom-nav .nav-btn {
+    flex: none;
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    color: var(--text);
+  }
+
+  /* Not the badge inside the icon: it keeps its own size. */
+  #bottom-nav .nav-btn > span {
+    font-size: 15px;
+  }
+
+  #bottom-nav .nav-btn:hover {
+    background: var(--hover);
+  }
+
+  /* The view on screen. Its tint alone is 1.2:1 against the bar, so
+     it has a bar of the accent color and heavier words as well. */
+  #bottom-nav .nav-btn.active {
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+    box-shadow: inset 3px 0 0 var(--accent);
+    font-weight: 600;
+  }
+
+  /* A list leads back to the tasks; "More" is "Settings" here. */
+  #bottom-nav .nav-btn[data-view="home"],
+  .nav-label-narrow {
+    display: none;
+  }
+
+  .nav-label-wide,
+  .nav-add-label {
+    display: inline;
+  }
+
+  #bottom-nav .nav-btn.add-btn {
+    order: -1;
+    width: auto;
+    height: 44px;
+    margin: 0 0 10px;
+    border-radius: var(--radius);
+    justify-content: center;
+    gap: 8px;
+    color: var(--on-accent);
+    font-weight: 600;
+    box-shadow: none;
+  }
+
+  #bottom-nav .nav-btn.add-btn:hover {
+    background: var(--accent-hover);
+    transform: none;
+  }
+
+  #bottom-nav .nav-btn.add-btn svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* -- The lists in it -- */
+
+  .nav-lists {
+    display: block;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .nav-lists h2 {
+    padding: 4px 12px 6px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+  }
+
+  .nav-lists .list-row {
+    min-height: 48px;
+    padding: 6px 4px 6px 12px;
+  }
+
+  .nav-lists .list-row.active {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  .nav-lists .list-row-stats {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* A list's buttons are shown under the pointer and while the row
+     has the keyboard's focus: always there, they would cut the counts
+     short. */
+  .nav-lists .list-row-actions {
+    display: none;
+    gap: 0;
+  }
+
+  .nav-lists .list-row:hover .list-row-actions,
+  .nav-lists .list-row:focus-within .list-row-actions {
+    display: flex;
+  }
+
+  .nav-lists .list-action-btn {
+    width: 32px;
+  }
+
+  .nav-lists .list-create-row {
+    margin-top: 8px;
+    padding: 10px 4px 0;
+  }
+
+  .nav-lists .list-create-row input {
+    min-width: 0;
+  }
+
+  /* -- The header: one line, named by the list -- */
+
+  #header {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: calc(10px + var(--safe-top)) 16px 10px;
+  }
+
+  .header-top {
+    flex: 1;
+    min-width: 0;
+    margin-bottom: 0;
+    gap: 16px;
+  }
+
+  .list-picker-btn {
+    display: none;
+  }
+
+  /* -- The view -- */
+
+  #main {
+    padding-bottom: 24px;
+  }
+
+  /* At the left, where they stay when a panel opens at the right. */
+  #items-container,
+  #search-note,
+  #search-results {
+    max-width: none;
+    margin: 0;
+  }
+
+  #list-view,
+  #view-search,
+  #view-settings {
+    max-width: var(--reading-width);
+  }
+
   .board-column {
     flex: 1;
     min-width: 280px;
     max-width: 400px;
+    max-height: calc(100dvh - 140px);
+  }
+
+  #toast-container {
+    left: calc(var(--sidebar-width) + (100% - var(--sidebar-width)) / 2);
+    bottom: calc(var(--safe-bottom) + 16px);
+  }
+}
+
+/* A screen that is touched has nothing to hover with: a list's
+   buttons are always there. */
+@media (min-width: 1024px) and (hover: none) {
+  .nav-lists .list-row-actions {
+    display: flex;
   }
 }
 
