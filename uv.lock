@@ -4,11 +4,11 @@ requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'))",
+    "(python_full_version >= '3.15' and platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin') or (python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
     "platform_machine == 'x86_64' and sys_platform == 'darwin'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version < '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'))",
+    "(python_full_version < '3.15' and platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin') or (python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
     "platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
     "platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
     "(platform_machine != 'x86_64' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin') or (platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
@@ -403,10 +403,10 @@ source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'))",
+    "(python_full_version >= '3.15' and platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin') or (python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version < '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'))",
+    "(python_full_version < '3.15' and platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin') or (python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
     "platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
     "platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
     "(platform_machine != 'x86_64' and platform_python_implementation == 'PyPy' and sys_platform == 'darwin') or (platform_python_implementation == 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32')",
@@ -1389,20 +1389,20 @@ wheels = [
 
 [[package]]
 name = "pyqt6-sip"
-version = "13.13.1"
+version = "13.13.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/03/da/164fe6759acbd04c4523a9471c4d11f4b3c744182cb7bbd87faf249ce172/pyqt6_sip-13.13.1.tar.gz", hash = "sha256:83c3c9cb93b6c631af7048084fb0f234b610a01edbf9b2b44c4ee4bda4197efe", size = 95283, upload-time = "2026-11-11T12:33:32.625Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b3/7d/a0793b5d2c3554f2b746c8d48af9eefe8fcb97ed5f6c77f9aa66073eb601/pyqt6_sip-13.13.2.tar.gz", hash = "sha256:a71f0dee08c8a89399bb7c1573de04a54a8c72eeef14cc21385b8a3c11976efa", size = 95327, upload-time = "2026-12-18T16:59:47.733Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a3/e0/0de87b831245dc88223a88f37ceb2eaf911d7212f6e471b118f571ffe3ec/pyqt6_sip-13.13.1-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:8e60f616d766142f641ebe1d5b2953271a381d1541785d348d18ea9de92014c7", size = 114221, upload-time = "2026-11-11T12:33:17.899Z" },
-    { url = "https://files.pythonhosted.org/packages/bd/cc/6bee3cf016e053fa41579518614b835723ec33746ef8022e78302a9d905a/pyqt6_sip-13.13.1-cp314-cp314-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:c3bbc6d119c581d3f90a5c3cfc97025e6ae2ccc5bfc87a2fa68fe3d72ec2e631", size = 302681, upload-time = "2026-11-11T12:33:21.246Z" },
-    { url = "https://files.pythonhosted.org/packages/5e/d1/95c6481ab4017cd4c3d50bc34401b6ae24aeade473426cc501692ff62180/pyqt6_sip-13.13.1-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:4a751c542ffb7afcc945eb824fc3fa3c3dae002c91fe5c1da86a5a567c6271b9", size = 324504, upload-time = "2026-11-11T12:33:19.236Z" },
-    { url = "https://files.pythonhosted.org/packages/29/5c/bd1a36a72c0d217ef67edc571c07ea83d9de6ad765d711530ebfca3ceec8/pyqt6_sip-13.13.1-cp314-cp314-win_amd64.whl", hash = "sha256:f2f18b1410676b6a7651862ce99d17ba56b7c113fdbae2c231b395d69f0224d3", size = 55454, upload-time = "2026-11-11T12:33:22.347Z" },
-    { url = "https://files.pythonhosted.org/packages/7a/1f/8dc9b29d7e768a87ce0f1ee65d8706a57d39427005e5290f0a23d7b4f701/pyqt6_sip-13.13.1-cp314-cp314-win_arm64.whl", hash = "sha256:e52f87f5417b0a335e6f7f8921e3611632868f956267830150b0e467674867a6", size = 49897, upload-time = "2026-11-11T12:33:23.407Z" },
-    { url = "https://files.pythonhosted.org/packages/41/dd/3b19955b81b8fe23b0a36fb98db27dee39d148f3571a21a5c9a7314992af/pyqt6_sip-13.13.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:52c10777e7eee608dca24d7ef0a8b19e675c9dca30cd4c2f962d6d17ed50ff75", size = 114562, upload-time = "2026-11-11T12:33:24.417Z" },
-    { url = "https://files.pythonhosted.org/packages/27/2e/d141b7684ae99c3e46c274247a4d08d957772cebd450808473e7334819f0/pyqt6_sip-13.13.1-cp315-cp315-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:6478e99eb2a096160987bf4e789fe81e70cf80eeb672a0fae7fedfafe33860f7", size = 305906, upload-time = "2026-11-11T12:33:27.068Z" },
-    { url = "https://files.pythonhosted.org/packages/98/a7/017fa22df33f130d9b3c2b407f471a3673a3f567b6708bd2eafc14750af1/pyqt6_sip-13.13.1-cp315-cp315-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:439404e590625a20fc64377ce07d441ae44e40b75e09570f64cc4387e665b50a", size = 328287, upload-time = "2026-11-11T12:33:25.709Z" },
-    { url = "https://files.pythonhosted.org/packages/13/3c/bce908f711be068c6cdc4b8b1d500276d2e859e4568f0107a65d14f16e29/pyqt6_sip-13.13.1-cp315-cp315-win_amd64.whl", hash = "sha256:70feff48f32a860ca41303ee9afd0a193ac0a970f5c508e052c91c6de2192583", size = 55571, upload-time = "2026-11-11T12:33:28.176Z" },
-    { url = "https://files.pythonhosted.org/packages/8a/5a/2336cb72ad8bd035d22b9697985cd8b21a725b8335b03bc6b2ddb571ae1a/pyqt6_sip-13.13.1-cp315-cp315-win_arm64.whl", hash = "sha256:fa8342720a6239112ca6e57316d5e988d6b6342424fe863b392597d68a3848ef", size = 49967, upload-time = "2026-11-11T12:33:31.492Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/39/5ae65faeefa4b0df2c2ac83ec545857f9674bf556c4d6ba6f36b6252059e/pyqt6_sip-13.13.2-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:74f021df9752270f857517aa09cebcd0b8770d6b69ecc53cf9eec5fe4abb485a", size = 114565, upload-time = "2026-12-18T16:59:35.243Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/18/ff0d14566c7930e21fdd45b652a2a632877640b1beb9652057b362a02e9a/pyqt6_sip-13.13.2-cp314-cp314-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:f5b0235589a126f51d2f40f7b33daaebd9c13ca748475c69c5d105c4e9ea2bae", size = 307005, upload-time = "2026-12-18T16:59:38.255Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/67/8e9278f4a58f1110637eaf8a212b0eb7ce51fe442aaedf23f829f6e7d28c/pyqt6_sip-13.13.2-cp314-cp314-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:51684cb3297efb3463a8e63eff06b604ac2d689a081bb3486e6ad75c86a411cd", size = 329549, upload-time = "2026-12-18T16:59:36.307Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/31/ff2980af4bcf15435a65fde29ef38b46051597a511fa07a731c65460b21a/pyqt6_sip-13.13.2-cp314-cp314-win_amd64.whl", hash = "sha256:0dc243ede269ae7786002e98a647a823ae82c64fda0948491696ab1f69ea3d9e", size = 55549, upload-time = "2026-12-18T16:59:39.219Z" },
+    { url = "https://files.pythonhosted.org/packages/fe/14/f53f864c6d43adcb8783466343c423060c8ac90cce110c89373ebf27e13e/pyqt6_sip-13.13.2-cp314-cp314-win_arm64.whl", hash = "sha256:c28e2b4a3e37472d87a192c610f0c48fb7bd6d55c035bc2dc3113b61049085ed", size = 50266, upload-time = "2026-12-18T16:59:40.454Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/5d/92eec1a5407e867a8a7c898c6ddbfb21d1694b31b39a79b234acf4fbc3f3/pyqt6_sip-13.13.2-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:3559f05fe14b714a1f1fd2c960070a1f5a41ddbb63c1a2a041461b8b878bc7e4", size = 114910, upload-time = "2026-12-18T16:59:41.289Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/a1/a10a4a1799edd2a17079850b035b977986e79e5ad078eed58673b82b6693/pyqt6_sip-13.13.2-cp315-cp315-manylinux1_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:19466c558247311419a809acba171fe946c55972991c476952039312cc643814", size = 309955, upload-time = "2026-12-18T16:59:44.846Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/57/bc43fac738f9ba76db73dd75a6b734576396463014f319194d131f1f2819/pyqt6_sip-13.13.2-cp315-cp315-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:a8a8467f10eee35b51c652e47477ad6faeb6426374c11a4beb824197c3fcc081", size = 333505, upload-time = "2026-12-18T16:59:43.092Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/b4/22d6618dc456ec8ee0f89597d5e69c38e199d575e2f3340d3cc210ecf199/pyqt6_sip-13.13.2-cp315-cp315-win_amd64.whl", hash = "sha256:4bb7e1f9c1284cd1ad90ac5fb0f2561b89eca951d980f6228e7948d29da10e6b", size = 55642, upload-time = "2026-12-18T16:59:45.981Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/60/6537cd7f6938e6eea39bdf0f92985b77905b3a0a11c43146db74ce85aa24/pyqt6_sip-13.13.2-cp315-cp315-win_arm64.whl", hash = "sha256:85259048fd03031327bcb4fffe5673c4ef4fa20ba046154db3367e89a53a97b4", size = 50346, upload-time = "2026-12-18T16:59:46.9Z" },
 ]
 
 [[package]]
