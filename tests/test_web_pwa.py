@@ -637,7 +637,10 @@ class TestPressHoldsRedraw:
         assert "if (redrawHeld()) return;" in self._function("refreshCalendar")
         # The hour grid's answer can arrive after a press has begun.
         grid = self._function("_refreshHourGrid")
-        assert grid.index("if (redrawHeld()) return;") < grid.index("_buildHourGrid(range.days);")
+        assert grid.index("if (redrawHeld()) return;") < grid.index("_replaceHourGrid(")
+        # An open task is drawn again beside them (#66).
+        sheet = self._function("followShownTask")
+        assert sheet.index("if (redrawHeld()) return;") < sheet.index("openDetailSheet(")
 
     def test_a_held_redraw_is_made_when_the_press_ends(self):
         held = self._function("redrawHeld")
@@ -649,13 +652,21 @@ class TestPressHoldsRedraw:
 
     def test_press_is_followed_from_the_window(self):
         """Before any handler of the pressed element, which may stop the
-        event; in the three views and the results of a search only."""
+        event; in the three views, the results of a search and an open
+        task only. A field of the task is left out: it stays in the page
+        whatever is drawn, and the browser's own list or calendar can
+        take the release of the press that opened it."""
         js = self._app()
-        start = js.index('  window.addEventListener(\n    "pointerdown",')
+        start = js.index('  window.addEventListener(\n    "pointerdown",\n    function (e) {')
         down = js[start : js.index("    true,\n  );", start)]
-        assert '"#list-view, #board-view, #calendar-view, #search-results",' in down
+        held = '"#list-view, #board-view, #calendar-view, #search-results, #detail-body",'
+        assert held in down
         assert "if (e.button !== 0) return;" in down
-        assert "pressHeld = true;" in down
+        assert (
+            down.index('var field = isTypedIn(e.target) || e.target.tagName === "SELECT";')
+            < down.index('if (field && e.target.closest("#detail-body")) return;')
+            < down.index("pressHeld = true;")
+        )
 
     def test_release_waits_for_its_handlers_and_for_the_click(self):
         """A redraw at the release itself would replace the row before
@@ -1001,6 +1012,7 @@ class TestCalendarWeek:
         fit_both = self._function("_fitCalendar")
         assert "_fitWeekList();" in fit_both
         assert "_fitHourGrid();" in fit_both
+        assert "_fitHourGridWidth();" in fit_both
         assert 'window.addEventListener("resize", _fitCalendar);' in js
 
     def test_calendar_is_fitted_again_when_what_is_above_it_changes_height(self):
@@ -1434,9 +1446,33 @@ class TestCalendarHourGrid:
         well, it made the Day scroll sideways on a phone."""
         body = self._function("_buildHourGrid")
         assert "width: days === 1 ? room : Math.max(room, _GRID_CANVAS_MIN_WIDTH)," in body
-        assert "parseFloat(style.paddingLeft)" in body
+        assert "var room = _hourGridRoom(wrap);" in body
+        assert "parseFloat(style.paddingLeft)" in self._function("_hourGridRoom")
         assert "_buildHourGrid(days);" in self._function("_renderHourGrid")
-        assert "_buildHourGrid(range.days);" in self._function("_refreshHourGrid")
+        assert "_buildHourGrid(days);" in self._function("_replaceHourGrid")
+        assert "_replaceHourGrid(data, range.days);" in self._function("_refreshHourGrid")
+
+    def test_a_grid_whose_room_changed_is_painted_for_it(self):
+        """A picture keeps the width it was painted for: beside an open
+        task (#66), or on a phone that is turned, most of the week had to
+        be scrolled to. It is painted again from the answer it has, with
+        no request, and not while it is out of sight."""
+        assert "hourGridShown.room = room;" in self._function("_buildHourGrid")
+        fit = self._function("_fitHourGridWidth")
+        assert (
+            fit.index("if (!wrap || !hourGridShown.data || !isOnScreen(wrap)) return;")
+            < fit.index("if (_hourGridRoom(wrap) === hourGridShown.room) return;")
+            < fit.index("_replaceHourGrid(hourGridShown.data, hourGridShown.days);")
+        )
+        assert "_fetchSegments" not in fit
+        # What is painted from is kept with every answer, and forgotten
+        # with the grid it was for.
+        first = self._function("_renderHourGrid")
+        assert first.index("hourGridShown.data = null;") < first.index("_fetchSegments(")
+        assert first.index("hourGridShown.data = data;") < first.index("_fitHourGridWidth();")
+        assert "hourGridShown.data = data;" in self._function("_refreshHourGrid")
+        # The view on screen again: its room can have changed meanwhile.
+        assert 'if (activeView === "home") _fitCalendar();' in self._function("showView")
 
     def test_hours_open_at_the_present_time_or_the_first_timed_task(self):
         """Opened at midnight, the grid showed the empty night."""
@@ -1452,9 +1488,10 @@ class TestCalendarHourGrid:
         """One drawn again after a refresh stays at the hour it was
         scrolled to."""
         assert "_openHoursAt(grid.scroll, data);" in self._function("_renderHourGrid")
-        refresh = self._function("_refreshHourGrid")
-        assert "_openHoursAt" not in refresh
-        assert "grid.scroll.scrollTop = scrolled;" in refresh
+        again = self._function("_replaceHourGrid")
+        assert "_openHoursAt" not in again
+        assert "_openHoursAt" not in self._function("_refreshHourGrid")
+        assert "grid.scroll.scrollTop = scrolled;" in again
 
     def test_canvases_have_the_screens_pixels(self):
         """With one pixel to each unit of the page, a phone's screen,
@@ -1667,7 +1704,9 @@ class TestCalendarShowsTheChosenList:
         """The grid on screen is known by its days and its list."""
         key = self._function("_hourGridKey")
         assert 'return _dayKey(startDate) + "/" + days + "/" + (currentListId || "");' in key
-        assert "range: _hourGridKey(startDate, days)," in self._function("_renderHourGrid")
+        assert "hourGridShown.range = _hourGridKey(startDate, days);" in self._function(
+            "_renderHourGrid"
+        )
         refresh = self._function("_refreshHourGrid")
         assert "var key = _hourGridKey(range.start, range.days);" in refresh
         assert refresh.index("if (key !== hourGridShown.range) {") < refresh.index(
@@ -1716,15 +1755,19 @@ class TestCalendarFollowsData:
         assert (
             grid.index("_fetchSegments(range.start, range.days)")
             < grid.index("if (answer === hourGridShown.answer) return;")
-            < grid.index("_buildHourGrid(range.days);")
+            < grid.index("_replaceHourGrid(data, range.days);")
         )
 
     def test_a_refreshed_grid_keeps_its_place_and_shows_no_loading(self):
-        grid = self._function("_refreshHourGrid")
+        """The hour, and the day where the week is moved sideways."""
+        grid = self._function("_replaceHourGrid")
         assert "var scrolled = old ? old.scrollTop : 0;" in grid
+        assert "var aside = old ? old.parentElement.scrollLeft : 0;" in grid
         assert "grid.scroll.scrollTop = scrolled;" in grid
+        assert "grid.wrap.scrollLeft = aside;" in grid
         assert "keepingPageScroll(function () {" in grid
         assert "cal-hour-grid-loading" not in grid
+        assert "cal-hour-grid-loading" not in self._function("_refreshHourGrid")
         # The first draw of a grid has nothing to show yet, and says so.
         assert "cal-hour-grid-loading" in self._function("_renderHourGrid")
 
@@ -2737,6 +2780,144 @@ class TestWideWindow:
     def test_the_install_banner_is_for_a_screen_that_is_touched(self):
         banner = self._app().split("function showInstallBanner() {")[1].split("\n  }\n")[0]
         assert 'window.matchMedia("(hover: none) and (pointer: coarse)").matches' in banner
+
+
+class TestTaskPanel:
+    """In a window of 1024 px or more an open task is a panel beside the
+    view, which stays in use (#66). Narrower windows have it as a sheet
+    over the page. What the page's script does for it is tested in
+    tests/js/task_panel.test.js."""
+
+    OPEN = "#app-container:has(> #detail-sheet:not(.hidden))"
+
+    def _css(self) -> str:
+        return (STATIC_DIR / "style.css").read_text()
+
+    def _wide(self) -> str:
+        return TestWideWindow()._wide()
+
+    def _rule(self, selector: str) -> str:
+        return TestWideWindow()._rule(selector)
+
+    def test_task_panel_under_node(self):
+        """tests/js/task_panel.test.js, run under Node (#66)."""
+        TestServerNotReached()._node("task_panel.test.js")
+
+    def test_the_panel_has_its_own_room_beside_the_view(self):
+        """It covers nothing: what it takes is taken from the view."""
+        assert "  --panel-width: 380px;\n" in self._css()
+        assert "padding-right: var(--panel-width);" in self._rule(self.OPEN)
+        panel = self._rule("#detail-sheet")
+        assert "inset: 0 0 0 auto;" in panel
+        assert "width: var(--panel-width);" in panel
+        assert "display: none;" in self._rule("#detail-sheet .sheet-backdrop")
+        # The sheet it is made from is a child of what makes the room.
+        html = (STATIC_DIR / "index.html").read_text()
+        container = html.split('<div id="app-container"')[1]
+        assert '\n      <div\n        id="detail-sheet"' in container
+        # A notice stands in the middle of the view that is left.
+        toast = self._rule(self.OPEN + " #toast-container")
+        assert "(100% - var(--sidebar-width) - var(--panel-width)) / 2" in toast
+
+    def test_the_panel_stands_still(self):
+        """The view takes a new width as it opens and closes; the two are
+        seen to happen at once."""
+        assert "animation: none;" in self._rule("#detail-sheet .sheet-content")
+        close = (STATIC_DIR / "app.js").read_text().split("function animateSheetClose(")[1]
+        close = close.split("\n  }\n")[0]
+        assert "var beside = sheet === detailSheet && wideWindow.matches;" in close
+        assert "if (reducedMotion || beside) {" in close
+
+    def test_a_narrow_window_has_none_of_it(self):
+        css = self._css()
+        before, _wide, after = css.partition(TestWideWindow.WIDE)
+        rest = before + after.split("\n}\n", 1)[1]
+        assert rest.count("--panel-width") == 1  # where it is given its value
+        assert ".open-task" not in rest
+
+    def test_the_other_sheets_lie_over_an_open_task(self):
+        """A task can be added while another is open. The header and the
+        bar are under both."""
+        css = self._css()
+
+        def layer(selector: str) -> int:
+            rule = css.split("\n" + selector + " {\n")[1].split("\n}\n")[0]
+            return int(rule.split("z-index: ")[1].split(";")[0])
+
+        assert layer("#detail-sheet") < layer(".sheet")
+        assert layer("#header") < layer("#detail-sheet")
+        assert layer("#bottom-nav") < layer("#detail-sheet")
+        # And comes after the rule of every sheet, which is as strong.
+        assert css.index("\n.sheet {\n") < css.index("\n#detail-sheet {\n")
+
+    def test_the_mark_of_the_open_task_is_seen_and_leaves_its_text_as_it_was(self):
+        """An edge of the accent color, 3:1 or more against the row and
+        the page in both themes. No tint: the blue of a due date is
+        4.6:1 on the row, and on a tint of 6% less than 4.5:1."""
+        wide = self._wide()
+        start = "\n  .item.open-task,\n  .board-card.open-task {\n"
+        mark = wide.split(start)[1].split("\n  }\n")[0]
+        for line in (
+            "border-top-color: var(--accent);",
+            "border-right-color: var(--accent);",
+            "border-bottom-color: var(--accent);",
+            "box-shadow: inset -4px 0 0 var(--accent);",
+        ):
+            assert line in mark, line
+        # The left edge has the color of the priority.
+        assert "border-left" not in mark
+        assert "border-color" not in mark
+        rules = [body for selector, body in TestTextOnFills()._rules() if "open-task" in selector]
+        assert len(rules) == 4
+        assert not any("background" in body for body in rules)
+        fills = TestTextOnFills()
+        for theme, v in fills._themes().items():
+            for ground in ("bg-card", "completed-bg", "bg"):
+                ratio = fills._contrast(v["accent"], v[ground])
+                assert ratio >= 3, (theme, ground, round(ratio, 2))
+        light = fills._themes()["light"]
+        r, g, b, _ = fills._rgba(light["accent"])
+        assert fills._contrast(light["accent"], light["bg-card"]) >= 4.5
+        tint = fills._over((r, g, b, 0.06), light["bg-card"])
+        assert fills._contrast(light["accent"], tint) < 4.5
+
+    def test_the_mark_on_the_calendar_is_seen_on_a_bar_of_any_color(self):
+        """The line has the color of text, 3:1 or more against the page;
+        in the hours a line of the page's color parts it from the bar."""
+        line = self._css().split("\n.cal-open-task {\n")[1].split("\n}\n")[0]
+        assert "border: 2px solid var(--text);" in line
+        assert "box-shadow: inset 0 0 0 1px var(--bg-card);" in line
+        # It is laid over the picture, and a press goes through it.
+        assert "position: absolute;" in line
+        assert "pointer-events: none;" in line
+        assert "position: relative;" in self._css().split("\n.cal-hour-grid-scroll {\n")[1]
+        assert "box-shadow: inset 0 0 0 2px var(--text);" in self._rule(".cal-item.open-task")
+        fills = TestTextOnFills()
+        for theme, v in fills._themes().items():
+            for ground in ("bg-card", "bg-secondary", "bg"):
+                assert fills._contrast(v["text"], v[ground]) >= 3, (theme, ground)
+
+    def test_the_calendar_beside_a_task_is_moved_sideways_where_it_is_too_narrow(self):
+        """Month and Timeline keep the width seven days need, inside the
+        view: the page is no wider for it. The hours do the same."""
+        assert "overflow-x: auto;" in self._rule("#cal-container")
+        rule = "\n  .cal-month-grid,\n  .timeline-charts {\n    min-width: 700px;\n  }"
+        assert rule in self._wide()
+
+    def test_a_task_is_brought_into_sight_clear_of_the_header(self):
+        rule = "\n  .item,\n  .board-card {\n    scroll-margin: 60px 12px 12px;\n  }\n"
+        assert rule in self._wide()
+
+    def test_a_view_that_was_given_the_focus_shows_no_ring(self):
+        rule = "\n#main > .view:focus-visible {\n  outline: none;\n}\n"
+        assert rule in self._css()
+
+    def test_the_panel_has_a_name_as_a_part_of_the_page(self):
+        """A region is one of the parts a screen reader lists only with
+        a name."""
+        html = (STATIC_DIR / "index.html").read_text()
+        sheet = html.split('id="detail-sheet"')[1].split(">")[0]
+        assert 'aria-label="Item details"' in sheet
 
 
 # ===========================================================================

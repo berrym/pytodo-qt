@@ -69,8 +69,10 @@
   --shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.12);
   --nav-height: 56px;
   /* In a window of 1024px or more the bar stands at the side, this
-     wide, and a view of lines of text is no wider than a line reads. */
+     wide, an open task at the other, and a view of lines of text is no
+     wider than a line reads. */
   --sidebar-width: 240px;
+  --panel-width: 380px;
   --reading-width: 860px;
   --header-height: auto;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -1546,6 +1548,7 @@ body {
   flex-shrink: 0;
 }
 .cal-hour-grid-scroll {
+  position: relative;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
@@ -1946,6 +1949,11 @@ body {
   z-index: 200;
   display: flex;
   align-items: flex-end;
+}
+
+/* Under the others: one of them can open while a task is. */
+#detail-sheet {
+  z-index: 150;
 }
 
 .sheet-backdrop {
@@ -2844,6 +2852,88 @@ body {
     left: calc(var(--sidebar-width) + (100% - var(--sidebar-width)) / 2);
     bottom: calc(var(--safe-bottom) + 16px);
   }
+
+  /* -- An open task: a panel beside the view, which stays in use -- */
+
+  #app-container:has(> #detail-sheet:not(.hidden)) {
+    padding-right: var(--panel-width);
+  }
+
+  #detail-sheet {
+    inset: 0 0 0 auto;
+    width: var(--panel-width);
+  }
+
+  #detail-sheet .sheet-backdrop {
+    display: none;
+  }
+
+  #detail-sheet .sheet-content {
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    margin: 0;
+    border-radius: 0;
+    border-left: 1px solid var(--border);
+    animation: none;
+  }
+
+  #detail-sheet .sheet-header {
+    padding-top: calc(16px + var(--safe-top));
+  }
+
+  #app-container:has(> #detail-sheet:not(.hidden)) #toast-container {
+    left: calc(
+      var(--sidebar-width) +
+        (100% - var(--sidebar-width) - var(--panel-width)) / 2
+    );
+  }
+
+  /* The open task among the others. The left edge has the color of its
+     priority: the bar is at the right, toward the panel. There is no
+     tint: on one of 6% the blue of a due date is 4.3:1. */
+  .item.open-task,
+  .board-card.open-task {
+    border-top-color: var(--accent);
+    border-right-color: var(--accent);
+    border-bottom-color: var(--accent);
+    box-shadow: inset -4px 0 0 var(--accent);
+  }
+
+  .board-card-subtask-row.open-task {
+    box-shadow: inset -3px 0 0 var(--accent);
+  }
+
+  .cal-item.open-task {
+    box-shadow: inset 0 0 0 2px var(--text);
+  }
+
+  /* Brought into sight clear of the header, which stays at the top. */
+  .item,
+  .board-card {
+    scroll-margin: 60px 12px 12px;
+  }
+
+  /* Seven days need this much. Where the view beside a task has less,
+     they are moved sideways, as the hours of a week are. */
+  #cal-container {
+    overflow-x: auto;
+  }
+
+  .cal-month-grid,
+  .timeline-charts {
+    min-width: 700px;
+  }
+}
+
+/* The bar of the open task in a picture of the hours. A bar can have
+   any color: the line at its edge is the color of text, and a line of
+   the page's own color parts the two. */
+.cal-open-task {
+  position: absolute;
+  border: 2px solid var(--text);
+  box-shadow: inset 0 0 0 1px var(--bg-card);
+  pointer-events: none;
 }
 
 /* A screen that is touched has nothing to hover with: a list's
@@ -3421,6 +3511,12 @@ button:focus-visible,
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: var(--radius);
+}
+
+/* A view takes the focus when what had it is gone, so that the next
+   Tab goes on from there. It is no control, and shows no ring. */
+#main > .view:focus-visible {
+  outline: none;
 }
 
 /* Inputs use border-color on :focus for both mouse and keyboard

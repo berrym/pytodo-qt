@@ -306,31 +306,45 @@
       e.preventDefault();
       return;
     }
-    var sheets = [detailSheet, addSheet, listSheet, sortSheet];
-    for (var i = 0; i < sheets.length; i++) {
-      if (sheets[i] && !sheets[i].classList.contains("hidden")) {
-        if (sheets[i] === detailSheet) closeDetailSheet();
-        else if (sheets[i] === addSheet) closeAddSheet();
-        else if (sheets[i] === listSheet) closeListSheet();
-        else if (sheets[i] === sortSheet) closeSortSheet();
-        e.preventDefault();
-        return;
-      }
+    // The explanation of a figure, over whatever it was opened from.
+    if (_METRIC_INFO_OPEN) {
+      _closeMetricInfoPopover();
+      e.preventDefault();
+      return;
     }
+    // One thing for each press, the topmost first. The task sheet lies
+    // under the others: beside the view of a wide window it stays open
+    // while they come and go.
+    var sheets = [addSheet, listSheet, sortSheet, detailSheet];
+    var top = sheets.find(function (sheet) {
+      if (!sheet || sheet.classList.contains("hidden")) return false;
+      return !sheet.classList.contains("closing");
+    });
+    if (!top) return;
+    if (top === detailSheet) closeDetailSheet();
+    else if (top === addSheet) closeAddSheet();
+    else if (top === listSheet) closeListSheet();
+    else if (top === sortSheet) closeSortSheet();
+    e.preventDefault();
   });
 
-  // Focus trap: keep Tab cycling within open sheet
-  function trapFocus(sheet) {
-    if (!sheet) return;
-    var focusable = sheet.querySelectorAll(
+  // What Tab stops at in a sheet. Read at each press: the task sheet
+  // is drawn again while it is open, and what it began with is gone.
+  function focusStops(sheet) {
+    return sheet.querySelectorAll(
       'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
     );
-    if (focusable.length === 0) return;
-    var first = focusable[0];
-    var last = focusable[focusable.length - 1];
+  }
 
+  // Keeps Tab within an open sheet. One that is held already is not
+  // held twice.
+  function holdFocus(sheet) {
+    releaseFocusTrap(sheet);
     sheet._focusTrapHandler = function (e) {
       if (e.key !== "Tab") return;
+      var stops = focusStops(sheet);
+      var first = stops[0];
+      var last = stops[stops.length - 1];
       if (e.shiftKey) {
         if (document.activeElement === first) {
           e.preventDefault();
@@ -344,6 +358,15 @@
       }
     };
     sheet.addEventListener("keydown", sheet._focusTrapHandler);
+  }
+
+  // Focus trap: keep Tab cycling within open sheet
+  function trapFocus(sheet) {
+    if (!sheet) return;
+    var first = focusStops(sheet)[0];
+    if (!first) return;
+    noteFocus(sheet);
+    holdFocus(sheet);
     first.focus();
   }
 
@@ -353,6 +376,63 @@
     sheet._focusTrapHandler = null;
   }
 
+  // Whether the last thing the person did was a key or a press. The
+  // focus that a task's sheet takes, and the one given back as a sheet
+  // closes, shows its ring after a key; after a press it is there for
+  // the next key, and shows none. What is typed on a phone's own
+  // keyboard is a press like any other there.
+  var touchOnly = window.matchMedia("(hover: none) and (pointer: coarse)");
+  var lastWasKey = false;
+  window.addEventListener(
+    "keydown",
+    function (e) {
+      lastWasKey = !(touchOnly.matches && isTypedIn(e.target));
+    },
+    true,
+  );
+  window.addEventListener(
+    "pointerdown",
+    function () {
+      lastWasKey = false;
+    },
+    true,
+  );
+
+  // Gives an element the focus with the page left where it is. A row
+  // or a view is no stop of Tab, and takes the focus only from here.
+  function focusInPlace(el) {
+    if (!el.matches("button, [href], input, select, textarea, [tabindex]")) {
+      el.tabIndex = -1;
+    }
+    el.focus({ preventScroll: true, focusVisible: lastWasKey });
+  }
+
+  function isOnScreen(el) {
+    return el.isConnected && el.getClientRects().length > 0;
+  }
+
+  // Remembers what had the focus as a sheet opens.
+  function noteFocus(sheet) {
+    var active = document.activeElement;
+    var outside = active && active !== document.body && !sheet.contains(active);
+    sheet._focusFrom = outside ? active : null;
+  }
+
+  // Gives the focus back as a sheet closes: to what is given first,
+  // to what had it before, or to the view. It fell to the page, and the
+  // next Tab began at the top. A focus that has gone elsewhere
+  // meanwhile, to a list pressed at the side for one, stays there.
+  function giveFocusBack(sheet, first) {
+    var from = sheet._focusFrom;
+    sheet._focusFrom = null;
+    var active = document.activeElement;
+    if (active && active !== document.body && !sheet.contains(active)) return;
+    var to = [first, from, onScreenIn("")[0]].find(function (el) {
+      return el && isOnScreen(el);
+    });
+    if (to) focusInPlace(to);
+  }
+
   // ====================================================================
   // Sheet close animation helper
   // ====================================================================
@@ -360,16 +440,22 @@
   function animateSheetClose(sheet, afterClose) {
     if (!sheet) return;
     releaseFocusTrap(sheet);
+    giveFocusBack(sheet);
     var reducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
     ).matches;
-    if (reducedMotion) {
+    // The task sheet of a wide window stands beside the view, which
+    // takes its room back at once.
+    var beside = sheet === detailSheet && wideWindow.matches;
+    if (reducedMotion || beside) {
       sheet.classList.add("hidden");
       if (afterClose) afterClose();
       return;
     }
     sheet.classList.add("closing");
     setTimeout(function () {
+      // Opened again while it was closing.
+      if (!sheet.classList.contains("closing")) return;
       sheet.classList.remove("closing");
       sheet.classList.add("hidden");
       if (afterClose) afterClose();
@@ -1265,12 +1351,15 @@
     var columns = serverBoardData ? serverBoardData.board_columns : [];
     cachedItems = QueueRules.withQueuedChanges(serverItems, queue, columns);
     cachedBoardData = QueueRules.boardWithQueuedChanges(serverBoardData, queue);
+    var focused = focusedTask();
     if (viewMode !== "board") {
       renderItems(cachedItems);
     } else {
       renderBoard(cachedBoardData);
     }
     if (viewMode === "calendar") refreshCalendar();
+    focusTaskAgain(focused);
+    followShownTask();
   }
 
   // The rules of the queue are in offline-queue.js, loaded before this
@@ -2229,22 +2318,11 @@
   var prevView = "home";
   var viewOrder = ["home", "search", "settings"];
 
-  function onRouteChange() {
-    var route = getRoute();
-    // Update views
+  // Puts a view on screen.
+  function showView(activeView) {
     document.querySelectorAll("#main > .view").forEach(function (el) {
       el.classList.remove("active", "slide-in-left", "slide-in-right");
     });
-    var activeView;
-    if (route.view === "item") {
-      openDetailSheet(route.id);
-      activeView = "home";
-    } else {
-      activeView = route.view;
-      // Away from a task by the browser's Back, for one: its sheet
-      // stayed over the view the address had gone back to.
-      leaveDetailSheet();
-    }
     var viewEl = document.getElementById("view-" + activeView);
     if (viewEl) {
       viewEl.classList.add("active");
@@ -2271,9 +2349,40 @@
 
     showHeaderTitle();
     markChosenList();
+    // The room may have changed while the calendar was not on screen.
+    if (activeView === "home") _fitCalendar();
+  }
 
-    // Trigger view-specific actions
-    if (activeView === "search") refreshSearch();
+  function onRouteChange() {
+    var route = getRoute();
+    var before = prevView;
+    // A result opened in a wide window opens beside the results. The
+    // address's own entry in the history says so: Back and Forward come
+    // to it as it was, and so does a page loaded again.
+    if (
+      route.view === "item" &&
+      tappedTask === route.id &&
+      before === "search" &&
+      wideWindow.matches
+    ) {
+      history.replaceState({ over: "search" }, "");
+    }
+    var activeView = shownView();
+    showView(activeView);
+    if (route.view === "item") {
+      openDetailSheet(route.id);
+    } else {
+      // Away from a task by the browser's Back, for one: its sheet
+      // stayed over the view the address had gone back to.
+      leaveDetailSheet();
+    }
+
+    // Trigger view-specific actions. Results that were on screen beside
+    // a task stay, and are only brought up to date.
+    if (activeView === "search") {
+      if (before !== "search") refreshSearch();
+      else if (route.view === "search") searchAgain();
+    }
     if (activeView === "settings") refreshSettings();
     // The address has changed: a tap is not counted for a later one.
     tappedTask = null;
@@ -2285,10 +2394,14 @@
   // The arrangement of a wide window (#66)
   // ====================================================================
 
-  // The view the address is of. A task opens over the home view.
+  // The view the address is of. A task opens over the home view, or in
+  // a wide window beside the results it was found among (see
+  // onRouteChange).
   function shownView() {
     var view = getRoute().view;
-    return view === "item" ? "home" : view;
+    if (view !== "item") return view;
+    var over = history.state && history.state.over;
+    return wideWindow.matches && over === "search" ? "search" : "home";
   }
 
   // The header names the view. In a wide window the home view is named
@@ -2349,13 +2462,41 @@
       listSheet.querySelector(".sheet-content").appendChild(listPanel);
       container.appendChild(bottomNav);
     }
+    arrangeDetailSheet();
     showHeaderTitle();
     markChosenList();
   }
 
+  // The task sheet is a dialog over the page in a narrow window. In a
+  // wide one it is a part of the page beside the view: nothing is
+  // behind it, and Tab goes in and out of it.
+  function arrangeDetailSheet() {
+    if (!detailSheet) return;
+    if (wideWindow.matches) {
+      releaseFocusTrap(detailSheet);
+      detailSheet.setAttribute("role", "region");
+      detailSheet.removeAttribute("aria-modal");
+      return;
+    }
+    detailSheet.setAttribute("role", "dialog");
+    detailSheet.setAttribute("aria-modal", "true");
+    if (detailSheet.classList.contains("hidden")) return;
+    holdFocus(detailSheet);
+    // The page behind it is out of reach now, and the focus with it.
+    var active = document.activeElement;
+    if (!active || !active.closest(".sheet")) focusInPlace(detailClose);
+  }
+
+  // The window made wider or narrower across that width.
   wideWindow.addEventListener("change", function () {
+    var before = prevView;
     arrangePage();
-    _fitCalendar();
+    showView(shownView());
+    markOpenTask();
+    // A page loaded in a narrow window has not searched yet.
+    if (appReady && shownView() === "search" && before !== "search") {
+      refreshSearch();
+    }
   });
 
   // ====================================================================
@@ -2825,6 +2966,7 @@
     var menu = activeContextMenu;
     activeContextMenu = null;
     releaseFocusTrap(menu);
+    giveFocusBack(menu);
 
     var reducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
@@ -2851,11 +2993,12 @@
   // the long-press timer of the old row, never canceled, opened the
   // task menu.
   //
-  // While a pointer is down in one of the views, a redraw that is not
-  // forced waits, and is made when the press is over. A press that did
-  // not move ends with a click, by mouse and by a tap; the redraw waits
-  // for it, so that the click finds the element that was pressed. A
-  // long press by touch sends none, and the wait for it is bounded.
+  // While a pointer is down in one of the views or in an open task, a
+  // redraw that is not forced waits, and is made when the press is
+  // over. A press that did not move ends with a click, by mouse and by
+  // a tap; the redraw waits for it, so that the click finds the element
+  // that was pressed. A long press by touch sends none, and the wait
+  // for it is bounded.
   var pressHeld = false;
   var pressByMouse = false;
   var pressMoved = false;
@@ -2903,10 +3046,15 @@
       if (!e.target || !e.target.closest) return;
       if (
         !e.target.closest(
-          "#list-view, #board-view, #calendar-view, #search-results",
+          "#list-view, #board-view, #calendar-view, #search-results, #detail-body",
         )
       )
         return;
+      // A field of an open task stays in the page whatever is drawn,
+      // and the release of a press that opens the browser's own list or
+      // calendar for it can go there.
+      var field = isTypedIn(e.target) || e.target.tagName === "SELECT";
+      if (field && e.target.closest("#detail-body")) return;
       clearTimeout(pressEndTimer);
       pressEndTimer = null;
       pressHeld = true;
@@ -4299,6 +4447,7 @@
     if (item.complete) div.classList.add("completed");
     if (isItemOverdue(item)) div.classList.add("overdue");
     div.dataset.id = item.id;
+    markIfOpen(div);
 
     // Checkbox
     var cb = document.createElement("input");
@@ -4579,6 +4728,7 @@
     card.className = "board-card " + pClass;
     if (item.complete) card.classList.add("completed");
     card.dataset.id = item.id;
+    markIfOpen(card);
 
     var text = document.createElement("div");
     text.className = "board-card-text";
@@ -4662,6 +4812,8 @@
         var row = document.createElement("div");
         row.className =
           "board-card-subtask-row" + (sub.complete ? " completed" : "");
+        row.dataset.id = sub.id;
+        markIfOpen(row);
         var cb = document.createElement("input");
         cb.type = "checkbox";
         cb.checked = sub.complete;
@@ -5028,6 +5180,7 @@
 
     // Click handlers for items
     calContainer.querySelectorAll(".cal-item[data-id]").forEach(function (el) {
+      markIfOpen(el);
       el.addEventListener("click", function () {
         location.hash = "#/item/" + el.dataset.id;
       });
@@ -5470,9 +5623,22 @@
     wrap.style.maxHeight = room < _WEEK_LIST_MIN_HEIGHT ? "" : room + "px";
   }
 
+  // Paints the hour grid for the width it has now, with the answer it
+  // was painted from. A picture does not follow its frame: beside an
+  // open task it kept the width of the whole view, and most of the week
+  // had to be scrolled to.
+  function _fitHourGridWidth() {
+    var wrap =
+      calContainer && calContainer.querySelector(".cal-hour-grid-wrap");
+    if (!wrap || !hourGridShown.data || !isOnScreen(wrap)) return;
+    if (_hourGridRoom(wrap) === hourGridShown.room) return;
+    _replaceHourGrid(hourGridShown.data, hourGridShown.days);
+  }
+
   function _fitCalendar() {
     _fitWeekList();
     _fitHourGrid();
+    _fitHourGridWidth();
   }
 
   // The window resized, a phone turned on its side, the browser's own
@@ -5567,9 +5733,17 @@
   }
 
   // The hour grid on screen: the days it was asked for, and the
-  // server's answer it was painted from. answer is null until the first
-  // one arrives, and after a request that failed.
-  var hourGridShown = { range: "", answer: null };
+  // server's answer it was painted from, as text and as it came. Both
+  // are null until the first one arrives, and after a request that
+  // failed. days is how many it shows, and room the width it was
+  // painted for.
+  var hourGridShown = {
+    range: "",
+    answer: null,
+    data: null,
+    days: 0,
+    room: 0,
+  };
   // Counts the refreshes asked for: of two answers on their way, the
   // later request's is the one used.
   var hourGridRefreshes = 0;
@@ -5604,6 +5778,16 @@
     return _dayKey(startDate) + "/" + days + "/" + (currentListId || "");
   }
 
+  // The width inside the padding of an hour grid's frame.
+  function _hourGridRoom(wrap) {
+    var style = getComputedStyle(wrap);
+    return (
+      wrap.clientWidth -
+      parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight)
+    );
+  }
+
   // Puts an empty hour grid on screen, in place of whatever the
   // calendar showed.
   //
@@ -5615,6 +5799,7 @@
   // lives inside a scrolling div so the pinned rows stay anchored.
   function _buildHourGrid(days) {
     calContainer.innerHTML = "";
+    hourGridShown.days = days;
 
     var wrap = document.createElement("div");
     wrap.className = "cal-hour-grid-wrap";
@@ -5633,14 +5818,11 @@
     calContainer.appendChild(wrap);
     _fitHourGrid();
 
-    // The width inside the wrap's padding. One day takes it as it is,
-    // however narrow. Seven columns need a least width to hold their
-    // titles, and scroll sideways where the window has less.
-    var style = getComputedStyle(wrap);
-    var room =
-      wrap.clientWidth -
-      parseFloat(style.paddingLeft) -
-      parseFloat(style.paddingRight);
+    // One day takes the width there is, however narrow. Seven columns
+    // need a least width to hold their titles, and scroll sideways
+    // where the view has less.
+    var room = _hourGridRoom(wrap);
+    hourGridShown.room = room;
     if (!(room > 0)) room = 720;
     return {
       wrap: wrap,
@@ -5686,7 +5868,9 @@
     grid.wrap.appendChild(loading);
 
     var draw = calDraws;
-    hourGridShown = { range: _hourGridKey(startDate, days), answer: null };
+    hourGridShown.range = _hourGridKey(startDate, days);
+    hourGridShown.answer = null;
+    hourGridShown.data = null;
     hourGridLoading = draw;
     _fetchSegments(startDate, days)
       .then(function (data) {
@@ -5696,6 +5880,10 @@
         _paintPinnedAndHours(grid.pinned, grid.hours, data, days, grid.width);
         _openHoursAt(grid.scroll, data);
         hourGridShown.answer = fingerprint(data);
+        hourGridShown.data = data;
+        // The view may have changed its width since the frame was made.
+        _fitHourGridWidth();
+        _outlineOpenTask();
       })
       .catch(function () {
         if (hourGridLoading === draw) hourGridLoading = 0;
@@ -5732,24 +5920,54 @@
         if (answer === hourGridShown.answer) return;
         // A press that began while the answer was on its way.
         if (redrawHeld()) return;
-        var old = calContainer.querySelector(".cal-hour-grid-scroll");
-        var scrolled = old ? old.scrollTop : 0;
-        keepingPageScroll(function () {
-          var grid = _buildHourGrid(range.days);
-          _paintPinnedAndHours(
-            grid.pinned,
-            grid.hours,
-            data,
-            range.days,
-            grid.width,
-          );
-          grid.scroll.scrollTop = scrolled;
-        });
+        _replaceHourGrid(data, range.days);
         hourGridShown.answer = answer;
+        hourGridShown.data = data;
       })
       .catch(function () {
         /* the grid on screen stands */
       });
+  }
+
+  // Puts a painted grid in the place of the one on screen, scrolled to
+  // the hour and the day that one was at.
+  function _replaceHourGrid(data, days) {
+    var old = calContainer.querySelector(".cal-hour-grid-scroll");
+    var scrolled = old ? old.scrollTop : 0;
+    var aside = old ? old.parentElement.scrollLeft : 0;
+    keepingPageScroll(function () {
+      var grid = _buildHourGrid(days);
+      _paintPinnedAndHours(grid.pinned, grid.hours, data, days, grid.width);
+      grid.scroll.scrollTop = scrolled;
+      grid.wrap.scrollLeft = aside;
+    });
+    _outlineOpenTask();
+  }
+
+  // Outlines the bars of the open task. The grid is a picture, which
+  // has no element for a bar: the outline is laid over it, and scrolls
+  // with it. A bar that has no lane of its own is in the block that
+  // counts it.
+  function _outlineOpenTask() {
+    if (!calContainer) return;
+    calContainer.querySelectorAll(".cal-open-task").forEach(function (el) {
+      el.remove();
+    });
+    var id = openTaskId();
+    if (id === null) return;
+    calContainer.querySelectorAll("canvas").forEach(function (canvas) {
+      (canvas._hitRects || []).forEach(function (r) {
+        if (r.item_id !== id && !(r.item_ids || []).includes(id)) return;
+        var outline = document.createElement("div");
+        outline.className = "cal-open-task";
+        outline.dataset.id = id;
+        outline.style.left = canvas.offsetLeft + r.x + "px";
+        outline.style.top = canvas.offsetTop + r.y + "px";
+        outline.style.width = r.w + "px";
+        outline.style.height = r.h + "px";
+        canvas.parentElement.appendChild(outline);
+      });
+    });
   }
 
   function _paintPinnedAndHours(pinned, hours, data, days, W) {
@@ -6147,6 +6365,9 @@
           start_minute: run.start_minute,
           end_minute: run.end_minute,
           count: run.segments.length,
+          item_ids: run.segments.map(function (seg) {
+            return seg.item_id;
+          }),
           x: last.x,
           w: last.w,
         });
@@ -6174,7 +6395,14 @@
       });
       ctx.textAlign = "start";
     }
-    hitRects.push({ x: more.x, y: y, w: more.w, h: h, day: dayKey });
+    hitRects.push({
+      x: more.x,
+      y: y,
+      w: more.w,
+      h: h,
+      day: dayKey,
+      item_ids: more.item_ids,
+    });
   }
 
   // A canvas used to read a color in one form, whatever form the
@@ -6680,9 +6908,6 @@
     if (_METRIC_INFO_OPEN.pop.contains(ev.target)) return;
     if (_METRIC_INFO_OPEN.btn.contains(ev.target)) return;
     _closeMetricInfoPopover();
-  });
-  document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape") _closeMetricInfoPopover();
   });
 
   var _TIMING_INFO_HTML =
@@ -7335,7 +7560,7 @@
       if (currentListId !== listId) {
         // Another list was chosen meanwhile, or the server refused this
         // one, which leaveList has said: the task is let go.
-        if (wanted()) location.hash = "#/";
+        if (wanted()) navigateTo(shownView());
         return;
       }
     }
@@ -7348,27 +7573,250 @@
     // nothing left a tap without effect, and the address in place, so
     // that a second tap on the same task was not a change of address at
     // all.
-    location.hash = "#/";
+    navigateTo(shownView());
     if (!atStart) showToast("That task could not be found");
+  }
+
+  // The task in the sheet: its id, its list's, what the sheet was drawn
+  // from (as), and the field that was in use when it was last drawn
+  // again and was left as it was (kept). null while no task is open.
+  var shownTask = null;
+
+  // The tasks this page is deleting: their sheet closes without a word,
+  // as the delete has its own. And the task whose sheet closed because
+  // it was deleted elsewhere: what was typed there has nowhere to go.
+  var deletingHere = {};
+  var goneTask = null;
+
+  function subtasksOf(itemId) {
+    return cachedItems.filter(function (item) {
+      return item.parent_id === itemId;
+    });
+  }
+
+  function waitingSubtasksOf(itemId) {
+    return QueueRules.queuedAdds(waitingChanges(), currentListId).filter(
+      function (queued) {
+        return queued.parent_id === itemId;
+      },
+    );
+  }
+
+  // A task with the edits made in its sheet that the page's copy of it
+  // does not have yet: they are not taken back while they are on their
+  // way.
+  function withEdits(item) {
+    return Object.assign(
+      {},
+      item,
+      sentItemFields[item.id],
+      pendingItemFields[item.id],
+    );
+  }
+
+  // Everything the sheet of a task shows, to tell whether it changed.
+  function taskDrawnFrom(item) {
+    return fingerprint([
+      withEdits(item),
+      subtasksOf(item.id),
+      waitingSubtasksOf(item.id),
+      cachedBoardData && cachedBoardData.board_columns,
+    ]);
   }
 
   function openDetailSheet(itemId) {
     if (!detailSheet || !detailBody) return;
-    // Find item in cache
-    var item = null;
-    for (var i = 0; i < cachedItems.length; i++) {
-      if (cachedItems[i].id === itemId) {
-        item = cachedItems[i];
-        break;
-      }
-    }
+    var item = cachedItems.find(function (it) {
+      return it.id === itemId;
+    });
     if (!item) {
-      detailSheet.classList.add("hidden");
+      if (wideWindow.matches && shownTask) {
+        // The panel stays while the task's list is read, and does not
+        // take edits for the task it is leaving.
+        detailBody.inert = true;
+      } else {
+        releaseFocusTrap(detailSheet);
+        detailSheet.classList.add("hidden");
+        shownTask = null;
+      }
       openTaskOfAnotherList(itemId);
       return;
     }
+    goneTask = null;
+    detailBody.inert = false;
 
-    detailBody.innerHTML = "";
+    var closed =
+      detailSheet.classList.contains("hidden") ||
+      detailSheet.classList.contains("closing");
+    var again = !closed && shownTask !== null && shownTask.id === itemId;
+    var drawn = drawTask(item);
+    var kept = null;
+    if (again) {
+      kept = replaceTask(drawn);
+    } else {
+      // Another task: a field left with the browser's Back is saved for
+      // the one it was typed for.
+      if (detailBody.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+      detailBody.replaceChildren.apply(
+        detailBody,
+        Array.from(drawn.childNodes),
+      );
+    }
+    shownTask = {
+      id: itemId,
+      listId: currentListId,
+      as: taskDrawnFrom(item),
+      kept: kept,
+    };
+    if (again) return;
+
+    if (closed) noteFocus(detailSheet);
+    keepingTaskInPlace(itemId, function () {
+      detailSheet.classList.remove("hidden", "closing");
+      _fitCalendar();
+      markOpenTask();
+    });
+    detailSheet.querySelector(".sheet-content").scrollTop = 0;
+    if (!wideWindow.matches) holdFocus(detailSheet);
+    focusInPlace(detailClose);
+  }
+
+  // The task in the sheet as it is now. It can change in its own row,
+  // on another device or by Undo, and be deleted: the sheet showed what
+  // it was when it was opened, and took edits for a task that was gone.
+  function followShownTask() {
+    if (!detailSheet || detailSheet.classList.contains("hidden")) return;
+    // Closing, or on its way to another task.
+    if (!shownTask || getRoute().id !== shownTask.id) return;
+    if (shownTask.listId !== currentListId) {
+      closeDetailSheet();
+      return;
+    }
+    var item = cachedItems.find(function (it) {
+      return it.id === shownTask.id;
+    });
+    if (!item) {
+      // A stored copy can be older than the task, and a list that is
+      // still being read has no tasks yet: only the server's own answer
+      // says that it is gone.
+      var here = deletingHere[shownTask.id];
+      if (!here && !(listIsServers && shownListId === currentListId)) return;
+      goneTask = shownTask.id;
+      delete pendingItemFields[goneTask];
+      closeDetailSheet();
+      if (!here) showToast("That task was deleted");
+      return;
+    }
+    // An edit that was refused as out of date waits for the person to
+    // choose between the two.
+    if (detailBody.querySelector(".detail-conflict")) return;
+    var left = shownTask.kept && document.activeElement !== shownTask.kept;
+    if (!left && taskDrawnFrom(item) === shownTask.as) return;
+    if (redrawHeld()) return;
+    openDetailSheet(shownTask.id);
+  }
+
+  // A field that was in use when the rest was drawn again is drawn once
+  // it has been left: what it shows may have changed as well.
+  if (detailBody) {
+    detailBody.addEventListener("focusout", function () {
+      if (shownTask && shownTask.kept) setTimeout(followShownTask, 0);
+    });
+  }
+
+  // What Tab and the focus are found by when a task is drawn again: a
+  // part of the sheet has a label of its own, or a class.
+  function partName(part) {
+    var label = part.querySelector("label");
+    return label ? label.textContent : part.className;
+  }
+
+  function partOf(parent, el) {
+    return Array.from(parent.children).find(function (part) {
+      return part.contains(el);
+    });
+  }
+
+  function partNamed(parent, name) {
+    return Array.from(parent.children).find(function (part) {
+      return partName(part) === name;
+    });
+  }
+
+  // Puts what is in drawn in the place of what is in old, around the
+  // part that stays in the page. False, with nothing changed, where
+  // drawn has no such part.
+  function replaceAround(old, drawn, stays) {
+    var kept = partOf(old, stays);
+    var twin = partNamed(drawn, partName(kept));
+    if (!twin) return false;
+    if (kept !== stays && !replaceAround(kept, twin, stays)) return false;
+    while (old.firstChild !== kept) old.firstChild.remove();
+    while (old.lastChild !== kept) old.lastChild.remove();
+    while (drawn.firstChild !== twin) old.insertBefore(drawn.firstChild, kept);
+    twin.remove();
+    while (drawn.firstChild) old.appendChild(drawn.firstChild);
+    return true;
+  }
+
+  // Puts a task drawn again in the place of the one in the sheet. A
+  // field in use never leaves the page: its text, its caret and a date
+  // that is half typed stay, and so does a list the browser has open
+  // for it. A button or a check box with the focus gives it to the one
+  // that takes its place. Returns the field that stayed, or null.
+  function replaceTask(drawn) {
+    var active = document.activeElement;
+    var inUse = active && detailBody.contains(active) ? active : null;
+    var content = detailSheet.querySelector(".sheet-content");
+    var scrolled = content.scrollTop;
+
+    // What became of the last edit goes on being said.
+    var said = detailBody.querySelector(".detail-save-indicator");
+    if (said && said.textContent && !said.querySelector(".item-unsent")) {
+      drawn.querySelector(".detail-save-indicator").replaceWith(said);
+    }
+    // A subtask typed and not added yet is saved nowhere else.
+    var adding = detailBody.querySelector(".detail-add-subtask input");
+    var addingAgain = drawn.querySelector(".detail-add-subtask input");
+    if (adding && addingAgain) addingAgain.value = adding.value;
+
+    if (inUse && (isTypedIn(inUse) || inUse.tagName === "SELECT")) {
+      var stays = inUse.closest(
+        ".detail-add-subtask, .detail-recurrence-row, .detail-field",
+      );
+      if (stays && replaceAround(detailBody, drawn, stays)) {
+        content.scrollTop = scrolled;
+        return inUse;
+      }
+    }
+
+    var stopsOf = function (part) {
+      return [part]
+        .concat(Array.from(part.querySelectorAll("*")))
+        .filter(function (el) {
+          return el.matches("button, input, select, textarea");
+        });
+    };
+    var part = inUse && partOf(detailBody, inUse);
+    var name = part && partName(part);
+    var at = part && stopsOf(part).indexOf(inUse);
+    detailBody.replaceChildren.apply(detailBody, Array.from(drawn.childNodes));
+    content.scrollTop = scrolled;
+    if (part) {
+      var twin = partNamed(detailBody, name);
+      var stops = twin ? stopsOf(twin) : [];
+      focusInPlace(stops[at] || stops[0] || detailClose);
+    }
+    return null;
+  }
+
+  // The sheet of a task, its fields filled in.
+  function drawTask(item) {
+    var itemId = item.id;
+    var body = document.createElement("div");
+    item = withEdits(item);
 
     // Completion toggle
     var statusDiv = document.createElement("div");
@@ -7382,18 +7830,12 @@
     statusBtn.textContent = item.complete
       ? "\u2713 Completed"
       : "Mark Complete";
-    statusBtn.addEventListener("click", async function () {
-      await onToggle(itemId);
-      // Re-open with updated data
-      for (var j = 0; j < cachedItems.length; j++) {
-        if (cachedItems[j].id === itemId) {
-          openDetailSheet(itemId);
-          break;
-        }
-      }
+    // The sheet follows the task (followShownTask).
+    statusBtn.addEventListener("click", function () {
+      onToggle(itemId);
     });
     statusDiv.appendChild(statusBtn);
-    detailBody.appendChild(statusDiv);
+    body.appendChild(statusDiv);
 
     // Completion timestamp — read-only, only shown when set.
     // The timestamp is managed automatically by the toggle path
@@ -7410,7 +7852,7 @@
       completedValue.className = "detail-readonly";
       completedValue.textContent = new Date(item.completed_at).toLocaleString();
       completedDiv.appendChild(completedValue);
-      detailBody.appendChild(completedDiv);
+      body.appendChild(completedDiv);
     }
 
     // Reminder
@@ -7422,7 +7864,7 @@
         saveItemField(itemId, { reminder: val });
       },
     );
-    detailBody.appendChild(reminderField);
+    body.appendChild(reminderField);
 
     // Priority
     var prioDiv = document.createElement("div");
@@ -7451,10 +7893,10 @@
       prioBtns.appendChild(btn);
     });
     prioDiv.appendChild(prioBtns);
-    detailBody.appendChild(prioDiv);
+    body.appendChild(prioDiv);
 
     // Due date
-    detailBody.appendChild(
+    body.appendChild(
       makeField("Due Date", "date", item.due_date || "", function (val) {
         saveItemField(itemId, { due_date: val || null });
         remindAhead.setHasDueDate(Boolean(val));
@@ -7462,7 +7904,7 @@
     );
 
     // Due time
-    detailBody.appendChild(
+    body.appendChild(
       makeField(
         "Due Time",
         "time",
@@ -7481,10 +7923,10 @@
         reminder_cadence: cadence,
       });
     });
-    detailBody.appendChild(remindAhead.element);
+    body.appendChild(remindAhead.element);
 
     // Tags
-    detailBody.appendChild(
+    body.appendChild(
       makeField("Tags", "text", (item.tags || []).join(", "), function (val) {
         var tags = val
           .split(",")
@@ -7519,7 +7961,7 @@
         saveItemField(itemId, { board_column: colSelect.value });
       });
       colField.appendChild(colSelect);
-      detailBody.appendChild(colField);
+      body.appendChild(colField);
     }
 
     // Recurrence
@@ -7605,10 +8047,10 @@
       }
       recDiv.appendChild(endDiv);
     }
-    detailBody.appendChild(recDiv);
+    body.appendChild(recDiv);
 
     // Estimated pomodoros
-    detailBody.appendChild(
+    body.appendChild(
       makeField(
         "Pomodoro Estimate",
         "number",
@@ -7626,7 +8068,7 @@
       var total = item.pomodoro_count * (item.work_duration || 25);
       pomInfo.textContent =
         item.pomodoro_count + " sessions completed (" + total + " min focused)";
-      detailBody.appendChild(pomInfo);
+      body.appendChild(pomInfo);
     }
 
     // --- v18 fields ---
@@ -7648,7 +8090,7 @@
       ["late_night", "Late Night"],
       ["midnight", "Midnight"],
     ];
-    detailBody.appendChild(
+    body.appendChild(
       makeSelect(
         "Time Block",
         timeBlockOptions,
@@ -7660,14 +8102,14 @@
     );
 
     // Event Date
-    detailBody.appendChild(
+    body.appendChild(
       makeField("Event Date", "date", item.event_date || "", function (val) {
         saveItemField(itemId, { event_date: val || null });
       }),
     );
 
     // Estimated Minutes
-    detailBody.appendChild(
+    body.appendChild(
       makeField(
         "Estimated Time (minutes)",
         "number",
@@ -7679,7 +8121,7 @@
     );
 
     // Work Duration
-    detailBody.appendChild(
+    body.appendChild(
       makeField(
         "Session Length (min, 0 = default)",
         "number",
@@ -7691,7 +8133,7 @@
     );
 
     // Break Duration
-    detailBody.appendChild(
+    body.appendChild(
       makeField(
         "Break Length (min, 0 = default)",
         "number",
@@ -7703,7 +8145,7 @@
     );
 
     // Long Break Duration
-    detailBody.appendChild(
+    body.appendChild(
       makeField(
         "Long Break (min, 0 = default)",
         "number",
@@ -7730,7 +8172,7 @@
         condList.appendChild(chip);
       });
       condDiv.appendChild(condList);
-      detailBody.appendChild(condDiv);
+      body.appendChild(condDiv);
     }
 
     // Subtasks
@@ -7740,15 +8182,8 @@
     subtaskLabel.textContent = "Subtasks";
     subtaskDiv.appendChild(subtaskLabel);
 
-    var children = cachedItems.filter(function (i) {
-      return i.parent_id === itemId;
-    });
-    var waitingSubtasks = QueueRules.queuedAdds(
-      waitingChanges(),
-      currentListId,
-    ).filter(function (queued) {
-      return queued.parent_id === itemId;
-    });
+    var children = subtasksOf(itemId);
+    var waitingSubtasks = waitingSubtasksOf(itemId);
     if (children.length > 0 || waitingSubtasks.length > 0) {
       var subtaskList = document.createElement("div");
       subtaskList.className = "detail-subtask-list";
@@ -7765,8 +8200,10 @@
         row.appendChild(cb);
         var text = document.createElement("span");
         text.textContent = child.reminder;
+        // By its address, as every task opens: Back leads to this one.
         text.addEventListener("click", function () {
-          openDetailSheet(child.id);
+          tappedTask = child.id;
+          location.hash = "#/item/" + child.id;
         });
         row.appendChild(text);
         subtaskList.appendChild(row);
@@ -7804,15 +8241,18 @@
         }),
       });
       addSubBtn.disabled = false;
-      if (outcome === "sent") {
-        await refreshCurrentList();
-        openDetailSheet(itemId);
-      } else if (outcome === "queued") {
-        // Drawn again with the subtask in its list, marked "Not sent".
-        openDetailSheet(itemId);
-        showToast("Added (offline)");
-      }
       // Refused: sendOrQueue has said why, and the text stays.
+      if (outcome !== "sent" && outcome !== "queued") return;
+      // The field is free for the next one, and keeps the focus. It may
+      // have been drawn again meanwhile, or be another task's.
+      var field = detailBody.querySelector(".detail-add-subtask input");
+      if (field && shownTask && shownTask.id === itemId) {
+        if (field.value.trim() === text) field.value = "";
+      }
+      // The sheet follows with the subtask in its list; one that waits
+      // is there already, marked "Not sent".
+      if (outcome === "sent") await refreshCurrentList();
+      else showToast("Added (offline)");
     });
     addSubInput.addEventListener("keydown", function (e) {
       if (e.key === "Enter") {
@@ -7826,7 +8266,7 @@
 
     // Only show subtask section for top-level items
     if (!item.parent_id) {
-      detailBody.appendChild(subtaskDiv);
+      body.appendChild(subtaskDiv);
     }
 
     // Metadata
@@ -7837,7 +8277,7 @@
       new Date(item.created_at).toLocaleDateString() +
       "<br>Updated: " +
       new Date(item.updated_at).toLocaleDateString();
-    detailBody.appendChild(metaDiv);
+    body.appendChild(metaDiv);
 
     // Save indicator
     var saveInd = document.createElement("div");
@@ -7845,7 +8285,7 @@
     saveInd.id = "detail-save-indicator";
     // An edit made without the server is waiting to be sent.
     if (item.unsent) saveInd.appendChild(createUnsentLabel());
-    detailBody.appendChild(saveInd);
+    body.appendChild(saveInd);
 
     // Delete button
     var delBtn = document.createElement("button");
@@ -7863,10 +8303,8 @@
       onDelete(itemId, item.reminder, shown);
       closeDetailSheet();
     });
-    detailBody.appendChild(delBtn);
-
-    detailSheet.classList.remove("hidden");
-    trapFocus(detailSheet);
+    body.appendChild(delBtn);
+    return body;
   }
 
   function makeField(label, type, value, onChange) {
@@ -8037,12 +8475,16 @@
     };
   }
 
-  var lastSavedFields = null;
   // Edits waiting out the debounce, by item id. An edit made while
   // another is waiting joins it; replacing it would lose the first.
   var pendingItemFields = {};
+  // Edits that have been sent, by item id, until the task has been read
+  // again with them.
+  var sentItemFields = {};
 
   function saveItemField(itemId, fields) {
+    // Its sheet closed over a field in use: there is nothing to save to.
+    if (itemId === goneTask) return;
     pendingItemFields[itemId] = Object.assign(
       pendingItemFields[itemId] || {},
       fields,
@@ -8070,25 +8512,29 @@
   // server the edit is kept and shown as "Not sent"; it was dropped
   // with "Save failed" before.
   async function sendItemFields(itemId, fields) {
-    var indicator = document.getElementById("detail-save-indicator");
+    var indicator = saveLineOf(itemId);
     if (indicator) {
       indicator.textContent = "Saving...";
       indicator.className = "detail-save-indicator";
     }
+    var edited = Object.assign({}, fields);
+    sentItemFields[itemId] = edited;
     if (fields.updated_at === undefined) {
       fields.updated_at = getItemUpdatedAt(itemId);
     }
-    // What Force Save sends again, should the server refuse this as
-    // out of date.
-    if (!fields.force) lastSavedFields = Object.assign({}, fields);
     var fate = await queueChange("/items/" + itemId, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(fields),
     });
+    // Unless another edit has been sent since.
+    function readAgain() {
+      if (sentItemFields[itemId] === edited) delete sentItemFields[itemId];
+    }
+    if (fate.outcome !== "sent") readAgain();
     // The sheet may have been closed meanwhile, or opened for another
     // task: its line is then another one, and nothing is written there.
-    if (indicator && !indicator.isConnected) indicator = null;
+    indicator = saveLineOf(itemId);
     if (fate.outcome === "sent") {
       if (fate.answer && fate.answer.updated_at) {
         updateCachedItemTimestamp(itemId, fate.answer.updated_at);
@@ -8099,23 +8545,57 @@
         if (saved && saved.textContent === "Saved \u2713")
           saved.textContent = "";
       }, 2000);
-      await refreshCurrentList();
-    } else if (fate.outcome === "conflict") {
-      showDetailConflict(itemId, (fate.answer && fate.answer.current) || {});
+      // The delete that waited for it reads the list itself; its row
+      // came back for a moment.
+      if (!deletingHere[itemId]) await refreshCurrentList();
+      readAgain();
+      // The server may have stored it in another form.
+      if (listIsServers) followShownTask();
     } else if (fate.outcome === "queued") {
       if (indicator) {
         indicator.textContent = "";
         indicator.appendChild(createUnsentLabel());
       }
-    } else if (indicator) {
+    } else if (!indicator) {
+      // Not saved, with the person at another task by now: it was lost
+      // without a word.
+      var task = cachedItems.find(function (it) {
+        return it.id === itemId;
+      });
+      showToast(
+        (task ? 'The edit of "' + task.reminder + '"' : "An edit") +
+          " was not saved" +
+          (fate.outcome === "conflict"
+            ? ": modified on another device"
+            : fate.message
+              ? ": " + fate.message
+              : ""),
+      );
+      await refreshCurrentList();
+    } else if (fate.outcome === "conflict") {
+      showDetailConflict(
+        itemId,
+        (fate.answer && fate.answer.current) || {},
+        fields,
+      );
+    } else {
       indicator.textContent = fate.message
         ? "Save failed: " + fate.message
         : "Save failed";
     }
   }
 
-  function showDetailConflict(itemId, currentData) {
-    var indicator = document.getElementById("detail-save-indicator");
+  // The line of the task sheet that says what became of an edit: null
+  // where the sheet is closed, or shows another task by now.
+  function saveLineOf(itemId) {
+    if (!shownTask || shownTask.id !== itemId) return null;
+    return detailBody.querySelector(".detail-save-indicator");
+  }
+
+  // Offers the two ways out of an edit refused as out of date: the task
+  // as the server has it (currentData), or the edit (fields) on top.
+  function showDetailConflict(itemId, currentData, fields) {
+    var indicator = saveLineOf(itemId);
     if (!indicator) return;
     indicator.textContent = "";
     indicator.className = "detail-save-indicator detail-conflict";
@@ -8128,8 +8608,13 @@
     refreshBtn.className = "conflict-btn";
     refreshBtn.textContent = "Refresh";
     refreshBtn.addEventListener("click", async function () {
+      focusInPlace(detailClose);
+      indicator.textContent = "";
+      indicator.className = "detail-save-indicator";
       await refreshCurrentList();
-      openDetailSheet(itemId);
+      // Drawn whether or not the task has changed since: the sheet
+      // still shows the edit.
+      if (saveLineOf(itemId)) openDetailSheet(itemId);
     });
     indicator.appendChild(refreshBtn);
 
@@ -8137,10 +8622,14 @@
     forceBtn.className = "conflict-btn conflict-force";
     forceBtn.textContent = "Force Save";
     forceBtn.addEventListener("click", function () {
-      var pending = lastSavedFields || {};
-      pending.force = true;
-      pending.updated_at = currentData.updated_at;
-      saveItemFieldForce(itemId, pending);
+      focusInPlace(detailClose);
+      saveItemFieldForce(
+        itemId,
+        Object.assign({}, fields, {
+          force: true,
+          updated_at: currentData.updated_at,
+        }),
+      );
     });
     indicator.appendChild(forceBtn);
   }
@@ -8154,13 +8643,120 @@
   function leaveDetailSheet() {
     if (!detailSheet || detailSheet.classList.contains("hidden")) return;
     if (detailSheet.classList.contains("closing")) return;
-    animateSheetClose(detailSheet);
+    hideDetailSheet();
   }
 
+  // Closes it and leaves the task's address: for the results it was
+  // opened beside, or for the list.
   function closeDetailSheet() {
-    animateSheetClose(detailSheet, function () {
-      if (location.hash.startsWith("#/item/")) location.hash = "#/";
+    hideDetailSheet(function () {
+      if (location.hash.startsWith("#/item/")) navigateTo(shownView());
     });
+  }
+
+  function hideDetailSheet(afterClose) {
+    var itemId = shownTask && shownTask.id;
+    // A field in use is left first, and what was typed there saved.
+    giveFocusBack(detailSheet, itemId && taskOnScreen(itemId));
+    shownTask = null;
+    keepingTaskInPlace(itemId, function () {
+      animateSheetClose(detailSheet, afterClose);
+      _fitCalendar();
+      markOpenTask();
+    });
+  }
+
+  // ====================================================================
+  // The open task in the view beside it
+  // ====================================================================
+
+  // The task that is open in the panel of a wide window. In a narrow
+  // one the sheet covers the view, and nothing there is marked.
+  function openTaskId() {
+    return wideWindow.matches && shownTask ? shownTask.id : null;
+  }
+
+  // Marks a task's row, card or line where it is the open one. Each is
+  // marked as it is made.
+  function markIfOpen(el) {
+    var open = el.dataset.id === openTaskId();
+    el.classList.toggle("open-task", open);
+    if (open) el.setAttribute("aria-current", "true");
+    else el.removeAttribute("aria-current");
+  }
+
+  // Another task was opened, or the panel closed.
+  function markOpenTask() {
+    document.querySelectorAll("#main [data-id]").forEach(markIfOpen);
+    _outlineOpenTask();
+  }
+
+  // What is on screen in the main area of this kind.
+  function onScreenIn(selector) {
+    return Array.from(
+      document.querySelectorAll("#main > .view.active " + selector),
+    ).filter(isOnScreen);
+  }
+
+  // The element a task is shown by in the view on screen: its row, its
+  // card or its line in the month. A bar of the hour grid is none.
+  function taskOnScreen(itemId) {
+    return onScreenIn("[data-id]:not(.cal-open-task)").find(function (el) {
+      return el.dataset.id === itemId;
+    });
+  }
+
+  // Changes the width of the view. Its lines wrap anew, and what was
+  // being looked at would move: the task the change is about stays at
+  // its height on screen or, where that is out of sight, the first one
+  // that is not. A task that is opened is brought into sight as well.
+  function keepingTaskInPlace(itemId, change) {
+    if (!wideWindow.matches) {
+      change();
+      return;
+    }
+    var header = document.getElementById("header");
+    var top = header.getBoundingClientRect().bottom;
+    var inSight = onScreenIn("[data-id]").filter(function (el) {
+      var at = el.getBoundingClientRect();
+      return at.bottom > top && at.top < window.innerHeight;
+    });
+    var anchor =
+      inSight.find(function (el) {
+        return el.dataset.id === itemId;
+      }) || inSight[0];
+    var was = anchor && anchor.getBoundingClientRect().top;
+    change();
+    if (anchor && isOnScreen(anchor)) {
+      window.scrollBy(0, anchor.getBoundingClientRect().top - was);
+    }
+    var opened =
+      onScreenIn(".cal-open-task")[0] ||
+      (shownTask && taskOnScreen(shownTask.id));
+    if (opened) opened.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  // Which control of which task has the focus in the main area, or
+  // null. A draw replaces every row and card, and the focus fell to the
+  // page with the one it was on.
+  function focusedTask() {
+    var el = document.activeElement;
+    var task = el && el.closest ? el.closest("#main [data-id]") : null;
+    if (!task) return null;
+    return { id: task.dataset.id, control: el === task ? "" : el.classList[0] };
+  }
+
+  // Gives the focus back after a draw: to the same control of the same
+  // task, or to the view where the task is gone.
+  function focusTaskAgain(focused) {
+    if (!focused || document.activeElement !== document.body) return;
+    var task = taskOnScreen(focused.id);
+    var control =
+      task &&
+      focused.control &&
+      task.getElementsByClassName(focused.control)[0];
+    var to = control || task || onScreenIn("")[0];
+    if (to) focusInPlace(to);
   }
 
   if (detailClose) detailClose.addEventListener("click", closeDetailSheet);
@@ -8188,7 +8784,7 @@
   // The search on screen is made again: what it was made from has
   // changed (the queue of changes, the server being back).
   function searchAgain() {
-    if (appReady && getRoute().view === "search") doSearch(true);
+    if (appReady && shownView() === "search") doSearch(true);
   }
 
   // The tags to filter by: the server's, or without it those of the
@@ -8612,6 +9208,7 @@
       searchNote.classList.toggle("hidden", notes.length === 0);
     }
     if (searchEmpty) searchEmpty.classList.toggle("hidden", !none);
+    var focused = focusedTask();
     searchResults.innerHTML = "";
     foundTasks = {};
     groups.forEach(function (group) {
@@ -8641,6 +9238,7 @@
       });
       searchResults.appendChild(groupDiv);
     });
+    focusTaskAgain(focused);
   }
 
   // Deletes the answers to earlier searches from the service worker's
@@ -8901,6 +9499,10 @@
     if (cardEl) cardEl.classList.add("item-exit");
     haptic(10);
     var path = "/items/" + itemId;
+    deletingHere[itemId] = true;
+    // An edit of it that still waits goes first: after the delete it was
+    // refused, and Undo brought the task back without it.
+    if (pendingItemFields[itemId]) await changesAreKept();
     var ua = getItemUpdatedAt(itemId);
     var opts = { method: "DELETE" };
     if (ua !== undefined) {
@@ -8910,8 +9512,9 @@
     var name = reminderText ? '"' + reminderText + '"' : "Item";
     var step = {};
     var outcome = await sendOrQueue(path, opts, step);
+    if (outcome === "sent") await refreshCurrentList();
+    delete deletingHere[itemId];
     if (outcome === "sent") {
-      await refreshCurrentList();
       showToast(name + " deleted", function () {
         restoreDeletedItem(itemId, name);
       });
@@ -9257,8 +9860,11 @@
         // A click in the name field places the caret there.
         if (e.target.closest(".list-rename-input")) return;
         if (wideWindow.matches) {
-          // Beside Search or Settings a list leads back to the tasks.
-          if (shownView() !== "home") navigateTo("home");
+          // Beside Search or Settings a list leads back to the tasks,
+          // and a task of the list that is left does not stay open.
+          if (lst.id !== currentListId || shownView() !== "home") {
+            navigateTo("home");
+          }
         } else {
           closeListSheet();
         }
@@ -9417,9 +10023,12 @@
         e.preventDefault();
         commitRename(true);
       }
-      // The name stays as it was. In a narrow window the same key
-      // closes the sheet the lists are in.
-      if (e.key === "Escape" && !left) leaveField(true);
+      // The name stays as it was. The key is the field's alone: the
+      // next one closes the sheet the lists are in, or an open task.
+      if (e.key === "Escape" && !left) {
+        e.stopPropagation();
+        leaveField(true);
+      }
     });
   }
 
@@ -9498,9 +10107,9 @@
         await refreshLists();
         nameChosenList(name);
         renderListSheetBody(cachedLists);
-        // Made beside Search or Settings of a wide window, the new
-        // list is shown as any list chosen there is.
-        if (wideWindow.matches && shownView() !== "home") navigateTo("home");
+        // Made in a wide window beside Search, Settings or an open
+        // task, the new list is shown as any list chosen there is.
+        if (wideWindow.matches) navigateTo("home");
         refreshCurrentList();
       } catch (e) {
         if (!e.noAnswer) showToast(e.message || "Failed to create list");
@@ -9616,7 +10225,7 @@
     ]);
     if (!forgotten[0] && !forgotten[1]) return;
     // What is on screen of all lists together is read again.
-    var view = getRoute().view;
+    var view = shownView();
     if (view === "search") refreshSearch();
     if (view === "settings") refreshTrash();
   }

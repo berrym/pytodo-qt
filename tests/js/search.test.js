@@ -265,7 +265,11 @@ function page(options) {
       "var setTimeout = function (run, wait) { env.timers.push({ run: run, wait: wait }); return env.timers.length; };",
       "var clearTimeout = function (timer) { if (timer) env.timers[timer - 1].cleared = true; };",
       "var document = { createElement: env.element };",
-      "function getRoute() { return { view: env.view }; }",
+      "function shownView() { return env.view; }",
+      // The focus on a result (task_panel.test.js): read before the
+      // results are taken away, given back once they are drawn.
+      "function focusedTask() { env.focus = ['read with ' + env.results.children.length]; return 'the focus'; }",
+      "function focusTaskAgain(focused) { env.focus.push(focused + ' given back with ' + env.results.children.length); }",
       "function waitingChanges() { return env.queue; }",
       "function api(address, opts) { env.wantedNow = searchWanted(); return env.api(address, opts); }",
       "async function apiAnswer(address) { env.asked.push({ address: address, whole: true }); if (!env.workerHas) throw new TypeError('Failed to fetch'); var id = /lists\\/(\\w+)/.exec(address)[1]; if (!env.workerHas[id]) throw new TypeError('Failed to fetch'); return { data: { items: env.workerHas[id], board_columns: ['Ideas', 'Grown'] }, savedAt: 5 }; }",
@@ -1021,9 +1025,26 @@ test("the page makes the search again where what it was made from changes", () =
 test("a press in the search's results is followed as one in a list is", () => {
   assert.ok(
     source.includes(
-      '"#list-view, #board-view, #calendar-view, #search-results"',
+      '"#list-view, #board-view, #calendar-view, #search-results, #detail-body"',
     ),
   );
+});
+
+test("results drawn again give the focus back to the one that had it", async () => {
+  const made = page({ away: true });
+  await made.search("the");
+  made.env.focus = null;
+  // Nothing is drawn, and the focus is left where it is.
+  made.again();
+  await settled();
+  assert.equal(made.env.focus, null);
+  made.env.queue = [change("DELETE", "/items/a1")];
+  made.again();
+  await settled();
+  assert.deepEqual(made.env.focus, [
+    "read with 2",
+    "the focus given back with 2",
+  ]);
 });
 
 test("the end of a press makes the list's waiting redraw and the search's, each once", async () => {

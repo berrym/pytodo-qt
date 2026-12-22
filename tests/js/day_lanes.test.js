@@ -280,6 +280,7 @@ test("a bar without a lane that is alone at its time is drawn as itself", () => 
   ]);
   assert.equal(placed.more.length, 1);
   assert.equal(placed.more[0].count, 2);
+  assert.deepEqual(placed.more[0].item_ids.sort(), ["C", "D"]);
   assert.equal(placed.more[0].start_minute, 540);
   assert.equal(placed.more[0].end_minute, 600);
   const e = placed.bars.find((b) => b.seg.item_id === "E");
@@ -358,7 +359,7 @@ test("the block is the count, and a tap on it is for the day", () => {
     ctx,
     hits,
     "2030-06-15",
-    { count: 3, x: 100, w: 30 },
+    { count: 3, item_ids: ["A", "B", "C"], x: 100, w: 30 },
     420,
     45,
   );
@@ -370,7 +371,17 @@ test("the block is the count, and a tap on it is for the day", () => {
   assert.equal(labels[0].align, "center");
   assert.equal(labels[0].zone.fill, "#6c6c6c");
   assert.equal(ctx.textAlign, "start");
-  assert.deepEqual(hits, [{ x: 100, y: 420, w: 30, h: 45, day: "2030-06-15" }]);
+  // It knows the tasks it counts: one of them can be the open one.
+  assert.deepEqual(hits, [
+    {
+      x: 100,
+      y: 420,
+      w: 30,
+      h: 45,
+      day: "2030-06-15",
+      item_ids: ["A", "B", "C"],
+    },
+  ]);
 });
 
 test("a block too low for text is still there to tap", () => {

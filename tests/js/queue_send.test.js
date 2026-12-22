@@ -174,7 +174,6 @@ function page(disk, network, options) {
   env.indicator = {
     textContent: "",
     className: "",
-    isConnected: true,
     appendChild(label) {
       env.indicator.textContent += label;
     },
@@ -253,15 +252,26 @@ function page(disk, network, options) {
       functionText("onRedo"),
       // The task sheet: its line for what became of an edit, and what
       // it knows of a task.
-      "var document = { getElementById: function (id) { return id === 'detail-save-indicator' ? env.indicator : null; } };",
+      "var shownTask = { id: '" + ITEM_A + "' };",
+      "var detailBody = { querySelector: function (part) { return part === '.detail-save-indicator' ? env.indicator : null; } };",
+      "var cachedItems = [{ id: '" + ITEM_A + "', reminder: 'Order seeds' }];",
       "var saveDebounceTimer = null;",
       "var pendingItemFields = {};",
-      "var lastSavedFields = null;",
+      "var sentItemFields = {};",
+      "var deletingHere = {};",
+      "var goneTask = null;",
+      "var listIsServers = true;",
+      "function followShownTask() { env.calls.push('sheet follows, on its way: ' + JSON.stringify(sentItemFields)); }",
       "function getItemUpdatedAt(itemId) { return env.timeUnknown ? undefined : 5; }",
       "function updateCachedItemTimestamp(itemId, at) { env.calls.push('seen at ' + at); }",
-      "function showDetailConflict(itemId, current) { env.calls.push('conflict with ' + JSON.stringify(current)); }",
+      "function showDetailConflict(itemId, current, fields) { env.calls.push('conflict with ' + JSON.stringify(current)); env.offered = fields; }",
       "function createUnsentLabel() { return 'Not sent'; }",
+      functionText("saveLineOf"),
+      functionText("saveItemField"),
       functionText("flushPendingItemFields"),
+      // A task deleted in the page.
+      "function haptic() {}",
+      functionText("onDelete"),
       functionText("sendItemFields"),
       functionText("saveItemFieldForce"),
       // The board: a card picked up to be moved.
@@ -318,7 +328,14 @@ function page(disk, network, options) {
       "  redoLatest: onRedo,",
       "  underWay: function () { return changesUnderWay.length; },",
       "  force: saveItemFieldForce,",
-      "  lastSaved: function () { return lastSavedFields; },",
+      // The task the sheet shows by now: null where it is closed.
+      "  showsTask: function (id) { shownTask = id === null ? null : { id: id }; },",
+      "  onTheWay: function () { return sentItemFields; },",
+      "  waitingEdits: function () { return pendingItemFields; },",
+      "  editField: saveItemField,",
+      "  gone: function (id) { goneTask = id; },",
+      "  remove: onDelete,",
+      "  removing: function () { return deletingHere; },",
       "  drop: executeDrop,",
       "  undo: undoQueuedDelete,",
       "  running: function () { return replayRunning; },",
@@ -1317,13 +1334,50 @@ test("an edit in the task sheet is sent through the queue, and the sheet says it
     change_id: "made-1",
   });
   assert.equal(made.env.indicator.textContent, "Saved \u2713");
+  // The sheet follows the task as the server stored it.
   assert.deepEqual(made.env.calls, [
     "seen at after " + EDIT_A,
     "refreshCurrentList",
+    "sheet follows, on its way: {}",
   ]);
   assert.deepEqual(disk.queue, []);
   // Nothing is said of it but in the sheet.
   assert.deepEqual(made.env.toasts, []);
+});
+
+test("an edit counts as on its way until the task has been read again with it", async () => {
+  // The page's copy of the task does not have it until then: a draw of
+  // the sheet in between showed the task as it had been.
+  const network = server();
+  network.slow = true;
+  const made = page(device([]), network);
+  let read;
+  made.env.listRead = () => new Promise((resolve) => (read = resolve));
+  const done = made.edit(ITEM_A, { priority: 1 });
+  await settled();
+  const waits = { [ITEM_A]: { priority: 1 } };
+  assert.deepEqual(made.onTheWay(), waits);
+  network.slow = false;
+  network.answer();
+  await settled();
+  assert.equal(made.env.indicator.textContent, "Saved \u2713");
+  assert.deepEqual(made.onTheWay(), waits);
+  read();
+  await done;
+  assert.deepEqual(made.onTheWay(), {});
+});
+
+test("an edit that was not taken, or is kept for later, is on its way no longer", async () => {
+  // A queued one is in what is drawn already.
+  const refused = server();
+  refused.status = 400;
+  for (const made of [
+    page(device([]), refused),
+    page(device([]), server(), { connected: false }),
+  ]) {
+    await made.edit(ITEM_A, { priority: 1 });
+    assert.deepEqual(made.onTheWay(), {});
+  }
 });
 
 test('without the server the edit is kept, and the sheet says "Not sent"', async () => {
@@ -1384,8 +1438,98 @@ test("an edit of a task changed elsewhere shows the sheet's own choice, with the
   // list is left as it is until one is chosen.
   assert.deepEqual(made.env.toasts, []);
   assert.deepEqual(disk.queue, []);
-  // Force Save sends what was last edited.
-  assert.deepEqual(made.lastSaved(), { notes: "by Friday", updated_at: 5 });
+  // Force Save sends the edit that was refused.
+  assert.deepEqual(made.env.offered, { notes: "by Friday", updated_at: 5 });
+});
+
+test("an edit refused after its sheet was left is said, and written in no other task's sheet", async () => {
+  // It was dropped without a word. What is said names the task.
+  for (const [status, said] of [
+    [409, "modified on another device"],
+    [400, "Invalid due date"],
+  ]) {
+    for (const now of [ITEM_B, null]) {
+      const network = server();
+      network.status = status;
+      network.error = "Invalid due date";
+      network.current = { id: ITEM_A, updated_at: 9 };
+      network.slow = true;
+      const made = page(device([]), network);
+      const done = made.edit(ITEM_A, { due_date: "soon" });
+      await settled();
+      made.showsTask(now);
+      made.env.indicator.textContent = "of another task";
+      network.slow = false;
+      network.answer();
+      await done;
+      assert.deepEqual(made.env.toasts, [
+        'The edit of "Order seeds" was not saved: ' + said,
+      ]);
+      assert.equal(made.env.indicator.textContent, "of another task");
+      // The row still showed the edit.
+      assert.deepEqual(made.env.calls, ["refreshCurrentList"]);
+    }
+  }
+});
+
+test("nothing is saved to a task whose sheet closed because it was deleted elsewhere", () => {
+  const made = page(device([]), server());
+  made.gone(ITEM_A);
+  made.editField(ITEM_A, { notes: "typed as it went" });
+  assert.deepEqual(made.waitingEdits(), {});
+  made.editField(ITEM_B, { notes: "of another" });
+  assert.deepEqual(made.waitingEdits(), { [ITEM_B]: { notes: "of another" } });
+});
+
+// --- A task deleted in the page ---
+
+test("an edit that waits goes before the delete of its task, and the list is read once", async () => {
+  // The edit went out after it and was refused, and Undo brought the
+  // task back without it.
+  const disk = device([]);
+  const network = server();
+  const made = page(disk, network);
+  made.editLater(ITEM_A, { reminder: "Order more seeds" });
+  await made.remove(ITEM_A, "Order seeds");
+  assert.deepEqual(network.received, [EDIT_A, "DELETE /items/" + ITEM_A]);
+  // Its row was drawn again between the two.
+  assert.equal(
+    made.env.calls.filter((call) => call === "refreshCurrentList").length,
+    1,
+  );
+  assert.deepEqual(made.env.toasts, ['"Order seeds" deleted']);
+  assert.deepEqual(made.removing(), {});
+});
+
+test("without the server the delete stands in the queue for the edit before it", async () => {
+  const disk = device([]);
+  const made = page(disk, server(), { connected: false });
+  made.editLater(ITEM_A, { reminder: "Order more seeds" });
+  await made.remove(ITEM_A, "Order seeds");
+  assert.deepEqual(
+    disk.queue.map((entry) => entry.opts.method),
+    ["DELETE"],
+  );
+  assert.deepEqual(made.env.toasts, ['"Order seeds" deleted (offline)']);
+});
+
+test("a delete the server refuses leaves the task as one that is not being deleted", async () => {
+  const network = server();
+  network.status = 409;
+  const made = page(device([]), network);
+  const row = {
+    classes: [],
+    classList: {
+      add: (name) => row.classes.push(name),
+      remove: (name) => row.classes.splice(row.classes.indexOf(name), 1),
+    },
+  };
+  const done = made.remove(ITEM_A, "Order seeds", row);
+  assert.deepEqual(made.removing(), { [ITEM_A]: true });
+  assert.deepEqual(row.classes, ["item-exit"]);
+  await done;
+  assert.deepEqual(made.removing(), {});
+  assert.deepEqual(row.classes, []);
 });
 
 test("Force Save sends the edit again on the task's present state", async () => {
@@ -1401,8 +1545,6 @@ test("Force Save sends the edit again on the task's present state", async () => 
     change_id: "made-2",
   });
   assert.equal(made.env.indicator.textContent, "Saved \u2713");
-  // What Force Save would send again is the edit, not itself.
-  assert.deepEqual(made.lastSaved(), { notes: "by Friday", updated_at: 5 });
 });
 
 test("an edit the server will not accept shows the server's reason in the sheet", async () => {
@@ -1435,7 +1577,7 @@ test("a sheet that was closed meanwhile is not written to", async () => {
   const done = made.edit(ITEM_A, { notes: "by Friday" });
   await settled();
   // Closed, or opened for another task: its line is another one.
-  made.env.indicator.isConnected = false;
+  made.showsTask(ITEM_B);
   made.env.indicator.textContent = "of another task";
   network.answer();
   await done;

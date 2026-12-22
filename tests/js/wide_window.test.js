@@ -141,6 +141,7 @@ function makePage() {
       },
       select: () => {},
       // The event rises from the element to the top unless stopped.
+      // Returns whether it got there.
       send: (type, fields) => {
         let stopped = false;
         const event = Object.assign(
@@ -156,6 +157,7 @@ function makePage() {
         for (let at = el; at && !stopped; at = at.parentElement) {
           (at.listeners[type] || []).slice().forEach((run) => run(event));
         }
+        return !stopped;
       },
     };
     Object.defineProperty(el, "className", {
@@ -209,6 +211,7 @@ const LISTS = [
 // options:
 //   wide     the window is 1024 px wide or more
 //   hash     the address, "#/" where none is given
+//   state    what the address's entry in the history says of it
 //   current  the chosen list, "home" where none is given
 //   offline  the server cannot be reached
 //   refuses  the status the server refuses a rename with
@@ -252,6 +255,9 @@ function page(options) {
       "var localStorage = { getItem: function (key) { return env.store[key] || null; } };",
       "var INSTALL_DISMISSED_KEY = 'pytodo_install_dismissed';",
       "var location = { get hash() { return env.hash; } };",
+      "var history = { get state() { return env.state || null; } };",
+      // The task sheet is arranged with the page (task_panel.test.js).
+      "function arrangeDetailSheet() { env.calls.push('task sheet arranged'); }",
       "var wideWindow = { get matches() { return env.wide; } };",
       "var headerTitle = env.title, listPickerName = env.picker;",
       "var bottomNav = env.nav, navLists = env.navLists, listPanel = env.panel;",
@@ -435,13 +441,16 @@ test("in a wide window the lists are in the bar and the bar is first", () => {
   assert.equal(p.env.container.children[0], p.env.nav);
   assert.equal(rows(p).length, 3, "and they are drawn");
   assert.equal(p.env.title.textContent, "Home");
+  assert.ok(p.env.calls.includes("task sheet arranged"));
 });
 
 test("in a narrow window the lists are in their sheet and the bar is last", () => {
   const p = page({ wide: true });
   p.arrangePage();
   p.env.wide = false;
+  p.env.calls.length = 0;
   p.arrangePage();
+  assert.ok(p.env.calls.includes("task sheet arranged"));
   assert.equal(p.env.panel.parentElement, p.env.sheetContent);
   const all = p.env.container.children;
   assert.equal(all[all.length - 1], p.env.nav);
@@ -545,15 +554,48 @@ test("the name pressed in a wide window shows the list and closes nothing", () =
   const p = page({ wide: true });
   p.draw();
   nameOf(p, "work").send("click");
-  assert.deepEqual(p.env.calls, ["chose work"]);
+  assert.deepEqual(p.env.calls, ["to home", "chose work"]);
   assert.deepEqual(marked(p), ["work"]);
+});
+
+test("the chosen list pressed again leaves an open task open", () => {
+  const p = page({ wide: true, hash: "#/item/h1" });
+  p.draw();
+  nameOf(p, "home").send("click");
+  assert.deepEqual(p.env.calls, ["chose home"]);
+  assert.equal(p.env.hash, "#/item/h1");
+});
+
+test("another list pressed leaves the task that is open", () => {
+  const p = page({ wide: true, hash: "#/item/h1" });
+  p.draw();
+  nameOf(p, "work").send("click");
+  assert.deepEqual(p.env.calls, ["to home", "chose work"]);
+  assert.equal(p.env.hash, "#/");
+});
+
+test("a task open beside the results of a search: the view is the search", () => {
+  // Title and marks are the search's, and the chosen list pressed leads
+  // to its tasks. In a narrow window the task lies over the tasks.
+  const beside = { hash: "#/item/h1", state: { over: "search" } };
+  const p = page(Object.assign({ wide: true }, beside));
+  p.draw();
+  p.showHeaderTitle();
+  assert.equal(p.env.title.textContent, "Search");
+  assert.deepEqual(marked(p), []);
+  nameOf(p, "home").send("click");
+  assert.deepEqual(p.env.calls, ["to home", "chose home"]);
+
+  const narrow = page(beside);
+  narrow.draw();
+  assert.deepEqual(marked(narrow), ["home"]);
 });
 
 test("a click on the counts shows the list as one on the name does", () => {
   const p = page({ wide: true });
   p.draw();
   rowOf(p, "work").querySelector(".list-row-stats").send("click");
-  assert.deepEqual(p.env.calls, ["chose work"]);
+  assert.deepEqual(p.env.calls, ["to home", "chose work"]);
 });
 
 for (const view of ["search", "settings"]) {
@@ -696,7 +738,10 @@ test("the focus going elsewhere renames too, and is left where it went", async (
 test("Escape leaves the name as it was, whatever was typed", async () => {
   const p = renaming();
   field(p).value = "Typed and not wanted";
-  field(p).send("keydown", { key: "Escape" });
+  // One thing for each press: the page does not see this one, which
+  // closed the sheet or the open task as well. Other keys go on.
+  assert.equal(field(p).send("keydown", { key: "a" }), true);
+  assert.equal(field(p).send("keydown", { key: "Escape" }), false);
   await settled();
   assert.deepEqual(p.env.calls, []);
   assert.equal(field(p), null);
@@ -793,6 +838,54 @@ test("in a wide window, where the bar is at the side, down to the window's end",
   p.env.nav.getBoundingClientRect = () => ({ top: 0 });
   const el = { getBoundingClientRect: () => ({ top: 100 }) };
   assert.equal(p.roomAbove(el), 900 - 100 - 8);
+});
+
+// -- a list made --
+
+// The Create button's own listener, run once in a window of either width.
+async function listMade(wide) {
+  const start = 'listCreateBtn.addEventListener("click", async function () {';
+  const from = source.indexOf(start);
+  assert.notEqual(from, -1, "the button's listener is in app.js");
+  const env = { wide: wide, calls: [] };
+  const press = new Function(
+    "env",
+    [
+      "var press, currentListId = 'home', cachedLists = [], CHOSEN_LIST_KEY = 'chosen';",
+      "var wideWindow = { matches: env.wide };",
+      "var listCreateInput = { value: ' Trips ' };",
+      "var listCreateBtn = { addEventListener: function (type, run) { press = run; } };",
+      "async function serverOnly() { return { id: 'trips' }; }",
+      "function showToast() {}",
+      "function keepPlace(key, id) { env.calls.push('kept ' + id); }",
+      "async function refreshLists() {}",
+      "function nameChosenList(name) { env.calls.push('named ' + name); }",
+      "function renderListSheetBody() {}",
+      "function navigateTo(view) { env.calls.push('to ' + view); }",
+      "function refreshCurrentList() { env.calls.push('read ' + currentListId); }",
+      source.slice(from, source.indexOf("\n    });\n", from) + 9),
+      "return press;",
+    ].join("\n"),
+  )(env);
+  await press();
+  return env.calls;
+}
+
+test("a list made in a wide window is shown, whatever was open beside it", async () => {
+  assert.deepEqual(await listMade(true), [
+    "kept trips",
+    "named Trips",
+    "to home",
+    "read trips",
+  ]);
+});
+
+test("in a narrow window the sheet the list was made in stays", async () => {
+  assert.deepEqual(await listMade(false), [
+    "kept trips",
+    "named Trips",
+    "read trips",
+  ]);
 });
 
 // -- the install banner --
