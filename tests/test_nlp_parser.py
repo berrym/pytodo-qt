@@ -6,7 +6,7 @@ All date-dependent tests use the ``today`` parameter for deterministic results.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 import pytest
 
@@ -2285,6 +2285,210 @@ class TestPartOfDayPhrasing:
 # ---------------------------------------------------------------------------
 # TestMomentPrepositions
 # ---------------------------------------------------------------------------
+
+
+class TestTimeWordsInReminderNames:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "set up morning routine",
+            "buy morning coffee",
+            "book the night train",
+            "plan evening gown fitting",
+            "good morning card for mom",
+            "read the midnight library",
+            "buy night light",
+            "plan the noon meeting",
+            "schedule early morning swim lessons",
+        ],
+    )
+    def test_a_time_word_before_its_noun_is_not_a_schedule(self, text: str) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == text
+        assert result.due_date is None
+        assert result.due_time is None
+        assert result.due_time_block is None
+        assert result.priority is None
+
+    @pytest.mark.parametrize(
+        ("text", "name", "day", "clock", "block", "recurrence", "inferred"),
+        [
+            ("morning meeting", "meeting", TODAY, None, "morning", None, True),
+            ("early evening walk", "walk", TODAY, None, "early_evening", None, True),
+            ("end of day report", "report", TODAY, time(17), "evening", None, True),
+            ("late afternoon snack daily", "snack", TODAY, None, "late_afternoon", "daily", False),
+            ("afternoon snack daily", "snack", TODAY, None, "afternoon", "daily", False),
+            ("midnight deadline sunday", "deadline", date(2026, 3, 15), time(0), None, None, False),
+            ("evening meeting at 9", "meeting", TODAY, time(21), "evening", None, True),
+            ("night shift at 11", "shift", TODAY, time(23), "night", None, True),
+            (
+                "attend evening meeting at 9",
+                "attend evening meeting",
+                TODAY,
+                time(9),
+                None,
+                None,
+                True,
+            ),
+        ],
+    )
+    def test_corpus_part_of_day_schedules(
+        self,
+        text: str,
+        name: str,
+        day: date,
+        clock: time | None,
+        block: str | None,
+        recurrence: str | None,
+        inferred: bool,
+    ) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == name
+        assert result.due_date == day
+        assert result.due_time == clock
+        assert result.due_time_block == block
+        assert result.recurrence_type == recurrence
+        assert result.due_date_inferred == inferred
+
+    @pytest.mark.parametrize(
+        ("text", "name", "block"),
+        [
+            ("morning call with Bob", "call with Bob", "morning"),
+            ("afternoon tea with Ann", "tea with Ann", "afternoon"),
+        ],
+    )
+    def test_a_leading_time_word_schedules_even_before_a_noun(
+        self, text: str, name: str, block: str
+    ) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == name
+        assert result.due_date == TODAY
+        assert result.due_time is None
+        assert result.due_time_block == block
+
+    @pytest.mark.parametrize(
+        ("text", "name", "clock", "block", "priority", "tags"),
+        [
+            ("p1 evening meeting at 9", "meeting", time(21), "evening", 1, []),
+            ("high priority morning pages", "pages", None, "morning", 1, []),
+            ("#home night shift at 11", "shift", time(23), "night", None, ["@home"]),
+            ("p1 tonight show Sam the photos", "show Sam the photos", None, "evening", 1, []),
+            ("p1 #home early evening walk", "walk", None, "early_evening", 1, ["@home"]),
+        ],
+    )
+    def test_leading_metadata_does_not_hide_a_scheduling_phrase(
+        self,
+        text: str,
+        name: str,
+        clock: time | None,
+        block: str,
+        priority: int | None,
+        tags: list[str],
+    ) -> None:
+        result = parse(text, now=datetime.combine(TODAY, time(6)))
+        assert result.reminder == name
+        assert result.due_date == TODAY
+        assert result.due_time == clock
+        assert result.due_time_block == block
+        assert result.priority == priority
+        assert result.tags == tags
+
+    @pytest.mark.parametrize(
+        ("text", "name", "tags"),
+        [
+            ("#home buy morning coffee", "buy morning coffee", ["@home"]),
+            ("I need a night light", "night light", []),
+        ],
+    )
+    def test_words_before_a_time_word_still_count(
+        self, text: str, name: str, tags: list[str]
+    ) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == name
+        assert result.due_date is None
+        assert result.due_time is None
+        assert result.due_time_block is None
+        assert result.tags == tags
+
+    def test_an_explicit_block_does_not_consume_a_time_word_in_the_name(self) -> None:
+        result = parse("buy morning coffee tomorrow evening", today=TODAY)
+        assert result.reminder == "buy morning coffee"
+        assert result.due_date == TODAY + timedelta(days=1)
+        assert result.due_time_block == "evening"
+
+    @pytest.mark.parametrize(
+        ("text", "name", "clock"),
+        [
+            ("tonight show Sam the photos", "show Sam the photos", None),
+            ("tonight show mom the garden at 8", "show mom the garden", time(20)),
+            ("tonight show at 9", "show", time(21)),
+            ("Tonight Show", "Show", None),
+        ],
+    )
+    def test_leading_tonight_schedules_show(self, text: str, name: str, clock: time | None) -> None:
+        result = parse(text, now=datetime.combine(TODAY, time(12)))
+        assert result.reminder == name
+        assert result.due_date == TODAY
+        assert not result.due_date_inferred
+        assert result.due_time == clock
+        assert result.due_time_block == "evening"
+
+    @pytest.mark.parametrize(
+        "name", ["buy morning coffee", "watch late night show", "watch Tonight Show"]
+    )
+    def test_a_time_word_in_a_name_sets_no_time(self, name: str) -> None:
+        result = parse(name, today=TODAY)
+        assert result.reminder == name
+        assert result.due_date is None
+        assert result.due_time is None
+        assert result.due_time_block is None
+
+    @pytest.mark.parametrize(
+        "name", ["buy morning coffee", "watch late night show", "watch Tonight Show"]
+    )
+    def test_an_adjective_does_not_change_a_separate_clock_time(self, name: str) -> None:
+        result = parse(f"{name} at 3:30", today=TODAY)
+        assert result.reminder == name
+        assert result.due_time == time(15, 30)
+        assert result.due_time_block is None
+
+    @pytest.mark.parametrize(
+        ("text", "name", "date_offset", "block"),
+        [
+            ("call mom in the morning", "call mom", 0, "morning"),
+            ("call mom tomorrow morning", "call mom", 1, "morning"),
+            ("gym morning", "gym", 0, "morning"),
+        ],
+    )
+    def test_a_separate_time_word_still_schedules_the_reminder(
+        self, text: str, name: str, date_offset: int, block: str
+    ) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == name
+        assert result.due_date == TODAY + timedelta(days=date_offset)
+        assert result.due_time_block == block
+
+    @pytest.mark.parametrize(
+        ("text", "name", "block", "priority"),
+        [
+            ("tonight call mom", "call mom", "evening", None),
+            ("call mom tonight about dinner", "call mom about dinner", "evening", None),
+            ("morning call mom", "call mom", "morning", None),
+            ("evening: water the plants", "water the plants", "evening", None),
+            ("call bob morning urgent", "call bob", "morning", 1),
+            ("call bob morning p1", "call bob", "morning", 1),
+        ],
+    )
+    def test_time_words_that_read_as_schedules(
+        self, text: str, name: str, block: str, priority: int | None
+    ) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == name
+        assert result.due_date == TODAY
+        assert result.due_time is None
+        assert result.due_time_block == block
+        assert result.priority == priority
+        assert not result.subtask_reminders
 
 
 class TestMomentPrepositions:

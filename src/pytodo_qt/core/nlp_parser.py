@@ -2311,6 +2311,10 @@ def _extract_dates_and_times(
     tod = intents["time_of_day"]
     tod_phrases = intents["time_of_day_phrases"]
     time_block_words = intents.get("time_block_words", {})
+    part_of_day_time_links: set[str] = intents["part_of_day_time_links"]
+    range_words: set[str] = intents["range_words"]
+    # A range closer does not open a clock expression for the AM/PM hint.
+    time_introducers = part_of_day_time_links - range_words
     _today_implying_words = {"tonight"}
     # Meal words set the block but stay in the reminder (they're meaningful content).
     _meal_words = {"breakfast", "lunch", "dinner", "supper", "lunchtime"}
@@ -2350,6 +2354,86 @@ def _extract_dates_and_times(
                 return len(words)
         return 0
 
+    def _separate_time_phrase(start: int, stop: int, prefixes: list[list[str]] = lead_ins) -> bool:
+        """A scheduling phrase, rather than a name such as "morning coffee"."""
+        if stop == len(tokens):
+            return True
+
+        prev = start - 1
+        if prev >= 0 and tokens[prev].text in intents.get("part_of_day_modifiers", {}):
+            prev -= 1
+        # A priority or tag already taken out is not part of the name.
+        first = prev
+        while first >= 0 and not _token_free(first):
+            first -= 1
+        if first < 0:
+            return True
+        if tokens[prev].text in intents.get("part_of_day_today_words", set()):
+            return True
+        if _lead_in_length(prev, prefixes):
+            return True
+        span = tracker.span_at(tokens[prev].start)
+        if span is not None and span.kind is EntityKind.DATE:
+            return True
+
+        following = tokens[stop]
+        # Inside the text, "tonight" dates the task unless it is part
+        # of a name, as in "watch Tonight Show".
+        if stop == start + 1 and tokens[start].text in intents["night_words"]:
+            return following.text not in intents["night_word_names"]
+
+        span = tracker.span_at(following.start)
+        if span is not None and span.kind in (
+            EntityKind.DATE,
+            EntityKind.PRIORITY,
+            EntityKind.TAG,
+            EntityKind.RECURRENCE,
+            EntityKind.ADVANCE_REMINDER,
+        ):
+            return True
+        # Edge priorities such as "urgent" are only reserved after dates.
+        # Do not use words such as "routine", which can be part of a title.
+        if (
+            stop + 1 == len(tokens)
+            and intents["priority_position"].get(following.text.rstrip("!?")) == "edge"
+        ):
+            return True
+
+        gap = text[tokens[stop - 1].end : following.start]
+        if any(mark in gap for mark in _CLAUSE_PUNCTUATION):
+            return True
+
+        if _parse_time_token(following.text) is not None:
+            return True
+        first, dash, last = following.text.replace("\u2013", "-").partition("-")
+        if dash and all(
+            word.isdigit() or _parse_time_token(word) is not None for word in (first, last)
+        ):
+            return True
+        if stop + 1 < len(tokens) and following.text in part_of_day_time_links:
+            word = tokens[stop + 1].text
+            return (
+                word in tod
+                or _parse_time_token(word) is not None
+                or _token_to_number(word) is not None
+            )
+        if (
+            stop + 1 < len(tokens)
+            and _token_to_number(following.text) is not None
+            and tokens[stop + 1].text in range_words
+        ):
+            return True
+        # Another part of day after a lead-in: "morning in the evening".
+        for words in lead_ins:
+            after = stop + len(words)
+            if (
+                after < len(tokens)
+                and [tok.text for tok in tokens[stop:after]] == words
+                and tokens[after].text in part_of_day_words
+            ):
+                return True
+        return False
+
     # Multi-word time_of_day phrases first ("this morning", "this afternoon", etc.)
     for window_size in (3, 2):
         for j in range(len(tokens) - window_size + 1):
@@ -2359,7 +2443,7 @@ def _extract_dates_and_times(
             if not tracker.is_free(start, end):
                 continue
             phrase = " ".join(t.text for t in phrase_tokens)
-            if phrase in tod_phrases:
+            if phrase in tod_phrases and _separate_time_phrase(j, j + window_size, moment_lead_ins):
                 # A lead-in directly before the phrase goes with it: "by
                 # end of day".
                 lead_in = _lead_in_length(j - 1, moment_lead_ins) if j > 0 else 0
@@ -2373,7 +2457,11 @@ def _extract_dates_and_times(
                         block_span = (start, end)
                         block_set_time = True
             # Multi-word time block phrases ("late afternoon", "early morning", "first thing")
-            if phrase in time_block_words and due_time_block is None:
+            if (
+                phrase in time_block_words
+                and due_time_block is None
+                and _separate_time_phrase(j, j + window_size)
+            ):
                 due_time_block = time_block_words[phrase]
                 if due_time_block is None:
                     continue
@@ -2389,9 +2477,15 @@ def _extract_dates_and_times(
 
     # Track whether Phase 2 skipped "morning"/"evening" for AM/PM context in Phase 3
     _skipped_tod_context: str | None = None
+    title_moments: set[int] = set()
 
     for j, tok in enumerate(tokens):
         if not tracker.is_free(tok.start, tok.end):
+            continue
+        if (tok.text in tod or tok.text in part_of_day_words) and not _separate_time_phrase(
+            j, j + 1, moment_lead_ins
+        ):
+            title_moments.add(tok.start)
             continue
         # A word followed by a time-introducing word + potential time
         # ("morning at 9", "tonight at 9") only says whether that time is
@@ -2399,7 +2493,7 @@ def _extract_dates_and_times(
         if (
             (tok.text in tod or tok.text in part_of_day_words)
             and j + 2 < len(tokens)
-            and tokens[j + 1].text in ("at", "by", "before", "after", "between", "from")
+            and tokens[j + 1].text in time_introducers
         ):
             _skipped_tod_context = tok.text
             continue
@@ -2432,7 +2526,9 @@ def _extract_dates_and_times(
                 phrase = (
                     " ".join(t.text for t in phrase_tokens) if window_size > 1 else tokens[j].text
                 )
-                if phrase in time_block_words:
+                if phrase in time_block_words and (
+                    phrase in _meal_words or _separate_time_phrase(j, j + window_size)
+                ):
                     block = time_block_words[phrase]
                     if phrase in _meal_words:
                         if _meal_fallback is None:
@@ -2541,7 +2637,7 @@ def _extract_dates_and_times(
         # A second part-of-day word repeats the block already read:
         # "first thing in the morning", "first thing tomorrow morning".
         for j, tok in enumerate(tokens):
-            if tok.text in part_of_day_words and _token_free(j):
+            if tok.text in part_of_day_words and _token_free(j) and _separate_time_phrase(j, j + 1):
                 lead_in = _lead_in_length(j - 1) if j > 0 else 0
                 tracker.reserve(
                     EntitySpan(
@@ -2563,20 +2659,24 @@ def _extract_dates_and_times(
     # Whether the text places its time at night: "tonight", or "night"
     # after a day ("tomorrow night", "friday night", "at night").
     night_named = any(
-        tok.text in intents["night_words"]
-        or (
-            tok.text == "night"
-            and idx > 0
-            and (
-                tokens[idx - 1].text in day_names or tokens[idx - 1].text in intents["night_after"]
+        (
+            tok.text in intents["night_words"]
+            or (
+                tok.text == "night"
+                and idx > 0
+                and (
+                    tokens[idx - 1].text in day_names
+                    or tokens[idx - 1].text in intents["night_after"]
+                )
             )
         )
+        and _separate_time_phrase(idx, idx + 1)
         for idx, tok in enumerate(tokens)
     )
 
     # --- Time ranges (between X and Y, from X to Y, X-Y) ---
     _range_closers_between = {"and"}
-    _range_closers_from = {"to", "through", "till", "until"}
+    _range_closers_from = range_words
     _ampm_tokens = {"am", "pm", "a.m.", "p.m.", "a", "p"}
     number_words = intents["number_words"]
 
@@ -3079,6 +3179,12 @@ def _extract_dates_and_times(
                         if pos == -1:
                             break
                         end_pos = pos + len(matched_text)
+                        # The fallback also knows "noon" and "tonight"; do
+                        # not let it reinterpret a time word already left
+                        # in the name.
+                        if any(pos <= start < end_pos for start in title_moments):
+                            search_start = pos + 1
+                            continue
                         prefix_start = pos
                         for ptok in tokens:
                             if (
