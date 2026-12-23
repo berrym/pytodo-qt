@@ -2362,9 +2362,11 @@ def _extract_dates_and_times(
         prev = start - 1
         if prev >= 0 and tokens[prev].text in intents.get("part_of_day_modifiers", {}):
             prev -= 1
-        # At the start, a part of day introduces a schedule, including
-        # a block whose modifier starts the text.
-        if prev < 0:
+        # A priority or tag already taken out is not part of the name.
+        first = prev
+        while first >= 0 and not _token_free(first):
+            first -= 1
+        if first < 0:
             return True
         if tokens[prev].text in intents.get("part_of_day_today_words", set()):
             return True

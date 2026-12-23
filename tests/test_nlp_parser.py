@@ -2366,6 +2366,50 @@ class TestTimeWordsInReminderNames:
         assert result.due_time is None
         assert result.due_time_block == block
 
+    @pytest.mark.parametrize(
+        ("text", "name", "clock", "block", "priority", "tags"),
+        [
+            ("p1 evening meeting at 9", "meeting", time(21), "evening", 1, []),
+            ("high priority morning pages", "pages", None, "morning", 1, []),
+            ("#home night shift at 11", "shift", time(23), "night", None, ["@home"]),
+            ("p1 tonight show Sam the photos", "show Sam the photos", None, "evening", 1, []),
+            ("p1 #home early evening walk", "walk", None, "early_evening", 1, ["@home"]),
+        ],
+    )
+    def test_leading_metadata_does_not_hide_a_scheduling_phrase(
+        self,
+        text: str,
+        name: str,
+        clock: time | None,
+        block: str,
+        priority: int | None,
+        tags: list[str],
+    ) -> None:
+        result = parse(text, now=datetime.combine(TODAY, time(6)))
+        assert result.reminder == name
+        assert result.due_date == TODAY
+        assert result.due_time == clock
+        assert result.due_time_block == block
+        assert result.priority == priority
+        assert result.tags == tags
+
+    @pytest.mark.parametrize(
+        ("text", "name", "tags"),
+        [
+            ("#home buy morning coffee", "buy morning coffee", ["@home"]),
+            ("I need a night light", "night light", []),
+        ],
+    )
+    def test_words_before_a_time_word_still_count(
+        self, text: str, name: str, tags: list[str]
+    ) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == name
+        assert result.due_date is None
+        assert result.due_time is None
+        assert result.due_time_block is None
+        assert result.tags == tags
+
     def test_an_explicit_block_does_not_consume_a_time_word_in_the_name(self) -> None:
         result = parse("buy morning coffee tomorrow evening", today=TODAY)
         assert result.reminder == "buy morning coffee"
