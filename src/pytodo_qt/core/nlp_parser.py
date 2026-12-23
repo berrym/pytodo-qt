@@ -2315,6 +2315,10 @@ def _extract_dates_and_times(
     range_words: set[str] = intents["range_words"]
     # A range closer does not open a clock expression for the AM/PM hint.
     time_introducers = part_of_day_time_links - range_words
+    # What makes a clock time of the number after it: "at 8", "around 8".
+    clock_introducers: set[str] = {"at", "by", "before", "after", "until", "till"} | intents[
+        "approximation_prefixes"
+    ]
     _today_implying_words = {"tonight"}
     # Meal words set the block but stay in the reminder (they're meaningful content).
     _meal_words = {"breakfast", "lunch", "dinner", "supper", "lunchtime"}
@@ -2354,6 +2358,55 @@ def _extract_dates_and_times(
                 return len(words)
         return 0
 
+    def _is_clock_time(words: list[str]) -> bool:
+        """Whether *words* are a clock time or a range of two and nothing
+        else: "at 8", "8 pm", "around eight", "from 8 to 9", "8-9".
+
+        A number alone is not one ("8 morning pages"), nor are two that
+        do not run forward ("1 to 1 evening meeting").
+        """
+        introduced = words[0] in clock_introducers or words[0] in ("from", "between")
+        closers = {"and"} if words[0] == "between" else range_words
+        ends: list[list[str]] = [[]]
+        for word in words[1:] if introduced else words:
+            first, dash, last = word.replace("\u2013", "-").partition("-")
+            if dash:
+                ends[-1].append(first)
+                ends.append([last])
+            elif word in closers:
+                ends.append([])
+            else:
+                ends[-1].append(word)
+        marked = False
+        hours: list[int] = []
+        for end in ends:
+            if len(end) > 1 and end[-1].rstrip(".") in ("am", "pm", "a.m", "p.m"):
+                end.pop()
+                marked = True
+            if not end:
+                return False
+            clock = _parse_time_token(end[0])
+            if clock is not None and len(end) == 1:
+                marked = True
+                hours.append(clock.hour)
+                continue
+            # "8", "eight", "eight thirty"
+            numbers = [_token_to_number(word) for word in end]
+            hour = numbers[0]
+            if hour is None or not 1 <= hour <= 12 or None in numbers or len(numbers) > 2:
+                return False
+            hours.append(hour)
+        return introduced or marked or (len(hours) == 2 and hours[0] < hours[1])
+
+    def _nothing_named_before(stop: int) -> bool:
+        """Whether no word of the name stands before the token at *stop*.
+
+        A priority or tag already taken out is none, and neither is a
+        clock time: "at 8 evening meeting".
+        """
+        words = [tokens[idx].text for idx in range(stop) if _token_free(idx)]
+        return not words or _is_clock_time(words)
+
     def _separate_time_phrase(start: int, stop: int, prefixes: list[list[str]] = lead_ins) -> bool:
         """A scheduling phrase, rather than a name such as "morning coffee"."""
         if stop == len(tokens):
@@ -2362,11 +2415,7 @@ def _extract_dates_and_times(
         prev = start - 1
         if prev >= 0 and tokens[prev].text in intents.get("part_of_day_modifiers", {}):
             prev -= 1
-        # A priority or tag already taken out is not part of the name.
-        first = prev
-        while first >= 0 and not _token_free(first):
-            first -= 1
-        if first < 0:
+        if _nothing_named_before(prev + 1):
             return True
         if tokens[prev].text in intents.get("part_of_day_today_words", set()):
             return True
@@ -3068,15 +3117,12 @@ def _extract_dates_and_times(
         return parsed.replace(hour=hour)
 
     # --- Explicit time patterns (at 3pm, by 5:00, after 10am, etc.) ---
-    _time_prefixes = {"at", "by", "before", "after", "until", "till"} | intents[
-        "approximation_prefixes"
-    ]
     for j, tok in enumerate(tokens):
         if not tracker.is_free(tok.start, tok.end):
             continue
 
         # "at/by/before/around/about <time>" with prefix
-        if tok.text in _time_prefixes and j + 1 < len(tokens):
+        if tok.text in clock_introducers and j + 1 < len(tokens):
             time_tok = tokens[j + 1]
             # "at 5:30 pm" is read below, with its am/pm.
             followed_by_am_pm = j + 2 < len(tokens) and tokens[j + 2].text in (

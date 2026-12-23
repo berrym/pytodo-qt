@@ -2394,6 +2394,70 @@ class TestTimeWordsInReminderNames:
         assert result.tags == tags
 
     @pytest.mark.parametrize(
+        ("text", "name", "start", "end", "block"),
+        [
+            ("at 8 tonight show Sam the photos", "show Sam the photos", time(20), None, "evening"),
+            ("at 8 evening meeting", "meeting", time(20), None, "evening"),
+            ("by 8 morning pages", "pages", time(8), None, "morning"),
+            ("around eight night shift", "shift", time(20), None, "night"),
+            ("at eight thirty evening meeting", "meeting", time(20, 30), None, "evening"),
+            ("8 pm early evening walk", "walk", time(20), None, "early_evening"),
+            ("p1 at 8 p.m. evening meeting", "meeting", time(20), None, "evening"),
+            ("20:00 evening meeting", "meeting", time(20), None, "evening"),
+            ("from 8 to 9 evening meeting", "meeting", time(20), time(21), "evening"),
+            ("between 8 and 9 evening meeting", "meeting", time(20), time(21), "evening"),
+            ("8-9 evening meeting", "meeting", time(20), time(21), "evening"),
+            ("8 to 9 evening meeting", "meeting", time(20), time(21), "evening"),
+        ],
+    )
+    def test_a_leading_clock_time_does_not_hide_a_scheduling_phrase(
+        self, text: str, name: str, start: time, end: time | None, block: str
+    ) -> None:
+        result = parse(text, now=datetime.combine(TODAY, time(6)))
+        assert result.reminder == name
+        assert result.due_date == TODAY
+        assert result.due_time == start
+        assert result.due_time_end == end
+        assert result.due_time_block == block
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "8 morning pages",
+            "1 to 1 evening meeting",
+            "2-1 evening win",
+            "4 and 5 night shifts",
+            "12 to 14 evening gowns",
+            "2 4 6 morning drill",
+            "at home evening meeting",
+            "after evening meeting",
+        ],
+    )
+    def test_a_number_that_is_no_time_is_part_of_the_name(self, text: str) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == text
+        assert result.due_date is None
+        assert result.due_time is None
+        assert result.due_time_block is None
+
+    @pytest.mark.parametrize(
+        ("text", "name", "clock"),
+        [
+            ("at 8 buy morning coffee", "buy morning coffee", time(8)),
+            ("at 8:30 2 evening pills", "2 evening pills", time(8, 30)),
+            ("at eight thirty 2 evening pills", "2 evening pills", time(8, 30)),
+            ("watch at 8 Tonight Show", "watch Tonight Show", time(8)),
+        ],
+    )
+    def test_a_word_of_the_name_beside_a_leading_clock_time_still_counts(
+        self, text: str, name: str, clock: time
+    ) -> None:
+        result = parse(text, now=datetime.combine(TODAY, time(6)))
+        assert result.reminder == name
+        assert result.due_time == clock
+        assert result.due_time_block is None
+
+    @pytest.mark.parametrize(
         ("text", "name", "tags"),
         [
             ("#home buy morning coffee", "buy morning coffee", ["@home"]),
