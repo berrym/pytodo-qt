@@ -23,7 +23,6 @@ from PyQt6.QtCore import QDate, QSize, Qt, QTime, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QDateEdit,
     QDockWidget,
     QFormLayout,
@@ -42,6 +41,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core.models import TodoItem, TodoList, format_duration
+from ..dropdowns import ComboBox
 from ..styles.themes import border_color, font_px
 from .advance_reminder import AdvanceReminderEditor
 
@@ -340,7 +340,7 @@ class TaskDetailPanel(QDockWidget):
     def _build_status_section(self) -> None:
         form = self._add_section(self.tr("Status"))
 
-        self._priority_combo = self._track_editable(QComboBox())
+        self._priority_combo = self._track_editable(ComboBox())
         self._priority_combo.addItem("High", 1)
         self._priority_combo.addItem("Normal", 2)
         self._priority_combo.addItem("Low", 3)

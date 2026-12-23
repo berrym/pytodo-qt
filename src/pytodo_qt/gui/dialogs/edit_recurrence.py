@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 from PyQt6.QtCore import QDate
 from PyQt6.QtWidgets import (
     QButtonGroup,
-    QComboBox,
     QDateEdit,
     QDialog,
     QDialogButtonBox,
@@ -24,6 +23,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from ..dropdowns import ComboBox
 
 if TYPE_CHECKING:
     from ...core.models import TodoItem
@@ -55,7 +56,7 @@ class EditRecurrenceDialog(QDialog):
         self.interval_spin.setValue(item.recurrence_interval)
         recurrence_layout.addWidget(self.interval_spin)
 
-        self.type_combo = QComboBox()
+        self.type_combo = ComboBox()
         self.type_combo.addItem(self.tr("Minute(s)"), "minutely")
         self.type_combo.addItem(self.tr("Day(s)"), "daily")
         self.type_combo.addItem(self.tr("Week(s)"), "weekly")

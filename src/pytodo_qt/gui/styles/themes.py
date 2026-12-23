@@ -10,16 +10,8 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QEvent, QObject
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPalette
-from PyQt6.QtWidgets import (
-    QApplication,
-    QComboBox,
-    QListView,
-    QStyledItemDelegate,
-    QTreeView,
-    QWidget,
-)
+from PyQt6.QtWidgets import QApplication, QComboBox, QWidget
 
 from ...core.config import get_config
 from ...core.logger import Logger
@@ -987,45 +979,6 @@ QTreeView::item:selected {{
 """
 
 
-def _configure_dropdown(widget: QWidget) -> None:
-    """Toggle the per-widget settings Qt requires before the QSS
-    `::item:hover` and `::item:selected` rules can paint.
-
-    Two settings are needed and neither is reachable from a global
-    stylesheet:
-
-    1. `mouseTracking = True` on the view — without it the view only
-       receives mouse-move events while a button is pressed, so the
-       hover pseudo-state never fires from a bare cursor pass.
-    2. `QStyledItemDelegate` on `QComboBox` popups — Qt's default
-       combo popup uses a platform delegate that bypasses QSS item
-       rules entirely on Linux and on macOS native styles, so combo
-       dropdowns paint with the platform style instead of the theme.
-    """
-    if isinstance(widget, QComboBox):
-        view = widget.view()
-        if view is not None:
-            view.setMouseTracking(True)
-            view.setItemDelegate(QStyledItemDelegate(view))
-    elif isinstance(widget, (QListView, QTreeView)):
-        widget.setMouseTracking(True)
-
-
-class _DropdownConfigurator(QObject):
-    """Application-wide event filter that configures dropdown views as
-    they are constructed, so widgets created after `apply_theme` runs
-    still pick up the hover / selection-indicator treatment.
-    """
-
-    def eventFilter(self, a0: QObject | None, a1: QEvent | None) -> bool:  # noqa: N802
-        if a1 is not None and a1.type() == QEvent.Type.Polish and isinstance(a0, QWidget):
-            _configure_dropdown(a0)
-        return False
-
-
-_dropdown_configurator: _DropdownConfigurator | None = None
-
-
 def apply_theme(app: QApplication, theme: Theme | None = None) -> None:
     """Apply theme to the application."""
     if theme is None:
@@ -1034,31 +987,7 @@ def apply_theme(app: QApplication, theme: Theme | None = None) -> None:
     palette = create_palette(theme)
     app.setPalette(palette)
     app.setStyleSheet(get_stylesheet(theme))
-
-    # Install the dropdown event filter once per application instance —
-    # all subsequently-polished widgets get their mouseTracking / delegate
-    # toggled. Sweep the already-constructed widgets too so existing
-    # dropdowns light up the first time `apply_theme` runs.
-    global _dropdown_configurator
-    if _dropdown_configurator is None:
-        _dropdown_configurator = _DropdownConfigurator()
-        app.installEventFilter(_dropdown_configurator)
-    for w in app.allWidgets():
-        _configure_dropdown(w)
-
     logger.log.debug("Applied theme: %s", theme.value)
-
-
-def remove_dropdown_configurator(app: QApplication) -> None:
-    """Uninstall the application-wide dropdown event filter.
-
-    Called once the event loop has ended, so that no Python event filter
-    is left to run while the application's objects are destroyed.
-    """
-    global _dropdown_configurator
-    if _dropdown_configurator is not None:
-        app.removeEventFilter(_dropdown_configurator)
-        _dropdown_configurator = None
 
 
 def apply_current_theme() -> None:

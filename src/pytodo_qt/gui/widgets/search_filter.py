@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING
 from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
-    QComboBox,
     QHBoxLayout,
     QLineEdit,
     QWidget,
 )
 
+from ..dropdowns import ComboBox
 from ..styles.themes import get_colors
 
 if TYPE_CHECKING:
@@ -86,7 +86,7 @@ class SearchFilterWidget(QWidget):
         layout.addWidget(self.search_edit, 1)
 
         # Priority combo
-        self.priority_combo = QComboBox()
+        self.priority_combo = ComboBox()
         self.priority_combo.setMinimumHeight(32)
         self.priority_combo.addItem(self.tr("Priority: All"), 0)
         self.priority_combo.addItem(self.tr("High"), 1)
@@ -96,7 +96,7 @@ class SearchFilterWidget(QWidget):
         layout.addWidget(self.priority_combo)
 
         # Status combo
-        self.status_combo = QComboBox()
+        self.status_combo = ComboBox()
         self.status_combo.setMinimumHeight(32)
         self.status_combo.addItem(self.tr("Status: All"), 0)
         self.status_combo.addItem(self.tr("Active"), 1)
@@ -105,7 +105,7 @@ class SearchFilterWidget(QWidget):
         layout.addWidget(self.status_combo)
 
         # Due date combo
-        self.due_date_combo = QComboBox()
+        self.due_date_combo = ComboBox()
         self.due_date_combo.setMinimumHeight(32)
         self.due_date_combo.addItem(self.tr("Due: All"), 0)
         self.due_date_combo.addItem(self.tr("Overdue"), 1)
@@ -117,7 +117,7 @@ class SearchFilterWidget(QWidget):
         layout.addWidget(self.due_date_combo)
 
         # Tag combo
-        self.tag_combo = QComboBox()
+        self.tag_combo = ComboBox()
         self.tag_combo.setMinimumHeight(32)
         self.tag_combo.addItem(self.tr("Tag: All"), "")
         self.tag_combo.currentIndexChanged.connect(self._on_combo_changed)

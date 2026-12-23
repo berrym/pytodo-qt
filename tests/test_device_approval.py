@@ -1771,7 +1771,7 @@ class TestTheDeviceManager:
         dialog = open_dialog()
         dialog.device_table.selectRow(0)
         monkeypatch.setattr(
-            "pytodo_qt.gui.dialogs.device_manager.QInputDialog.getItem",
+            "pytodo_qt.gui.dropdowns.choose_item",
             lambda _parent, _title, _text, items, editable: (items[0], True),
         )
         monkeypatch.setattr(QMessageBox, "warning", lambda *_args: QMessageBox.StandardButton.Yes)

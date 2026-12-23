@@ -11,8 +11,7 @@ Whether a given exit crashes depends on how full the table happens to
 be, so the exit code alone does not catch a regression. These tests
 launch the real application in a subprocess and also check the
 conditions that make the walk safe: the main window is already
-destroyed, the application-wide event filter is already removed, and no
-application code runs while the walk is in progress.
+destroyed, and no application code runs while the walk is in progress.
 """
 
 from __future__ import annotations
@@ -33,13 +32,6 @@ def test_main_window_is_destroyed_before_interpreter_exit(
 ) -> None:
     _code, report, _stderr = exit_report
     assert report.get("window_alive_at_exit") is False
-
-
-def test_event_filter_is_removed_before_interpreter_exit(
-    exit_report: tuple[int, dict, str],
-) -> None:
-    _code, report, _stderr = exit_report
-    assert report.get("event_filter_installed_at_exit") is False
 
 
 def test_no_application_code_runs_during_exit_cleanup(

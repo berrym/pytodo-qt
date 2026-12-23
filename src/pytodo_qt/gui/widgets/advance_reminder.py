@@ -11,9 +11,10 @@ applies when the choice is not "off".
 from __future__ import annotations
 
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import QBoxLayout, QComboBox, QSpinBox, QWidget
+from PyQt6.QtWidgets import QBoxLayout, QSpinBox, QWidget
 
 from ...core.notification_policy import ADVANCE_DAYS_RANGE, AdvanceCadence
+from ..dropdowns import ComboBox
 
 DAYS_RANGE = ADVANCE_DAYS_RANGE
 DEFAULT_DAYS = 1
@@ -43,7 +44,7 @@ class AdvanceReminderEditor(QWidget):
         self._hide_days_when_off = hide_days_when_off
         self._loading = False
 
-        self.cadence_combo = QComboBox()
+        self.cadence_combo = ComboBox()
         self.cadence_combo.addItem(self.tr("Off"), AdvanceCadence.NONE.value)
         self.cadence_combo.addItem(self.tr("Once"), AdvanceCadence.ONCE.value)
         self.cadence_combo.addItem(

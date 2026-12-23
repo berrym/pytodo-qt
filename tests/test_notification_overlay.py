@@ -11,7 +11,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QSize
 
 from pytodo_qt.core.bar_palette import contrast_ratio
-from pytodo_qt.gui.styles.themes import Theme, apply_theme, remove_dropdown_configurator
+from pytodo_qt.gui.styles.themes import Theme, apply_theme
 from pytodo_qt.gui.widgets.notification_overlay import (
     _MAX_HEIGHT,
     _MIN_HEIGHT,
@@ -537,7 +537,6 @@ def themed(request, qapp):
     sheet, palette = qapp.styleSheet(), qapp.palette()
     apply_theme(qapp, request.param)
     yield request.param
-    remove_dropdown_configurator(qapp)
     qapp.setStyleSheet(sheet)
     qapp.setPalette(palette)
 

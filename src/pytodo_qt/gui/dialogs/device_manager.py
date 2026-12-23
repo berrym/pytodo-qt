@@ -13,7 +13,6 @@ from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (
     QApplication,
-    QComboBox,
     QDialog,
     QFormLayout,
     QFrame,
@@ -42,8 +41,9 @@ from ...core.models import Database, Device, create_sync_group
 from ...core.offline_queue import OfflineQueue
 from ...net.client import AsyncClient
 from ...net.discovery import DiscoveredPeer, get_discovery_service
-from .. import counted, messages, peer_rows
+from .. import counted, dropdowns, messages, peer_rows
 from ..device_approvals import DeviceApprovals, SyncRequest, announced
+from ..dropdowns import ComboBox
 from ..styles.themes import get_colors, make_font
 from ..widgets.full_height_scroll_area import FullHeightScrollArea
 
@@ -288,7 +288,7 @@ class DeviceManagerDialog(QDialog):
         device_form.addRow(self.tr("Last Seen:"), self.device_last_seen_label)
 
         # Trust Level
-        self.trust_combo = QComboBox()
+        self.trust_combo = ComboBox()
         self.trust_combo.currentIndexChanged.connect(self._on_trust_changed)
         device_form.addRow(self.tr("Trust Level:"), self.trust_combo)
 
@@ -1121,7 +1121,7 @@ class DeviceManagerDialog(QDialog):
             return
 
         peer_names = [f"{p.display_name} ({p.address})" for p in peers]
-        name, ok = QInputDialog.getItem(
+        name, ok = dropdowns.choose_item(
             self,
             self.tr("Add Device"),
             self.tr("Select a discovered device:"),
@@ -1466,7 +1466,7 @@ class DeviceManagerDialog(QDialog):
 
         # Let user select
         peer_info = [f"{p.display_name} ({p.address}) - {p.fingerprint[:20]}..." for p in peers]
-        selected, ok = QInputDialog.getItem(
+        selected, ok = dropdowns.choose_item(
             self,
             self.tr("Select New Fingerprint"),
             self.tr("Select the device with the new fingerprint:"),

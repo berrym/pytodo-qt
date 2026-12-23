@@ -13,7 +13,6 @@ from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
-    QComboBox,
     QDateEdit,
     QDialog,
     QDialogButtonBox,
@@ -37,6 +36,7 @@ from ...core.logger import Logger
 from ...core.models import TodoItem
 from ...core.nlp_parser import EntityKind, ParseResult, replace_or_append_category
 from .. import messages
+from ..dropdowns import ComboBox
 from ..styles.themes import border_color, font_px
 from ..widgets.advance_reminder import AdvanceReminderEditor
 from ..widgets.smart_input import SmartInputWidget
@@ -184,7 +184,7 @@ class AddTodoDialog(QDialog):
         self.reminder_edit.setPlaceholderText(self.tr("Enter reminder text..."))
         top_form.addRow(self.tr("Re&minder:"), self.reminder_edit)
 
-        self.priority_combo = QComboBox()
+        self.priority_combo = ComboBox()
         self.priority_combo.addItem(self.tr("High"), 1)
         self.priority_combo.addItem(self.tr("Normal"), 2)
         self.priority_combo.addItem(self.tr("Low"), 3)
@@ -197,7 +197,7 @@ class AddTodoDialog(QDialog):
         # user sees their implicit choice). When no columns list is
         # provided (e.g. unit tests without kanban state), the combo
         # is hidden entirely and _on_accept skips writing board_column.
-        self.board_column_combo = QComboBox()
+        self.board_column_combo = ComboBox()
         if self._columns:
             for col_name in self._columns:
                 self.board_column_combo.addItem(col_name, col_name)
@@ -255,7 +255,7 @@ class AddTodoDialog(QDialog):
         due_time_end_layout.addWidget(self.due_time_end_edit, 1)
         sched_form.addRow(self.tr("End Time:"), due_time_end_layout)
 
-        self.time_block_combo = QComboBox()
+        self.time_block_combo = ComboBox()
         self.time_block_combo.setAccessibleName(self.tr("Time block"))
         self.time_block_combo.addItem(self.tr("None"), "")
         for block_id, label in [
@@ -332,7 +332,7 @@ class AddTodoDialog(QDialog):
         )
         dur_layout.addWidget(self.duration_value_spin, 1)
 
-        self.duration_unit_combo = QComboBox()
+        self.duration_unit_combo = ComboBox()
         self.duration_unit_combo.setAccessibleName(self.tr("Duration unit"))
         self.duration_unit_combo.setAccessibleDescription(
             self.tr("Duration unit — paired with the value selector to its left")
@@ -409,7 +409,7 @@ class AddTodoDialog(QDialog):
         )
         recurrence_layout.addWidget(self.interval_spin)
 
-        self.type_combo = QComboBox()
+        self.type_combo = ComboBox()
         self.type_combo.setAccessibleName(self.tr("Recurrence unit"))
         self.type_combo.setAccessibleDescription(
             self.tr("Recurrence unit — paired with the interval value to its left")

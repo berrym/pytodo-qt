@@ -9,7 +9,8 @@ import re
 from datetime import time
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QComboBox
+
+from ..dropdowns import ComboBox
 
 
 def _generate_time_items(time_format: str = "system") -> list[tuple[str, time]]:
@@ -115,7 +116,7 @@ def parse_time_text(text: str) -> time | None:
     return None
 
 
-class TimeComboBox(QComboBox):
+class TimeComboBox(ComboBox):
     """Editable combo box with 30-minute interval time presets.
 
     Users can select from the dropdown or type a custom time.
@@ -125,7 +126,7 @@ class TimeComboBox(QComboBox):
         super().__init__(parent)
         self._time_format = time_format
         self.setEditable(True)
-        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.setInsertPolicy(ComboBox.InsertPolicy.NoInsert)
 
         # Populate with 30-min intervals
         for label, t in _generate_time_items(time_format):

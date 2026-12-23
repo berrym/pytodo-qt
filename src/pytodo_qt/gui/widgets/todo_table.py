@@ -53,6 +53,7 @@ from ...core.models import (
     is_due_today,
     is_overdue,
 )
+from ..dropdowns import ComboBox
 from ..styles.themes import FINISHED_BORDER_PX, font_px, get_colors, make_font
 from .time_combo import TimeComboBox
 
@@ -1300,7 +1301,7 @@ class TodoTableWidget(QTableWidget):
                 labels.append((label, style))
 
             # Priority combo box
-            priority_combo = QComboBox()
+            priority_combo = ComboBox()
             priority_combo.setMinimumHeight(32)
             priority_combo.addItems([self.tr("Low"), self.tr("Normal"), self.tr("High")])
             priority_combo.setCurrentIndex(

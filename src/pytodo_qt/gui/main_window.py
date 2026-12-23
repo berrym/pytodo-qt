@@ -58,7 +58,7 @@ from ..net.discovery import get_discovery_service
 from ..net.server import AsyncServer
 from ..net.sync_queue import SyncQueue, SyncStatus, create_pull_operation, create_push_operation
 from ..web.server import WebServer
-from . import counted, messages
+from . import counted, dropdowns, messages
 from .auto_sync import AutoSyncScheduler
 from .completion_report import MESSAGE_MS as COMPLETION_MESSAGE_MS
 from .completion_report import (
@@ -2874,7 +2874,7 @@ class MainWindow(QMainWindow):
                 return
             else:
                 # Pick a list
-                list_name, ok = QInputDialog.getItem(
+                list_name, ok = dropdowns.choose_item(
                     self,
                     self.tr("Select List"),
                     self.tr("Select a list:"),
@@ -3708,7 +3708,7 @@ class MainWindow(QMainWindow):
         if item.due_time_block and item.due_time_block in block_ids:
             current_idx = block_ids.index(item.due_time_block)
 
-        choice, ok = QInputDialog.getItem(
+        choice, ok = dropdowns.choose_item(
             self,
             self.tr("Set Time Block"),
             self.tr("Time block:"),
@@ -5411,7 +5411,7 @@ class MainWindow(QMainWindow):
             return
 
         dialog = QPrintDialog(self._printer, self)
-        if dialog.exec() == QPrintDialog.DialogCode.Accepted:
+        if dropdowns.run(dialog) == QPrintDialog.DialogCode.Accepted:
             # Build document
             lines = [f"{'=' * 20} {active_list.name} {'=' * 20}", ""]
             for item in active_list.active_items():

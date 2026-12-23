@@ -380,7 +380,7 @@ class TestTheDiscoveryTab:
             offered.append(list(names))
             return "", False
 
-        monkeypatch.setattr("pytodo_qt.gui.dialogs.device_manager.QInputDialog.getItem", picked)
+        monkeypatch.setattr("pytodo_qt.gui.dropdowns.choose_item", picked)
         approved = []
         monkeypatch.setattr(dialog, "_approve_peer", approved.append)
         select(dialog.peer_table, "Device 03")

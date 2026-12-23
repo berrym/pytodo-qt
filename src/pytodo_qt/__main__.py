@@ -153,7 +153,7 @@ def _setup_activation_handler(window: object) -> None:
     window._activation_sockets = (sig_read, sig_write)  # type: ignore[union-attr]
 
 
-def _dispose_before_exit(app: QApplication, window: MainWindow) -> None:
+def _dispose_before_exit(window: MainWindow) -> None:
     """Destroy the main window before the interpreter starts to exit.
 
     At interpreter exit PyQt deletes every QObject that Python still
@@ -166,15 +166,11 @@ def _dispose_before_exit(app: QApplication, window: MainWindow) -> None:
     still alive at that point can crash the process after everything
     has been saved.
 
-    Removing the application-wide event filter and destroying the
-    window here, once the event loop has ended, leaves that walk no
-    window to tear down and no application code to call.
+    Destroying the window here, once the event loop has ended, leaves
+    that walk no window to tear down and no application code to call.
     """
     from PyQt6 import sip
 
-    from .gui.styles.themes import remove_dropdown_configurator
-
-    remove_dropdown_configurator(app)
     if not sip.isdeleted(window):
         sip.delete(window)
 
@@ -513,7 +509,7 @@ def main():
     # Run application with async event loop
     with loop:
         exit_code = loop.run_forever()
-        _dispose_before_exit(app, _window)
+        _dispose_before_exit(_window)
     # The event loop has ended and the instance lock is free.
     interface_scale.relaunch()
     sys.exit(exit_code)

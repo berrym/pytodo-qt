@@ -393,8 +393,9 @@ class SmartInputWidget(QWidget):
         self._chip_layout.addStretch()
         layout.addWidget(self._chip_container)
 
-        # Tag completer
-        self._tag_popup = _TagCompleterPopup()
+        # Tag completer, a window of its own. It has a parent so that it
+        # is destroyed with the input, and not by the garbage collector.
+        self._tag_popup = _TagCompleterPopup(self)
         self._tag_popup.tag_selected.connect(self._insert_tag)
         self._tag_prefix_start: int | None = None
 

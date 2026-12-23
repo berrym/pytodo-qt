@@ -1015,6 +1015,8 @@ STATIC = {
     "warning",
 }
 DIALOGS = {"QMessageBox", "QInputDialog", "QFileDialog", "QColorDialog", "QFontDialog"}
+# The functions of gui/dropdowns.py that wait for a dialog.
+DROPDOWNS = {"choose_item", "choose_save_path", "run"}
 
 
 def own_nodes(function):
@@ -1036,6 +1038,8 @@ def waited_for(node):
     of = node.func.value
     name = of.id if isinstance(of, ast.Name) else of.attr if isinstance(of, ast.Attribute) else "?"
     if node.func.attr in STATIC and name in DIALOGS:
+        return f"{name}.{node.func.attr}"
+    if node.func.attr in DROPDOWNS and name == "dropdowns":
         return f"{name}.{node.func.attr}"
     if node.func.attr == "exec":
         return f"{name}.exec"
@@ -1127,6 +1131,18 @@ class TestNoCoroutineWaitsForADialog:
             (
                 "async def sync(self):\n    name, ok = QInputDialog.getText(self, 'a', 'b')\n",
                 ["a.py: sync: QInputDialog.getText"],
+            ),
+            (
+                "async def sync(self):\n    name, ok = dropdowns.choose_item(self, 'a', 'b', [])\n",
+                ["a.py: sync: dropdowns.choose_item"],
+            ),
+            (
+                "async def sync(self):\n    path = dropdowns.choose_save_path(self, 'a', 'b', 'c')\n",
+                ["a.py: sync: dropdowns.choose_save_path"],
+            ),
+            (
+                "async def sync(self):\n    dropdowns.run(dialog)\n",
+                ["a.py: sync: dropdowns.run"],
             ),
             (
                 "async def sync(self):\n    box = QMessageBox(self)\n    box.exec()\n",

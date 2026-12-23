@@ -34,7 +34,7 @@ def _pushed(window: MagicMock) -> list[tuple[str, object]]:
 
 
 def _choose(window: MagicMock, item: TodoItem, label: str) -> None:
-    with patch("pytodo_qt.gui.main_window.QInputDialog.getItem", return_value=(label, True)):
+    with patch("pytodo_qt.gui.dropdowns.choose_item", return_value=(label, True)):
         MainWindow._on_set_time_block(window, item.id)
 
 

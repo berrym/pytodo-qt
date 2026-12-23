@@ -12,7 +12,6 @@ from uuid import UUID
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QIcon, QPainter, QPixmap, QStandardItemModel
 from PyQt6.QtWidgets import (
-    QComboBox,
     QHBoxLayout,
     QLabel,
     QMenu,
@@ -22,6 +21,7 @@ from PyQt6.QtWidgets import (
 
 from ...core.logger import Logger
 from ...core.models import Database, TodoList
+from ..dropdowns import ComboBox
 from ..styles.themes import get_colors, set_least_width
 
 if TYPE_CHECKING:
@@ -62,7 +62,7 @@ class ListSelectorWidget(QWidget):
         layout.addWidget(QLabel(self.tr("List:")))
 
         # Combo box for list selection
-        self.combo = QComboBox()
+        self.combo = ComboBox()
         set_least_width(self.combo, 200)
         self.combo.currentIndexChanged.connect(self._on_selection_changed)
         self.combo.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)

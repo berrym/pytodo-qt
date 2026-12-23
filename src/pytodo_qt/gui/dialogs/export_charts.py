@@ -16,11 +16,9 @@ from typing import TYPE_CHECKING
 from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QDateEdit,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -32,7 +30,8 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core.logger import Logger
-from .. import messages
+from .. import dropdowns, messages
+from ..dropdowns import ComboBox
 
 if TYPE_CHECKING:
     from ...core.analytics import AnalyticsService
@@ -146,7 +145,7 @@ class ExportChartsDialog(QDialog):
         range_group = QGroupBox(self.tr("Date Range"))
         range_form = QFormLayout(range_group)
 
-        self.preset_combo = QComboBox()
+        self.preset_combo = ComboBox()
         self.preset_combo.addItem(self.tr("Last 7 days"), 7)
         self.preset_combo.addItem(self.tr("Last 30 days"), 30)
         self.preset_combo.addItem(self.tr("Last 90 days"), 90)
@@ -353,7 +352,7 @@ class ExportChartsDialog(QDialog):
         self.preview_layout.addWidget(label)
 
     def _on_export_pdf(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
+        path = dropdowns.choose_save_path(
             self,
             self.tr("Export PDF Report"),
             f"{self._active_list.name}-charts.pdf",
@@ -406,7 +405,7 @@ class ExportChartsDialog(QDialog):
         if key is None:
             return
 
-        path, _ = QFileDialog.getSaveFileName(
+        path = dropdowns.choose_save_path(
             self,
             self.tr("Export PNG"),
             f"{self._active_list.name}-{key}.png",

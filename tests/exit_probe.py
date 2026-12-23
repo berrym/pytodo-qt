@@ -20,8 +20,6 @@ The report is JSON:
 - ``windows_created`` — main windows constructed.
 - ``window_alive_at_exit`` — whether any still existed when PyQt's
   cleanup was about to start.
-- ``event_filter_installed_at_exit`` — whether the application-wide
-  dropdown event filter was still installed at that point.
 - ``app_calls_during_cleanup`` — application functions called while the
   cleanup ran, as ``file:line name`` strings.
 - ``system_tray_available`` — whether the platform offered a system
@@ -67,7 +65,6 @@ from PyQt6.QtWidgets import QSystemTrayIcon  # noqa: E402
 
 import pytodo_qt  # noqa: E402
 import pytodo_qt.gui.main_window as main_window_module  # noqa: E402
-import pytodo_qt.gui.styles.themes as themes  # noqa: E402
 
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(pytodo_qt.__file__))
 _windows: list[main_window_module.MainWindow] = []
@@ -84,7 +81,6 @@ def _profile(frame, event, _arg) -> None:  # type: ignore[no-untyped-def]
 def _before_cleanup() -> None:
     _report["windows_created"] = len(_windows)
     _report["window_alive_at_exit"] = any(not sip.isdeleted(w) for w in _windows)
-    _report["event_filter_installed_at_exit"] = themes._dropdown_configurator is not None
     # Written now as well, so a crash inside the cleanup still leaves a report.
     _write_report()
     sys.setprofile(_profile)

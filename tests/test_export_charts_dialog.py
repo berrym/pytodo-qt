@@ -14,10 +14,11 @@ matplotlib = pytest.importorskip("matplotlib")
 matplotlib.use("Agg")
 
 from PyQt6.QtCore import QDate  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QWidget  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QDialog, QWidget  # noqa: E402
 
 from pytodo_qt.core import chart_export  # noqa: E402
 from pytodo_qt.core.analytics import AnalyticsService  # noqa: E402
+from pytodo_qt.gui import dropdowns  # noqa: E402
 from pytodo_qt.gui.dialogs.export_charts import ExportChartsDialog  # noqa: E402
 from pytodo_qt.gui.messages import Reports, Severity  # noqa: E402
 
@@ -231,8 +232,8 @@ class TestWhatAnExportReports:
         parent = QWidget()
         qtbot.addWidget(parent)
         dialog = ExportChartsDialog(parent, lst, analytics)
-        chosen = (str(tmp_path / "charts.out"), "")
-        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args, **_kwargs: chosen)
+        chosen = str(tmp_path / "charts.out")
+        monkeypatch.setattr(dropdowns, "choose_save_path", lambda *_args, **_kwargs: chosen)
         return parent, dialog
 
     @pytest.mark.parametrize("export", ["_on_export_pdf", "_on_export_png"])

@@ -12,7 +12,6 @@ from PyQt6.QtCore import Qt, QTime, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -49,6 +48,7 @@ from ...core.notification_policy import (
 )
 from ...crypto import get_or_create_identity
 from .. import messages
+from ..dropdowns import ComboBox
 from ..styles.themes import (
     MONO_FONT_FAMILIES,
     apply_current_theme,
@@ -210,11 +210,11 @@ class SettingsDialog(QDialog):
             (self.tr("Priority"), "priority"),
         ]
 
-        self._sort_combos: list[QComboBox] = []
+        self._sort_combos: list[ComboBox] = []
         self._sort_reverses: list[QCheckBox] = []
 
         for label_text in [self.tr("Primary:"), self.tr("Secondary:"), self.tr("Tertiary:")]:
-            combo = QComboBox()
+            combo = ComboBox()
             for display, value in dimensions:
                 combo.addItem(display, value)
             reverse = QCheckBox(self.tr("Reverse"))
@@ -244,7 +244,7 @@ class SettingsDialog(QDialog):
         self._remember_view_check.stateChanged.connect(self._on_remember_view_toggled)
         view_layout.addRow("", self._remember_view_check)
 
-        self._view_mode_combo = QComboBox()
+        self._view_mode_combo = ComboBox()
         self._view_mode_combo.addItem(self.tr("List"), "list")
         self._view_mode_combo.addItem(self.tr("Board (Kanban)"), "board")
         self._view_mode_combo.addItem(self.tr("Calendar"), "calendar")
@@ -276,7 +276,7 @@ class SettingsDialog(QDialog):
             else self.tr("Uncheck 'Remember last view between sessions' to choose a default view.")
         )
 
-    def _on_sort_tier_changed(self, changed_combo: QComboBox) -> None:
+    def _on_sort_tier_changed(self, changed_combo: ComboBox) -> None:
         """Enforce no-duplicate constraint by swapping dimensions."""
         new_value = changed_combo.currentData()
         for combo in self._sort_combos:
@@ -475,7 +475,7 @@ class SettingsDialog(QDialog):
         theme_group = QGroupBox(self.tr("Theme"))
         theme_layout = QFormLayout(theme_group)
 
-        self.theme_combo = QComboBox()
+        self.theme_combo = ComboBox()
         self.theme_combo.addItem(self.tr("System (follow OS)"), "system")
         self.theme_combo.addItem(self.tr("Light"), "light")
         self.theme_combo.addItem(self.tr("Dark"), "dark")
@@ -488,7 +488,7 @@ class SettingsDialog(QDialog):
         font_group = QGroupBox(self.tr("Font"))
         font_layout = QFormLayout(font_group)
 
-        self.font_combo = QComboBox()
+        self.font_combo = ComboBox()
         self.font_combo.addItem(self.tr("System default"), "system")
         self.font_combo.addItem(self.tr("Noto Sans (bundled)"), "bundled")
         # Separator-style empty item, disabled. Index 2 is non-selectable
@@ -520,7 +520,7 @@ class SettingsDialog(QDialog):
         scale_group = QGroupBox(self.tr("Interface Size"))
         scale_layout = QFormLayout(scale_group)
 
-        self.interface_scale_combo = QComboBox()
+        self.interface_scale_combo = ComboBox()
         self.interface_scale_combo.setAccessibleName(self.tr("Interface size"))
         for scale in interface_scale.SCALES:
             self.interface_scale_combo.addItem(f"{scale}%", scale)
@@ -538,7 +538,7 @@ class SettingsDialog(QDialog):
         time_group = QGroupBox(self.tr("Time Display"))
         time_layout = QFormLayout(time_group)
 
-        self.time_format_combo = QComboBox()
+        self.time_format_combo = ComboBox()
         self.time_format_combo.addItem(self.tr("System default"), "system")
         self.time_format_combo.addItem(self.tr("12-hour (2:30 PM)"), "12h")
         self.time_format_combo.addItem(self.tr("24-hour (14:30)"), "24h")
@@ -793,7 +793,7 @@ class SettingsDialog(QDialog):
         self._notif_lead_minutes.setAccessibleName(self.tr("Reminder lead time in minutes"))
         self._notif_lead_minutes_label = QLabel(self.tr("How far ahead:"))
         timed_form.addRow(self._notif_lead_minutes_label, self._notif_lead_minutes)
-        self._notif_due_now = QComboBox()
+        self._notif_due_now = ComboBox()
         self._notif_due_now.addItem(self.tr("Alert for deadlines only"), "deadlines")
         self._notif_due_now.addItem(self.tr("Alert for every timed task"), "all")
         self._notif_due_now.addItem(self.tr("No alert"), "off")
@@ -806,7 +806,7 @@ class SettingsDialog(QDialog):
         )
         timed_form.addRow(self.tr("At the due time:"), self._notif_due_now)
         # Snooze on a reminder's notification puts it off this long (#60).
-        self._notif_snooze_minutes = QComboBox()
+        self._notif_snooze_minutes = ComboBox()
         for minutes in SNOOZE_MINUTES_CHOICES:
             self._notif_snooze_minutes.addItem(
                 self.tr("{minutes} min").format(minutes=minutes), minutes
@@ -1067,7 +1067,7 @@ class SettingsDialog(QDialog):
         self.web_port_spin.setRange(1024, 65535)
         form.addRow(self.tr("Port:"), self.web_port_spin)
 
-        self.web_bind_combo = QComboBox()
+        self.web_bind_combo = ComboBox()
         self.web_bind_combo.addItem(self.tr("All interfaces (0.0.0.0)"), "0.0.0.0")
         self.web_bind_combo.addItem(self.tr("Localhost only (127.0.0.1)"), "127.0.0.1")
         form.addRow(self.tr("Bind:"), self.web_bind_combo)
