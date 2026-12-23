@@ -2373,8 +2373,24 @@ class TestTimeWordsInReminderNames:
         assert result.due_time_block == "evening"
 
     @pytest.mark.parametrize(
-        "name",
-        ["buy morning coffee", "watch late night show", "watch Tonight Show", "Tonight Show"],
+        ("text", "name", "clock"),
+        [
+            ("tonight show Sam the photos", "show Sam the photos", None),
+            ("tonight show mom the garden at 8", "show mom the garden", time(20)),
+            ("tonight show at 9", "show", time(21)),
+            ("Tonight Show", "Show", None),
+        ],
+    )
+    def test_leading_tonight_schedules_show(self, text: str, name: str, clock: time | None) -> None:
+        result = parse(text, now=datetime.combine(TODAY, time(12)))
+        assert result.reminder == name
+        assert result.due_date == TODAY
+        assert not result.due_date_inferred
+        assert result.due_time == clock
+        assert result.due_time_block == "evening"
+
+    @pytest.mark.parametrize(
+        "name", ["buy morning coffee", "watch late night show", "watch Tonight Show"]
     )
     def test_a_time_word_in_a_name_sets_no_time(self, name: str) -> None:
         result = parse(name, today=TODAY)

@@ -593,7 +593,7 @@ time_of_day_lead_ins:
 # coffee", "set up morning routine". These lists disambiguate other uses.
 #
 # night_word_names: words directly after one of `night_words` that make
-# it part of a name ("Tonight Show").
+# it part of a name within a task ("watch Tonight Show").
 #
 # part_of_day_time_links: words after a part-of-day word that bring in a
 # clock time or a moment, so that the part of day is a time too

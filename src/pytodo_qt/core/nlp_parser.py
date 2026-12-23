@@ -2362,25 +2362,23 @@ def _extract_dates_and_times(
         prev = start - 1
         if prev >= 0 and tokens[prev].text in intents.get("part_of_day_modifiers", {}):
             prev -= 1
-        if prev >= 0:
-            if tokens[prev].text in intents.get("part_of_day_today_words", set()):
-                return True
-            if _lead_in_length(prev, prefixes):
-                return True
-            span = tracker.span_at(tokens[prev].start)
-            if span is not None and span.kind is EntityKind.DATE:
-                return True
-
-        following = tokens[stop]
-        # "Tonight" dates the task on its own, except in a name such as
-        # "Tonight Show".
-        if stop == start + 1 and tokens[start].text in intents["night_words"]:
-            return following.text not in intents["night_word_names"]
-
         # At the start, a part of day introduces a schedule, including
         # a block whose modifier starts the text.
         if prev < 0:
             return True
+        if tokens[prev].text in intents.get("part_of_day_today_words", set()):
+            return True
+        if _lead_in_length(prev, prefixes):
+            return True
+        span = tracker.span_at(tokens[prev].start)
+        if span is not None and span.kind is EntityKind.DATE:
+            return True
+
+        following = tokens[stop]
+        # Inside the text, "tonight" dates the task unless it is part
+        # of a name, as in "watch Tonight Show".
+        if stop == start + 1 and tokens[start].text in intents["night_words"]:
+            return following.text not in intents["night_word_names"]
 
         span = tracker.span_at(following.start)
         if span is not None and span.kind in (
