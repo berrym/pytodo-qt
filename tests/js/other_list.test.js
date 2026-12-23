@@ -186,6 +186,8 @@ function page(options) {
       // The focus across a draw is tested in task_panel.test.js.
       "function focusedTask() { return null; }",
       "function focusTaskAgain() {}",
+      "function markTabStop() {}",
+      "var searchFieldAwaited = false;",
       functionText("searchWanted"),
       functionText("searchAddress"),
       functionText("showSearch"),

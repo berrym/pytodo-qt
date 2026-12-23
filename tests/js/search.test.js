@@ -270,6 +270,8 @@ function page(options) {
       // results are taken away, given back once they are drawn.
       "function focusedTask() { env.focus = ['read with ' + env.results.children.length]; return 'the focus'; }",
       "function focusTaskAgain(focused) { env.focus.push(focused + ' given back with ' + env.results.children.length); }",
+      // The one stop of Tab among them (keyboard.test.js).
+      "function markTabStop(place) { env.tabStopAmong = place.children.length; }",
       "function waitingChanges() { return env.queue; }",
       "function api(address, opts) { env.wantedNow = searchWanted(); return env.api(address, opts); }",
       "async function apiAnswer(address) { env.asked.push({ address: address, whole: true }); if (!env.workerHas) throw new TypeError('Failed to fetch'); var id = /lists\\/(\\w+)/.exec(address)[1]; if (!env.workerHas[id]) throw new TypeError('Failed to fetch'); return { data: { items: env.workerHas[id], board_columns: ['Ideas', 'Grown'] }, savedAt: 5 }; }",

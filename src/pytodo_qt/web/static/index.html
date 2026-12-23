@@ -370,19 +370,13 @@
           </div>
           <div class="settings-section">
             <h2>Display</h2>
-            <div
-              class="settings-row"
-              id="settings-theme-row"
-              role="button"
-              tabindex="0"
-              style="cursor: pointer"
-            >
+            <button type="button" class="settings-row" id="settings-theme-row">
               <span>Theme</span>
               <span
                 class="settings-value text-secondary"
                 id="settings-theme"
               ></span>
-            </div>
+            </button>
             <div class="settings-row">
               <span>View mode</span>
               <span
@@ -390,6 +384,17 @@
                 id="settings-view-mode"
               ></span>
             </div>
+          </div>
+          <div class="settings-section">
+            <h2>Keyboard</h2>
+            <label class="settings-row">
+              <span>Single-key shortcuts (N, / and ?)</span>
+              <input type="checkbox" id="settings-single-keys" />
+            </label>
+            <button type="button" class="settings-row" id="settings-keys-row">
+              <span>List of keyboard shortcuts</span>
+              <span class="text-secondary" aria-hidden="true">&rsaquo;</span>
+            </button>
           </div>
           <div class="settings-section">
             <h2>Recently Deleted</h2>
@@ -592,6 +597,103 @@
                 &#8593;
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- List of keyboard shortcuts -->
+      <div
+        id="keys-sheet"
+        class="sheet hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Keyboard shortcuts"
+      >
+        <div class="sheet-backdrop"></div>
+        <div class="sheet-content">
+          <div class="sheet-header">
+            <h2>Keyboard Shortcuts</h2>
+            <button
+              id="keys-sheet-close"
+              class="sheet-close"
+              aria-label="Close"
+            >
+              &times;
+            </button>
+          </div>
+          <div class="keys-list">
+            <h3>Anywhere</h3>
+            <dl>
+              <div>
+                <dt>Add a task</dt>
+                <dd><kbd>N</kbd></dd>
+              </div>
+              <div>
+                <dt>Search</dt>
+                <dd><kbd>/</kbd></dd>
+              </div>
+              <div>
+                <dt>Show this list</dt>
+                <dd><kbd>?</kbd></dd>
+              </div>
+              <div>
+                <dt>Undo</dt>
+                <dd><kbd>Ctrl</kbd> or <kbd>Cmd</kbd> + <kbd>Z</kbd></dd>
+              </div>
+              <div>
+                <dt>Redo</dt>
+                <dd>
+                  <kbd>Ctrl</kbd> or <kbd>Cmd</kbd> + <kbd>Shift</kbd> +
+                  <kbd>Z</kbd>
+                </dd>
+              </div>
+              <div>
+                <dt>Next view: list, board, calendar</dt>
+                <dd><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd></dd>
+              </div>
+              <div>
+                <dt>Close what is open</dt>
+                <dd><kbd>Esc</kbd></dd>
+              </div>
+            </dl>
+            <h3>On a task of the list, the board or the search</h3>
+            <dl>
+              <div>
+                <dt>Go to the tasks</dt>
+                <dd><kbd>Tab</kbd></dd>
+              </div>
+              <div>
+                <dt>Task above or below</dt>
+                <dd><kbd>&uarr;</kbd> <kbd>&darr;</kbd></dd>
+              </div>
+              <div>
+                <dt>First or last task</dt>
+                <dd><kbd>Home</kbd> <kbd>End</kbd></dd>
+              </div>
+              <div>
+                <dt>Column beside it on the board</dt>
+                <dd><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dd>
+              </div>
+              <div>
+                <dt>Open</dt>
+                <dd><kbd>Enter</kbd></dd>
+              </div>
+              <div>
+                <dt>Mark as done or not done</dt>
+                <dd><kbd>Space</kbd></dd>
+              </div>
+              <div>
+                <dt>Delete</dt>
+                <dd><kbd>Delete</kbd> or <kbd>Backspace</kbd></dd>
+              </div>
+              <div>
+                <dt>Menu: priority, column and more</dt>
+                <dd><kbd>Shift</kbd> + <kbd>F10</kbd> or <kbd>Menu</kbd></dd>
+              </div>
+            </dl>
+            <p class="settings-note text-secondary">
+              N, / and ? can be turned off in Settings, under Keyboard.
+            </p>
           </div>
         </div>
       </div>

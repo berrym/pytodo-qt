@@ -12,6 +12,7 @@
   var COLLAPSED_PARENTS_KEY = "pytodo_collapsed_parents";
   var THEME_KEY = "pytodo_theme";
   var CHOSEN_LIST_KEY = "pytodo_chosen_list";
+  var SINGLE_KEYS_KEY = "pytodo_single_keys";
 
   // ====================================================================
   // The page's place: the chosen list and the kind of view
@@ -152,7 +153,9 @@
       collapsedParents[parentId] = true;
     }
     saveCollapsedParents();
+    var focused = focusedTask();
     renderItems(cachedItems, true);
+    focusTaskAgain(focused);
   }
 
   // Theme management: "system" (default), "light", or "dark"
@@ -236,6 +239,7 @@
   var addEntities = document.getElementById("add-entities");
   var addListSelect = document.getElementById("add-list-select");
   var addSheetClose = document.getElementById("add-sheet-close");
+  var keysSheet = document.getElementById("keys-sheet");
   var detailSheet = document.getElementById("detail-sheet");
   var detailBody = document.getElementById("detail-body");
   var detailClose = document.getElementById("detail-close");
@@ -315,18 +319,22 @@
     // One thing for each press, the topmost first. The task sheet lies
     // under the others: beside the view of a wide window it stays open
     // while they come and go.
-    var sheets = [addSheet, listSheet, sortSheet, detailSheet];
-    var top = sheets.find(function (sheet) {
-      if (!sheet || sheet.classList.contains("hidden")) return false;
-      return !sheet.classList.contains("closing");
-    });
+    var sheets = [keysSheet, addSheet, listSheet, sortSheet, detailSheet];
+    var top = sheets.find(isSheetOpen);
     if (!top) return;
     if (top === detailSheet) closeDetailSheet();
+    else if (top === keysSheet) closeKeysSheet();
     else if (top === addSheet) closeAddSheet();
     else if (top === listSheet) closeListSheet();
     else if (top === sortSheet) closeSortSheet();
     e.preventDefault();
   });
+
+  // Whether a sheet is open. One that is on its way out is not.
+  function isSheetOpen(sheet) {
+    if (!sheet || sheet.classList.contains("hidden")) return false;
+    return !sheet.classList.contains("closing");
+  }
 
   // What Tab stops at in a sheet. Read at each press: the task sheet
   // is drawn again while it is open, and what it began with is gone.
@@ -390,10 +398,13 @@
     },
     true,
   );
+  // What the last press was made with: "mouse", "touch" or "pen".
+  var lastPointer = "mouse";
   window.addEventListener(
     "pointerdown",
-    function () {
+    function (e) {
       lastWasKey = false;
+      lastPointer = e.pointerType;
     },
     true,
   );
@@ -416,20 +427,26 @@
     var active = document.activeElement;
     var outside = active && active !== document.body && !sheet.contains(active);
     sheet._focusFrom = outside ? active : null;
+    sheet._focusTask = outside ? focusedTask() : null;
   }
 
   // Gives the focus back as a sheet closes: to what is given first,
-  // to what had it before, or to the view. It fell to the page, and the
-  // next Tab began at the top. A focus that has gone elsewhere
-  // meanwhile, to a list pressed at the side for one, stays there.
+  // to what had it before, to the same task where that was drawn again
+  // meanwhile, or to the view. It fell to the page, and the next Tab
+  // began at the top. A focus that has gone elsewhere meanwhile, to a
+  // list pressed at the side for one, stays there.
   function giveFocusBack(sheet, first) {
     var from = sheet._focusFrom;
+    var task = sheet._focusTask;
     sheet._focusFrom = null;
+    sheet._focusTask = null;
     var active = document.activeElement;
     if (active && active !== document.body && !sheet.contains(active)) return;
-    var to = [first, from, onScreenIn("")[0]].find(function (el) {
-      return el && isOnScreen(el);
-    });
+    var to = [first, from, taskDrawnAgain(task), onScreenIn("")[0]].find(
+      function (el) {
+        return el && isOnScreen(el);
+      },
+    );
     if (to) focusInPlace(to);
   }
 
@@ -2384,6 +2401,7 @@
       else if (route.view === "search") searchAgain();
     }
     if (activeView === "settings") refreshSettings();
+    if (searchFieldAwaited) goToSearchField();
     // The address has changed: a tap is not counted for a later one.
     tappedTask = null;
   }
@@ -2856,8 +2874,11 @@
    *   { divider: true }                     — separator line
    *   { icon, label, checked: true/false }  — radio/check item
    *   { icon, label, danger: true, onTap }  — destructive action
+   *
+   * at: where on screen it opens, { x, y }, for a mouse or a key; without
+   * it the menu is the sheet that a finger opens.
    */
-  function showContextMenu(title, actions) {
+  function showContextMenu(title, actions, at) {
     closeContextMenu();
     haptic(10);
 
@@ -2873,6 +2894,8 @@
       closeContextMenu();
     });
     overlay.appendChild(backdrop);
+    overlay.addEventListener("contextmenu", askBehindMenu);
+    overlay.addEventListener("keydown", menuKey);
 
     var content = document.createElement("div");
     content.className = "context-menu-content";
@@ -2882,7 +2905,23 @@
     titleEl.textContent = title;
     content.appendChild(titleEl);
 
-    renderContextActions(content, actions);
+    renderContextActions(content, actions, at);
+
+    if (at) {
+      // Closed by a press beside it or by Escape, as such menus are.
+      overlay.classList.add("at-pointer");
+      overlay.appendChild(content);
+      document.body.appendChild(overlay);
+      activeContextMenu = overlay;
+      overlay._place = function () {
+        placeMenu(content, at);
+      };
+      overlay._place();
+      noteFocus(overlay);
+      holdFocus(overlay);
+      focusInPlace(focusStops(overlay)[0] || content);
+      return;
+    }
 
     var cancelBtn = document.createElement("button");
     cancelBtn.className = "context-menu-cancel";
@@ -2900,7 +2939,65 @@
     trapFocus(overlay);
   }
 
-  function renderContextActions(container, actions) {
+  // Puts a menu's corner where it was asked for, or as near to it as
+  // the whole of the menu is on screen.
+  function placeMenu(content, at) {
+    var EDGE = 8;
+    var x = Math.min(at.x, window.innerWidth - content.offsetWidth - EDGE);
+    var y = Math.min(at.y, window.innerHeight - content.offsetHeight - EDGE);
+    content.style.left = Math.max(EDGE, x) + "px";
+    content.style.top = Math.max(EDGE, y) + "px";
+  }
+
+  // The window made smaller under an open menu.
+  window.addEventListener("resize", function () {
+    if (activeContextMenu && activeContextMenu._place) {
+      activeContextMenu._place();
+    }
+  });
+
+  // Up, Down, Home and End go through a menu's entries.
+  function menuKey(e) {
+    var entries = Array.from(focusStops(e.currentTarget));
+    var at = entries.indexOf(document.activeElement);
+    var last = entries.length - 1;
+    var goes = {
+      ArrowDown: at === last ? 0 : at + 1,
+      ArrowUp: at <= 0 ? last : at - 1,
+      Home: 0,
+      End: last,
+    };
+    if (!(e.key in goes) || !entries.length) return;
+    e.preventDefault();
+    entries[goes[e.key]].focus();
+  }
+
+  // The right button pressed beside an open menu: the menu closes, and
+  // what is there behind it is asked for its own. On the menu itself it
+  // does nothing: the browser's menu came up over it.
+  function askBehindMenu(e) {
+    if (askedByTouch()) return;
+    e.preventDefault();
+    var menu = activeContextMenu;
+    if (!menu || e.target.closest(".context-menu-content")) return;
+    closeContextMenu();
+    var behind = document
+      .elementsFromPoint(e.clientX, e.clientY)
+      .find(function (el) {
+        return !menu.contains(el);
+      });
+    if (!behind) return;
+    behind.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      }),
+    );
+  }
+
+  function renderContextActions(container, actions, at) {
     actions.forEach(function (action) {
       if (action.divider) {
         var div = document.createElement("div");
@@ -2947,7 +3044,7 @@
         btn.appendChild(arrow);
         btn.addEventListener("click", function () {
           haptic(5);
-          showContextMenu(action.label, action.submenu);
+          showContextMenu(action.label, action.submenu, at);
         });
       } else if (action.onTap) {
         btn.addEventListener("click", function () {
@@ -3223,6 +3320,41 @@
     el.addEventListener("pointercancel", cancel);
     // Cancel on scroll (parent scroll can move without pointermove firing)
     el.addEventListener("touchmove", onMove, { passive: true });
+    // Ctrl and a click on a Mac is a press of the primary button that
+    // asks for the menu at once. Its release goes to that menu, and the
+    // press held on here opened it a second time.
+    el.addEventListener("contextmenu", function () {
+      if (!askedByTouch()) cancel();
+    });
+  }
+
+  // ====================================================================
+  // The right button
+  // ====================================================================
+
+  // Whether the contextmenu event at hand came of a finger held down.
+  // Its menu is the long press's, which opens it as a sheet.
+  function askedByTouch() {
+    return !lastWasKey && lastPointer === "touch";
+  }
+
+  // Where a press of the mouse is, for the menu it opens; nothing for a
+  // finger or a pen, whose menu is a sheet.
+  function mousePlace(e) {
+    if (e.pointerType !== "mouse") return undefined;
+    return { x: e.clientX, y: e.clientY };
+  }
+
+  // Calls openMenu with the place where an element's menu is asked for:
+  // by the right button, by Ctrl and a click on a Mac, or by the key
+  // for it. In a field the browser's own menu has what is needed there.
+  function attachRightClick(el, openMenu) {
+    el.addEventListener("contextmenu", function (e) {
+      if (askedByTouch() || isTypedIn(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openMenu(lastWasKey ? menuPlaceAt(el) : { x: e.clientX, y: e.clientY });
+    });
   }
 
   // ====================================================================
@@ -3398,22 +3530,28 @@
     if (outcome === "sent") {
       await refreshCurrentList();
       showToast("Moved to " + column);
+      // By key the focus went along with the card, which may be in a
+      // column that is out of sight.
+      var moved = taskOnScreen(itemId);
+      if (lastWasKey && moved && moved === document.activeElement) {
+        goToTask(moved);
+      }
     }
   }
 
-  function openItemContextMenu(item) {
+  function openItemContextMenu(item, at) {
     var title =
       item.reminder.length > 40
         ? item.reminder.substring(0, 40) + "\u2026"
         : item.reminder;
-    showContextMenu(title, buildItemContextActions(item));
+    showContextMenu(title, buildItemContextActions(item), at);
   }
 
   // ====================================================================
   // Column management (context menu + actions)
   // ====================================================================
 
-  function openColumnContextMenu(colName, colIdx, totalColumns, itemCount) {
+  function openColumnContextMenu(colName, colIdx, totalColumns, itemCount, at) {
     var isFirst = colIdx === 0;
     var isLast = colIdx === totalColumns - 1;
     var actions = [];
@@ -3461,7 +3599,7 @@
                 firstCol +
                 '"'
               : "This column is empty";
-          showContextMenu('Delete "' + colName + '"?', [
+          var confirmed = [
             { label: msg },
             { divider: true },
             {
@@ -3473,13 +3611,14 @@
                 deleteColumn(colName);
               },
             },
-          ]);
+          ];
+          showContextMenu('Delete "' + colName + '"?', confirmed, at);
         },
       });
     }
 
     var icon = isFirst ? "\u{1F4E5}" : isLast ? "\u2705" : "\u{1F4CB}";
-    showContextMenu(icon + " " + colName, actions);
+    showContextMenu(icon + " " + colName, actions, at);
   }
 
   function promptRenameColumn(oldName) {
@@ -4312,6 +4451,7 @@
         place(el, queued);
       });
     });
+    markTabStop(itemsContainer);
   }
 
   // Marks a task whose change is waiting to be sent to the server.
@@ -4447,6 +4587,7 @@
     if (item.complete) div.classList.add("completed");
     if (isItemOverdue(item)) div.classList.add("overdue");
     div.dataset.id = item.id;
+    standsForTask(div, item);
     markIfOpen(div);
 
     // Checkbox
@@ -4589,9 +4730,12 @@
       location.hash = "#/item/" + item.id;
     });
 
-    // Long-press for context menu
-    attachLongPress(div, function () {
-      openItemContextMenu(item);
+    // Long press or the right button for the menu
+    attachLongPress(div, function (e) {
+      openItemContextMenu(item, mousePlace(e));
+    });
+    attachRightClick(div, function (at) {
+      openItemContextMenu(item, at);
     });
 
     // Swipe gestures
@@ -4657,10 +4801,20 @@
       countSpan.textContent = countText;
       header.appendChild(countSpan);
 
-      // Long-press on header for column management
-      attachLongPress(header, function () {
-        openColumnContextMenu(colName, colIdx, totalColumns, colItems.length);
+      // Long press or the right button on the header for the column's menu
+      function openMenu(at) {
+        openColumnContextMenu(
+          colName,
+          colIdx,
+          totalColumns,
+          colItems.length,
+          at,
+        );
+      }
+      attachLongPress(header, function (e) {
+        openMenu(mousePlace(e));
       });
+      attachRightClick(header, openMenu);
 
       col.appendChild(header);
 
@@ -4685,6 +4839,7 @@
 
       boardContainer.appendChild(col);
     });
+    markTabStop(boardContainer);
 
     // Column dots for phone
     var existingDots =
@@ -4717,6 +4872,10 @@
     }
   }
 
+  // The cards whose subtasks are unfolded, by id. A draw folded them
+  // away, and with them the subtask that was just ticked.
+  var unfoldedCards = {};
+
   function createBoardCard(item) {
     var card = document.createElement("div");
     var pClass =
@@ -4728,6 +4887,7 @@
     card.className = "board-card " + pClass;
     if (item.complete) card.classList.add("completed");
     card.dataset.id = item.id;
+    standsForTask(card, item);
     markIfOpen(card);
 
     var text = document.createElement("div");
@@ -4795,13 +4955,15 @@
         e.stopPropagation();
         var container = card.querySelector(".board-card-subtasks");
         if (container) {
-          container.classList.toggle("hidden");
+          unfoldedCards[item.id] = !container.classList.toggle("hidden");
+          markTabStop(boardContainer);
         }
       });
       card.appendChild(stBadge);
 
       var stContainer = document.createElement("div");
-      stContainer.className = "board-card-subtasks hidden";
+      stContainer.className =
+        "board-card-subtasks" + (unfoldedCards[item.id] ? "" : " hidden");
       subtasks.forEach(function (sub) {
         if (sub.provisional) {
           stContainer.appendChild(
@@ -4813,10 +4975,15 @@
         row.className =
           "board-card-subtask-row" + (sub.complete ? " completed" : "");
         row.dataset.id = sub.id;
+        standsForTask(row, sub);
         markIfOpen(row);
+        attachRightClick(row, function (at) {
+          if (!moveMode) openItemContextMenu(sub, at);
+        });
         var cb = document.createElement("input");
         cb.type = "checkbox";
         cb.checked = sub.complete;
+        cb.setAttribute("aria-label", "Toggle " + sub.reminder);
         cb.addEventListener("click", function (e) {
           e.stopPropagation();
         });
@@ -4860,10 +5027,14 @@
       location.hash = "#/item/" + item.id;
     });
 
-    // Long-press for context menu
-    attachLongPress(card, function () {
-      if (moveMode) return; // Don't open context menu while moving
-      openItemContextMenu(item);
+    // Long press or the right button for the menu, but not while a card
+    // is being moved
+    attachLongPress(card, function (e) {
+      if (moveMode) return;
+      openItemContextMenu(item, mousePlace(e));
+    });
+    attachRightClick(card, function (at) {
+      if (!moveMode) openItemContextMenu(item, at);
     });
 
     return card;
@@ -5050,6 +5221,12 @@
     if (window.scrollY !== inPage) window.scrollTo(window.scrollX, inPage);
   }
 
+  function taskById(itemId) {
+    return cachedItems.find(function (item) {
+      return item.id === itemId;
+    });
+  }
+
   function _calItems() {
     return cachedItems.filter(function (i) {
       return i.due_date && !i.parent_id;
@@ -5183,6 +5360,9 @@
       markIfOpen(el);
       el.addEventListener("click", function () {
         location.hash = "#/item/" + el.dataset.id;
+      });
+      attachRightClick(el, function (at) {
+        openItemContextMenu(taskById(el.dataset.id), at);
       });
     });
   }
@@ -5386,6 +5566,9 @@
 
     row.addEventListener("click", function () {
       location.hash = "#/item/" + item.id;
+    });
+    attachRightClick(row, function (at) {
+      openItemContextMenu(item, at);
     });
     return row;
   }
@@ -6595,25 +6778,39 @@
     hitRects.push({ x: x, y: y, w: w, h: h, item_id: seg.item_id });
   }
 
+  // The bar of the grid that is under the pointer, or null.
+  function _barAt(canvas, e) {
+    // In the units the bars were painted in.
+    var rect = canvas.getBoundingClientRect();
+    var scaleX = canvas._unitWidth / rect.width;
+    var scaleY = canvas._unitHeight / rect.height;
+    var x = (e.clientX - rect.left) * scaleX;
+    var y = (e.clientY - rect.top) * scaleY;
+    var hits = canvas._hitRects || [];
+    // Iterate newest-first so overlapping segments favor the last
+    // painted one (typically the most specific).
+    for (var i = hits.length - 1; i >= 0; i--) {
+      var r = hits[i];
+      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return r;
+    }
+    return null;
+  }
+
   function _installHourGridClickHandler(canvas) {
     canvas.addEventListener("click", function (e) {
-      // In the units the bars were painted in.
-      var rect = canvas.getBoundingClientRect();
-      var scaleX = canvas._unitWidth / rect.width;
-      var scaleY = canvas._unitHeight / rect.height;
-      var x = (e.clientX - rect.left) * scaleX;
-      var y = (e.clientY - rect.top) * scaleY;
-      var hits = canvas._hitRects || [];
-      // Iterate newest-first so overlapping segments favor the last
-      // painted one (typically the most specific).
-      for (var i = hits.length - 1; i >= 0; i--) {
-        var r = hits[i];
-        if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
-          if (r.day) _openCalendarDay(r.day);
-          else location.hash = "#/item/" + r.item_id;
-          return;
-        }
-      }
+      var bar = _barAt(canvas, e);
+      if (!bar) return;
+      if (bar.day) _openCalendarDay(bar.day);
+      else location.hash = "#/item/" + bar.item_id;
+    });
+    // A block that counts several tasks stands for no one of them, and
+    // has no menu.
+    canvas.addEventListener("contextmenu", function (e) {
+      var bar = _barAt(canvas, e);
+      var task = bar && !bar.day && taskById(bar.item_id);
+      if (!task || askedByTouch()) return;
+      e.preventDefault();
+      openItemContextMenu(task, { x: e.clientX, y: e.clientY });
     });
   }
 
@@ -8743,20 +8940,309 @@
     var el = document.activeElement;
     var task = el && el.closest ? el.closest("#main [data-id]") : null;
     if (!task) return null;
-    return { id: task.dataset.id, control: el === task ? "" : el.classList[0] };
+    return {
+      id: task.dataset.id,
+      control: el === task ? "" : el.classList[0],
+      near: tasksNear(task).map(function (other) {
+        return other.dataset.id;
+      }),
+    };
   }
 
-  // Gives the focus back after a draw: to the same control of the same
-  // task, or to the view where the task is gone.
+  // What stands after a draw for what had the focus before it: the same
+  // control of the same task, or where the task is gone the one next to
+  // it. null where there is none.
+  function taskDrawnAgain(focused) {
+    if (!focused) return null;
+    var task = taskOnScreen(focused.id);
+    if (task) {
+      var control =
+        focused.control && task.getElementsByClassName(focused.control)[0];
+      return control || task;
+    }
+    for (var i = 0; i < focused.near.length; i++) {
+      var near = taskOnScreen(focused.near[i]);
+      if (near) return near;
+    }
+    return null;
+  }
+
+  // Gives the focus back after a draw, to the view where no task is
+  // left to have it.
   function focusTaskAgain(focused) {
     if (!focused || document.activeElement !== document.body) return;
-    var task = taskOnScreen(focused.id);
-    var control =
-      task &&
-      focused.control &&
-      task.getElementsByClassName(focused.control)[0];
-    var to = control || task || onScreenIn("")[0];
+    var to = taskDrawnAgain(focused) || onScreenIn("")[0];
     if (to) focusInPlace(to);
+  }
+
+  // ====================================================================
+  // The keys of a task (#66)
+  // ====================================================================
+
+  // The rows and cards the keys act on. One that waits to be added has
+  // no id yet, and nothing to open.
+  var TASK =
+    ".item[data-id], .board-card[data-id], .board-card-subtask-row[data-id]";
+
+  // For each place that shows tasks, the id of the one Tab stops at.
+  var tabStops = {};
+
+  // Makes a row or card a thing the keys can stand on: named by its
+  // task, which it keeps for them.
+  function standsForTask(el, item) {
+    el.taskItem = item;
+    el.setAttribute("role", "group");
+    el.setAttribute("aria-label", item.reminder);
+  }
+
+  // Leaves one stop of Tab for all the tasks of a place, at the task
+  // last used there or the first, and after it that task's own checkbox
+  // and buttons. Every task had two or three stops, and what comes
+  // after the tasks was that many presses away.
+  function markTabStop(place) {
+    if (!place) return;
+    var tasks = Array.from(place.querySelectorAll(TASK));
+    var unfolded = tasks.filter(function (el) {
+      return !el.closest(".board-card-subtasks.hidden");
+    });
+    var stop =
+      unfolded.find(function (el) {
+        return el.dataset.id === tabStops[place.id];
+      }) || unfolded[0];
+    // A subtask on a card comes after its card, and has the last word on
+    // its own controls.
+    tasks.forEach(function (el) {
+      el.tabIndex = el === stop ? 0 : -1;
+      el.querySelectorAll("button, input").forEach(function (control) {
+        control.tabIndex = el.tabIndex;
+      });
+    });
+  }
+
+  // The stop goes with the focus, however that came to a task.
+  document.getElementById("main").addEventListener("focusin", function (e) {
+    var task = e.target.closest(TASK);
+    if (!task) return;
+    var place = task.closest(
+      "#items-container, #board-container, #search-results",
+    );
+    if (!place || tabStops[place.id] === task.dataset.id) return;
+    tabStops[place.id] = task.dataset.id;
+    markTabStop(place);
+  });
+
+  // The tasks Up and Down go through: a column's on the board, or all
+  // of the list's or the results'. One that is on its way out is none.
+  function tasksIn(place) {
+    return Array.from(place.querySelectorAll(TASK)).filter(function (el) {
+      return isOnScreen(el) && !el.classList.contains("item-exit");
+    });
+  }
+
+  function tasksAround(task) {
+    var place = task.closest(
+      ".board-column, #items-container, #search-results",
+    );
+    return place ? tasksIn(place) : [];
+  }
+
+  // The tasks around one, the nearest first: those after it, then those
+  // before it, then on the board those of the other columns.
+  function tasksNear(task) {
+    var around = tasksAround(task);
+    var at = around.indexOf(task);
+    var near = around.slice(at + 1).concat(around.slice(0, at).reverse());
+    var board = task.closest("#board-container");
+    if (!board) return near;
+    return near.concat(
+      tasksIn(board).filter(function (el) {
+        return around.indexOf(el) === -1;
+      }),
+    );
+  }
+
+  // The task beside one in the next column that has any, at the height
+  // nearest to its own. step: 1 to the right, -1 to the left.
+  function taskAcross(task, step) {
+    var column = task.closest(".board-column");
+    if (!column) return null;
+    var next = step > 0 ? "nextElementSibling" : "previousElementSibling";
+    var top = task.getBoundingClientRect().top;
+    function away(el) {
+      return Math.abs(el.getBoundingClientRect().top - top);
+    }
+    for (var col = column[next]; col; col = col[next]) {
+      var tasks = tasksIn(col);
+      if (tasks.length === 0) continue;
+      return tasks.reduce(function (best, el) {
+        return away(el) < away(best) ? el : best;
+      });
+    }
+    return null;
+  }
+
+  // Gives a task the focus and brings it into sight.
+  function goToTask(task) {
+    if (!task) return;
+    focusInPlace(task);
+    task.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  // Ticks a task by key. In the list one that is done goes to the end,
+  // on the board to the last column: the focus does not go along, and
+  // the next task has it where this one was.
+  async function tickTask(task) {
+    var id = task.dataset.id;
+    var next = tasksNear(task)[0];
+    var nextId = next && next.dataset.id;
+    haptic(10);
+    await onToggle(id);
+    var now = document.activeElement;
+    if (!now || !now.matches(TASK) || now.dataset.id !== id) return;
+    var after = tasksNear(now)[0];
+    if (nextId && (!after || after.dataset.id !== nextId)) {
+      goToTask(taskOnScreen(nextId));
+    }
+  }
+
+  // Where a menu asked for by key opens: at the task, under its first
+  // line.
+  function menuPlaceAt(el) {
+    var at = el.getBoundingClientRect();
+    return { x: at.left + 24, y: at.top + Math.min(at.height, 40) };
+  }
+
+  // Whether something lies over the view that the keys belong to: a
+  // menu, a sheet, the explanation of a figure or the sign-in. A task
+  // open beside the view of a wide window does not.
+  function isViewCovered() {
+    if (activeContextMenu || moveMode || _METRIC_INFO_OPEN) return true;
+    if (pinScreenUp) return true;
+    if ([keysSheet, addSheet, listSheet, sortSheet].some(isSheetOpen)) {
+      return true;
+    }
+    return isSheetOpen(detailSheet) && !wideWindow.matches;
+  }
+
+  // What a key does on a task. Up, Down, Home and End, and on the board
+  // Left and Right, go to another; they do so from a task's checkbox
+  // and buttons as well, where every other key is the control's own.
+  // True where the key was one of these.
+  function taskKey(e, task) {
+    var around = tasksAround(task);
+    var at = around.indexOf(task);
+    var goes = {
+      ArrowDown: around[at + 1],
+      ArrowUp: around[at - 1],
+      Home: around[0],
+      End: around[around.length - 1],
+    };
+    if (task.closest(".board-column")) {
+      goes.ArrowRight = taskAcross(task, 1);
+      goes.ArrowLeft = taskAcross(task, -1);
+    }
+    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      openItemContextMenu(task.taskItem, menuPlaceAt(task));
+      return true;
+    }
+    if (e.shiftKey) return false;
+    if (e.key in goes) {
+      goToTask(goes[e.key]);
+      return true;
+    }
+    if (e.target !== task) return false;
+    if (["Enter", " ", "Delete", "Backspace"].indexOf(e.key) === -1) {
+      return false;
+    }
+    // Held down, a key does its work once: Delete went through the list.
+    if (e.repeat) return true;
+    if (e.key === "Enter") {
+      tappedTask = task.dataset.id;
+      location.hash = "#/item/" + task.dataset.id;
+    } else if (e.key === " ") {
+      tickTask(task);
+    } else {
+      var next = tasksNear(task)[0];
+      onDelete(task.dataset.id, task.taskItem.reminder, task);
+      goToTask(next);
+    }
+    return true;
+  }
+
+  // ====================================================================
+  // Single keys, and the list of all keys (#66)
+  // ====================================================================
+
+  // N, / and ? can be turned off, on this device: a person who speaks
+  // to the computer, or whose hand rests on the keys, sets them off
+  // without meaning to (WCAG 2.1.4).
+  function singleKeysOn() {
+    return localStorage.getItem(SINGLE_KEYS_KEY) !== "off";
+  }
+
+  // Set by "/" in another view, until the search is on screen.
+  var searchFieldAwaited = false;
+
+  function goToSearchField() {
+    searchFieldAwaited = false;
+    if (!searchInput) return;
+    searchInput.focus();
+    searchInput.select();
+  }
+
+  function openKeysSheet() {
+    if (!keysSheet) return;
+    keysSheet.classList.remove("hidden");
+    trapFocus(keysSheet);
+  }
+
+  function closeKeysSheet() {
+    animateSheetClose(keysSheet);
+  }
+
+  // Adds a task, searches or lists the keys. True where the key was one
+  // of these.
+  function singleKey(e) {
+    if (e.key === "?") {
+      openKeysSheet();
+    } else if (e.key === "/") {
+      if (shownView() === "search") {
+        goToSearchField();
+      } else {
+        searchFieldAwaited = true;
+        navigateTo("search");
+      }
+    } else if (e.key.toLowerCase() === "n" && !e.shiftKey) {
+      openAddSheet();
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  document.addEventListener("keydown", function (e) {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!e.key || e.isComposing || !e.target.closest) return;
+    if (!appReady || isViewCovered()) return;
+    var task = e.target.closest(TASK);
+    if (task && taskKey(e, task)) {
+      e.preventDefault();
+      return;
+    }
+    // A letter in a field is text, and in a list to choose from it goes
+    // to the entry that begins with it.
+    if (isTypedIn(e.target) || e.target.tagName === "SELECT") return;
+    if (e.repeat || !singleKeysOn()) return;
+    if (singleKey(e)) e.preventDefault();
+  });
+
+  if (keysSheet) {
+    document
+      .getElementById("keys-sheet-close")
+      .addEventListener("click", closeKeysSheet);
+    keysSheet
+      .querySelector(".sheet-backdrop")
+      .addEventListener("click", closeKeysSheet);
   }
 
   if (detailClose) detailClose.addEventListener("click", closeDetailSheet);
@@ -9238,6 +9724,7 @@
       });
       searchResults.appendChild(groupDiv);
     });
+    markTabStop(searchResults);
     focusTaskAgain(focused);
   }
 
@@ -9470,6 +9957,20 @@
   if (themeRow) {
     themeRow.addEventListener("click", function () {
       cycleTheme();
+    });
+  }
+
+  var keysRow = document.getElementById("settings-keys-row");
+  if (keysRow) keysRow.addEventListener("click", openKeysSheet);
+
+  var singleKeysSwitch = document.getElementById("settings-single-keys");
+  if (singleKeysSwitch) {
+    singleKeysSwitch.checked = singleKeysOn();
+    singleKeysSwitch.addEventListener("change", function () {
+      localStorage.setItem(
+        SINGLE_KEYS_KEY,
+        singleKeysSwitch.checked ? "on" : "off",
+      );
     });
   }
 

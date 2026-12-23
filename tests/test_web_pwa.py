@@ -657,7 +657,9 @@ class TestPressHoldsRedraw:
         whatever is drawn, and the browser's own list or calendar can
         take the release of the press that opened it."""
         js = self._app()
-        start = js.index('  window.addEventListener(\n    "pointerdown",\n    function (e) {')
+        start = js.index(
+            '  window.addEventListener(\n    "pointerdown",\n    function (e) {\n      //'
+        )
         down = js[start : js.index("    true,\n  );", start)]
         held = '"#list-view, #board-view, #calendar-view, #search-results, #detail-body",'
         assert held in down
@@ -1511,7 +1513,7 @@ class TestCalendarHourGrid:
             assert "canvas.width" not in zone, name
 
     def test_a_click_is_found_in_the_units_the_bars_were_painted_in(self):
-        body = self._function("_installHourGridClickHandler")
+        body = self._function("_barAt")
         assert "var scaleX = canvas._unitWidth / rect.width;" in body
         assert "var scaleY = canvas._unitHeight / rect.height;" in body
 
@@ -1645,7 +1647,7 @@ class TestCalendarHourGrid:
         """The block that stands for bars without a lane has a day
         where a bar has a task."""
         click = "".join(self._function("_installHourGridClickHandler").split())
-        assert "if(r.day)_openCalendarDay(r.day);" in click
+        assert "if(bar.day)_openCalendarDay(bar.day);" in click
         opened = self._function("_openCalendarDay")
         assert 'calSubView = "day";' in opened
         assert "keepPlace(CAL_VIEW_KEY, calSubView);" in opened
@@ -1806,11 +1808,12 @@ class TestDeleteNotice:
         return self._app().split("async function onDelete(")[1].split("\n  }\n")[0]
 
     def test_every_delete_in_the_page_goes_the_same_way(self):
-        """The row's button, the swipe, the task menu and the item sheet."""
+        """The row's button, the swipe, the task menu, the item sheet and
+        the Delete key."""
         js = self._app()
         assert "onDeleteWithUndo" not in js
-        # The definition and its four callers.
-        assert js.count("onDelete(") == 5
+        # The definition and its five callers.
+        assert js.count("onDelete(") == 6
         assert js.count('method: "DELETE" }') == 1
 
     def test_row_leaves_at_once(self):
@@ -2918,6 +2921,167 @@ class TestTaskPanel:
         html = (STATIC_DIR / "index.html").read_text()
         sheet = html.split('id="detail-sheet"')[1].split(">")[0]
         assert 'aria-label="Item details"' in sheet
+
+
+class TestMouseAndKeyboard:
+    """The tasks by keyboard and their menu by the right button (#66), at
+    any width of the window. What the page's script does is tested in
+    tests/js/keyboard.test.js."""
+
+    def _css(self) -> str:
+        return (STATIC_DIR / "style.css").read_text()
+
+    def _js(self, start: str, end: str = "\n  }\n") -> str:
+        return (STATIC_DIR / "app.js").read_text().split(start)[1].split(end)[0]
+
+    def _rule(self, selector: str) -> str:
+        return self._css().split("\n" + selector + " {\n")[1].split("\n}\n")[0]
+
+    def test_keyboard_under_node(self):
+        """tests/js/keyboard.test.js, run under Node (#66)."""
+        TestServerNotReached()._node("keyboard.test.js")
+
+    def test_everything_that_shows_a_task_has_the_menu(self):
+        """Rows and search results, which are the same; cards, and the
+        subtasks on them; the heads of the columns; the calendar's month,
+        its lists and the pictures of the hours."""
+        for place in (
+            "function createItemCard(",
+            "function createBoardCard(",
+            "function renderBoard(",
+            "function _calTaskRow(",
+        ):
+            assert "attachRightClick(" in self._js(place), place
+        assert self._js("function createBoardCard(").count("attachRightClick(") == 2
+        month = self._js('querySelectorAll(".cal-item[data-id]")')
+        assert "attachRightClick(el, function (at) {" in month
+        hours = self._js("function _installHourGridClickHandler(")
+        assert 'canvas.addEventListener("contextmenu"' in hours
+        assert "bar && !bar.day && taskById(bar.item_id)" in hours
+        assert "if (!task || askedByTouch()) return;" in hours
+
+    def test_everything_the_keys_stand_on_is_drawn_for_them(self):
+        assert "standsForTask(div, item);" in self._js("function createItemCard(")
+        card = self._js("function createBoardCard(")
+        assert "standsForTask(card, item);" in card
+        assert "standsForTask(row, sub);" in card
+        assert "markTabStop(itemsContainer);" in self._js("function renderItems(")
+        assert "markTabStop(boardContainer);" in self._js("function renderBoard(")
+        assert "markTabStop(searchResults);" in self._js("function showSearch(")
+        # A subtask's checkbox on a card had no name.
+        assert 'cb.setAttribute("aria-label", "Toggle " + sub.reminder);' in card
+
+    def test_what_is_folded_out_stays_so_over_a_draw(self):
+        """A subtask ticked on its card was folded away by the draw, and
+        a list folded by key lost the focus."""
+        card = self._js("function createBoardCard(")
+        assert 'unfoldedCards[item.id] = !container.classList.toggle("hidden");' in card
+        assert '(unfoldedCards[item.id] ? "" : " hidden")' in card
+        fold = self._js("function toggleCollapse(")
+        assert fold.index("focusedTask()") < fold.index("renderItems(cachedItems, true)")
+        assert fold.index("renderItems(cachedItems, true)") < fold.index("focusTaskAgain(")
+
+    def test_a_task_pointed_at_has_an_edge_and_no_tint(self):
+        """The edge goes from the border's color to that of text, 3:1 or
+        more between the two in both themes. A tint of --hover would take
+        the blue of a due date below 4.5:1 on the row."""
+        start = "\n@media (hover: hover) {\n  .item:where([data-id]):hover,"
+        rule = self._css().split(start)[1].split("\n}\n")[0]
+        assert "\n  .board-card:where([data-id]):hover,\n  .cal-task:hover {\n" in rule
+        for side in ("top", "right", "bottom"):
+            assert f"border-{side}-color: var(--text);" in rule
+        # The left edge has the color of the priority.
+        for word in ("border-left", "border-color", "background", "opacity"):
+            assert word not in rule, word
+        assert ".board-card:hover" not in self._css()
+        fills = TestTextOnFills()
+        for theme, v in fills._themes().items():
+            assert fills._contrast(v["text"], v["border"]) >= 3, theme
+            for ground in ("bg-card", "completed-bg"):
+                assert fills._contrast(v["text"], v[ground]) >= 4.5, (theme, ground)
+        light = fills._themes()["light"]
+        tint = fills._over(light["hover"], light["bg-card"])
+        assert fills._contrast(light["accent"], tint) < 4.5
+
+    def test_the_open_tasks_mark_is_stronger_than_the_pointers_edge(self):
+        """Both are as strong by their selectors: the later one holds."""
+        css = self._css()
+        assert css.index(".item:where([data-id]):hover") < css.index("\n  .item.open-task,")
+
+    def test_a_task_gone_to_is_clear_of_the_header_and_the_bar(self):
+        """The header is 133 px high on a phone that shows the banner
+        about the home screen."""
+        rule = self._rule(".item,\n.board-card")
+        assert "scroll-margin: 140px 12px calc(" in rule
+        assert "var(--nav-height) + var(--safe-bottom)" in rule
+
+    def test_the_focus_ring_is_whole_and_seen(self):
+        """What scrolls would cut off a ring that lies outside it."""
+        inside = self._rule(
+            ".context-menu-action:focus-visible,\n.board-card-subtask-row:focus-visible"
+        )
+        assert "outline-offset: -2px;" in inside
+        fills = TestTextOnFills()
+        for theme, v in fills._themes().items():
+            for ground in ("bg", "bg-card", "bg-secondary"):
+                assert fills._contrast(v["accent"], v[ground]) >= 3, (theme, ground)
+
+    def test_the_menu_at_the_pointer_fits_any_window(self):
+        content = self._rule(".at-pointer .context-menu-content")
+        assert "max-width: min(320px, calc(100vw - 16px));" in content
+        assert "max-height: calc(100dvh - 16px);" in content
+        assert "border: 1px solid var(--border);" in content
+        # After the rule of a wider window, which is as strong or less.
+        css = self._css()
+        assert css.index("margin-bottom: 10dvh;") < css.index("\n.at-pointer .context-menu-content")
+
+    def test_the_rows_of_settings_that_are_pressed_are_buttons(self):
+        """The Theme row was called one and did not answer to Enter or
+        Space."""
+        html = (STATIC_DIR / "index.html").read_text()
+        for name in ("settings-theme-row", "settings-keys-row"):
+            assert f'<button type="button" class="settings-row" id="{name}">' in html
+        assert 'role="button"' not in html
+
+    def test_the_single_keys_can_be_turned_off(self):
+        """WCAG 2.1.4: a key without Ctrl, Cmd or Alt can be switched
+        off. The switch is named by its row, and kept on the device."""
+        html = (STATIC_DIR / "index.html").read_text()
+        label = html.split('<label class="settings-row">')[1].split("</label>")[0]
+        assert "Single-key shortcuts (N, / and ?)" in label
+        assert '<input type="checkbox" id="settings-single-keys" />' in label
+        script = self._js("  if (singleKeysSwitch) {")
+        assert "singleKeysSwitch.checked = singleKeysOn();" in script
+        assert 'singleKeysSwitch.checked ? "on" : "off"' in script
+        assert 'keysRow.addEventListener("click", openKeysSheet);' in self._js(
+            "  var keysRow =", "\n\n"
+        )
+
+    def test_the_list_of_keys_names_every_key(self):
+        html = (STATIC_DIR / "index.html").read_text()
+        sheet = html.split('id="keys-sheet"')[1].split("<!--")[0]
+        assert 'role="dialog"' in sheet
+        assert 'aria-label="Keyboard shortcuts"' in sheet
+        for key in (
+            *("N", "/", "?", "Z", "B", "Esc", "Tab", "Home", "End", "Enter", "Space"),
+            *("Delete", "Backspace", "F10", "Menu"),
+            *("&uarr;", "&darr;", "&larr;", "&rarr;"),
+        ):
+            assert f"<kbd>{key}</kbd>" in sheet, key
+        assert "can be turned off in Settings" in sheet
+        # Escape closes it before what lies under it.
+        assert "[keysSheet, addSheet, listSheet, sortSheet, detailSheet]" in self._js(
+            "// Escape key closes any open sheet", "\n  });\n"
+        )
+        fills = TestTextOnFills()
+        assert "background: var(--bg-secondary);" in self._rule(".keys-list kbd")
+        for theme, v in fills._themes().items():
+            assert fills._contrast(v["text"], v["bg-secondary"]) >= 4.5, theme
+            assert fills._contrast(v["text-secondary"], v["bg"]) >= 4.5, theme
+
+    def test_the_search_field_has_the_focus_once_the_search_is_on_screen(self):
+        route = self._js("function onRouteChange() {")
+        assert route.index("showView(activeView)") < route.index("goToSearchField()")
 
 
 # ===========================================================================

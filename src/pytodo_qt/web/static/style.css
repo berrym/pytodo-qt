@@ -794,6 +794,26 @@ body {
   border-left-color: var(--accent);
 }
 
+/* The task under the pointer: its edge takes the color of text. A tint
+   on its ground took the dates and the low priority below 4.5:1. The
+   left edge is the priority's, and stays. */
+@media (hover: hover) {
+  .item:where([data-id]):hover,
+  .board-card:where([data-id]):hover,
+  .cal-task:hover {
+    border-top-color: var(--text);
+    border-right-color: var(--text);
+    border-bottom-color: var(--text);
+  }
+}
+
+/* A task that a key goes to is brought into sight clear of the header
+   and of the bar at the bottom, which lie over the page. */
+.item,
+.board-card {
+  scroll-margin: 140px 12px calc(var(--nav-height) + var(--safe-bottom) + 12px);
+}
+
 .item-checkbox {
   width: 24px;
   height: 24px;
@@ -1051,9 +1071,6 @@ body {
   transition: box-shadow 0.15s;
 }
 
-.board-card:hover {
-  box-shadow: var(--shadow);
-}
 .board-card.priority-high {
   border-left-color: var(--high);
 }
@@ -1786,6 +1803,76 @@ body {
 
 .settings-row:last-child {
   border-bottom: none;
+}
+
+/* A row that is pressed, or that is the label of its own switch. */
+button.settings-row {
+  width: 100%;
+  border-width: 0 0 1px;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+}
+
+button.settings-row,
+label.settings-row {
+  gap: 12px;
+  cursor: pointer;
+}
+
+.settings-row input[type="checkbox"] {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* The list of keys: what each does, and the key at the right. */
+.keys-list {
+  padding: 16px;
+}
+
+.keys-list h3 {
+  margin: 16px 0 4px;
+  font-size: 14px;
+}
+
+.keys-list h3:first-child {
+  margin-top: 0;
+}
+
+.keys-list dl {
+  margin: 0;
+}
+
+.keys-list dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+
+.keys-list dd {
+  margin: 0;
+  text-align: right;
+}
+
+.keys-list kbd {
+  display: inline-block;
+  min-width: 24px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: center;
 }
 
 /* A line under a row that says why, and what to do: read as text,
@@ -3482,6 +3569,39 @@ body {
   }
 }
 
+/* The menu of the right button or of a key: at the pointer, over a page
+   that stays as it is, with entries of a mouse's size. */
+.context-menu.at-pointer {
+  display: block;
+}
+
+.at-pointer .context-menu-backdrop {
+  background: transparent;
+}
+
+.at-pointer .context-menu-content {
+  position: absolute;
+  width: max-content;
+  min-width: 200px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  margin: 0;
+  padding: 4px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  animation: none;
+}
+
+.context-menu.at-pointer.closing .context-menu-content {
+  animation: backdrop-out 0.15s ease-in forwards;
+}
+
+.at-pointer .context-menu-title,
+.at-pointer .context-menu-action {
+  padding: 8px 12px;
+}
+
 /* ============================================================
    Reduced motion
    ============================================================ */
@@ -3511,6 +3631,21 @@ button:focus-visible,
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: var(--radius);
+}
+
+/* A task keeps its own corners. */
+.item:focus-visible {
+  border-radius: var(--radius-lg);
+}
+
+.board-card:focus-visible {
+  border-radius: var(--radius-sm);
+}
+
+/* What scrolls cuts a ring off that lies outside its entries. */
+.context-menu-action:focus-visible,
+.board-card-subtask-row:focus-visible {
+  outline-offset: -2px;
 }
 
 /* A view takes the focus when what had it is gone, so that the next
