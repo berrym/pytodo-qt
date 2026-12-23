@@ -22,7 +22,6 @@ import pytodo_qt
 from pytodo_qt.gui import dropdowns
 from pytodo_qt.gui.dropdowns import ComboBox
 from pytodo_qt.gui.styles.themes import Theme, get_stylesheet
-from pytodo_qt.gui.widgets.smart_input import SmartInputWidget
 from pytodo_qt.gui.widgets.time_combo import TimeComboBox
 
 
@@ -216,16 +215,6 @@ class TestChoosingWhereToSave:
     def test_when_canceled_there_is_no_path(self, qapp, tmp_path, while_open, qts_own):
         while_open(lambda _dialog: None)
         assert dropdowns.choose_save_path(None, "a", str(tmp_path / "b"), "PDF (*.pdf)") == ""
-
-
-class TestTheTagSuggestions:
-    def test_they_belong_to_the_input_and_are_a_window(self, qtbot):
-        smart_input = SmartInputWidget()
-        qtbot.addWidget(smart_input)
-        popup = smart_input._tag_popup
-        assert popup.parent() is smart_input
-        assert popup.isWindow()
-        assert not popup.isVisible()
 
 
 def plain_boxes(sources: dict[str, str]) -> list[str]:

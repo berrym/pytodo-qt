@@ -9,7 +9,6 @@ from pytodo_qt.core.nlp_parser import EntityKind, EntitySpan
 from pytodo_qt.gui.widgets.smart_input import (
     EntityChip,
     SmartInputWidget,
-    _TagCompleterPopup,
 )
 
 # ---------------------------------------------------------------------------
@@ -67,55 +66,6 @@ class TestEntityChip:
 
 
 # ---------------------------------------------------------------------------
-# TestTagCompleterPopup
-# ---------------------------------------------------------------------------
-
-
-class TestTagCompleterPopup:
-    """Test tag auto-completion popup."""
-
-    def test_set_tags(self, qtbot) -> None:
-        popup = _TagCompleterPopup()
-        qtbot.addWidget(popup)
-        popup.set_tags(["@work", "@home", "@errands"])
-        assert popup._all_tags == ["@errands", "@home", "@work"]  # sorted
-
-    def test_filter_shows_matching(self, qtbot) -> None:
-        popup = _TagCompleterPopup()
-        qtbot.addWidget(popup)
-        popup.set_tags(["@work", "@home", "@hobby"])
-        from PyQt6.QtCore import QPoint
-
-        popup.filter_and_show("ho", QPoint(0, 0))
-        assert popup.count() == 2  # @home, @hobby
-
-    def test_filter_no_match_hides(self, qtbot) -> None:
-        popup = _TagCompleterPopup()
-        qtbot.addWidget(popup)
-        popup.set_tags(["@work", "@home"])
-        from PyQt6.QtCore import QPoint
-
-        popup.filter_and_show("xyz", QPoint(0, 0))
-        assert popup.count() == 0
-
-    def test_tag_selected_signal(self, qtbot) -> None:
-        popup = _TagCompleterPopup()
-        qtbot.addWidget(popup)
-        popup.set_tags(["@work"])
-
-        received = []
-        popup.tag_selected.connect(received.append)
-
-        from PyQt6.QtCore import QPoint
-
-        popup.filter_and_show("wor", QPoint(0, 0))
-        item = popup.item(0)
-        assert item is not None
-        popup._on_activated(item)
-        assert received == ["@work"]
-
-
-# ---------------------------------------------------------------------------
 # TestSmartInputWidget
 # ---------------------------------------------------------------------------
 
@@ -164,7 +114,7 @@ class TestSmartInputWidget:
         widget = SmartInputWidget()
         qtbot.addWidget(widget)
         widget.set_known_tags(["@work", "@home"])
-        assert widget._tag_popup._all_tags == ["@home", "@work"]
+        assert widget.known_tags() == ["@home", "@work"]
 
     def test_set_focus(self, qtbot) -> None:
         parent = QWidget()

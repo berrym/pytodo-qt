@@ -301,7 +301,7 @@ class TestAddTodoDialogSmartMode:
 
     def test_known_tags_passed_to_smart_input(self, app):
         dialog = AddTodoDialog(known_tags=["@work", "@home"])
-        assert dialog._smart_input._tag_popup._all_tags == ["@home", "@work"]
+        assert dialog._smart_input.known_tags() == ["@home", "@work"]
 
     def test_enter_key_accepts(self, app):
         dialog = AddTodoDialog()
@@ -830,7 +830,7 @@ class TestAddTodoDialogClassMethod:
 
     def test_create_item_passes_known_tags(self, app):
         dialog = AddTodoDialog(known_tags=["@work", "@personal"])
-        assert "@personal" in dialog._smart_input._tag_popup._all_tags
+        assert "@personal" in dialog._smart_input.known_tags()
 
 
 class TestAddTodoDialogQuickActions:

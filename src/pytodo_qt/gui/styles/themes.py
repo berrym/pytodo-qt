@@ -954,6 +954,13 @@ QListView::item:selected {{
     border-left: 3px solid {colors["selection_indicator"]};
 }}
 
+/* The pointer moves the choice in this list, so that only the row
+   chosen is colored. */
+QListView#tagSuggestions::item:hover:!selected {{
+    background-color: transparent;
+    color: {colors["text"]};
+}}
+
 QTreeView {{
     background-color: {colors["base"]};
     color: {colors["text"]};

@@ -9,20 +9,21 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from PyQt6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QStringListModel, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QKeyEvent,
     QMouseEvent,
     QSyntaxHighlighter,
     QTextCharFormat,
+    QTextCursor,
     QTextDocument,
 )
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QCompleter,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QSizePolicy,
     QTextEdit,
     QVBoxLayout,
@@ -265,66 +266,12 @@ def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
 
 
 # ---------------------------------------------------------------------------
-# Tag completer popup
-# ---------------------------------------------------------------------------
-
-
-class _TagCompleterPopup(QListWidget):
-    """Popup list for tag auto-completion."""
-
-    tag_selected = pyqtSignal(str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setWindowFlags(self.windowFlags() | Qt.WindowType.Popup)
-        self.setMaximumHeight(150)
-        self.setMaximumWidth(200)
-        self.itemActivated.connect(self._on_activated)
-        self._all_tags: list[str] = []
-
-    def set_tags(self, tags: list[str]) -> None:
-        self._all_tags = sorted(tags)
-
-    def filter_and_show(self, prefix: str, pos_global: QPoint) -> None:
-        """Filter tags by prefix and show popup at global position."""
-        self.clear()
-        prefix_lower = prefix.lower()
-        for tag in self._all_tags:
-            # Strip @ for comparison
-            tag_name = tag.lstrip("@")
-            if tag_name.lower().startswith(prefix_lower):
-                item = QListWidgetItem(tag)
-                self.addItem(item)
-
-        if self.count() == 0:
-            self.hide()
-            return
-
-        self.setCurrentRow(0)
-        self.move(pos_global)
-        self.show()
-
-    def _on_activated(self, item: QListWidgetItem) -> None:
-        self.tag_selected.emit(item.text())
-        self.hide()
-
-    def keyPressEvent(self, e: QKeyEvent | None) -> None:  # noqa: N802
-        if e is None:
-            return
-        if e.key() == Qt.Key.Key_Escape:
-            self.hide()
-            return
-        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
-            current = self.currentItem()
-            if current:
-                self._on_activated(current)
-            return
-        super().keyPressEvent(e)
-
-
-# ---------------------------------------------------------------------------
 # Main smart input widget
 # ---------------------------------------------------------------------------
+
+# The tag being typed at the end of a text, read as the parser reads one.
+_TYPED_TAG = re.compile(r"(?<!\S)[@#]([\w-]+)$")
+_REST_OF_TAG = re.compile(r"[\w-]*")
 
 
 class SmartInputWidget(QWidget):
@@ -377,6 +324,7 @@ class SmartInputWidget(QWidget):
             self.tr("e.g. Plan trip tomorrow at 3pm @errands p1: book flight, pack")
         )
         self._text_edit.textChanged.connect(self._on_text_changed)
+        self._text_edit.cursorPositionChanged.connect(self._on_cursor_moved)
         self._text_edit.installEventFilter(self)
         layout.addWidget(self._text_edit)
 
@@ -393,93 +341,111 @@ class SmartInputWidget(QWidget):
         self._chip_layout.addStretch()
         layout.addWidget(self._chip_container)
 
-        # Tag completer, a window of its own. It has a parent so that it
-        # is destroyed with the input, and not by the garbage collector.
-        self._tag_popup = _TagCompleterPopup(self)
-        self._tag_popup.tag_selected.connect(self._insert_tag)
-        self._tag_prefix_start: int | None = None
+        # Suggests the tags in use while one is typed. The completer's
+        # list hands on to the text what is typed while it is open.
+        self._known_tags: list[str] = []
+        self._text_suggested_for = ""
+        self._tag_completer = QCompleter(self)
+        self._tag_completer.setWidget(self._text_edit)
+        self._tag_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._tag_completer.setWrapAround(False)
+        self._tag_completer.activated[str].connect(self._insert_tag)
+        tag_list = self._tag_completer.popup()
+        assert tag_list is not None
+        self._tag_list: QAbstractItemView = tag_list
+        self._tag_list.setAccessibleName(self.tr("Tag suggestions"))
+        # One row is colored: the pointer moves the choice, as the keys do.
+        self._tag_list.setObjectName("tagSuggestions")
+        self._tag_list.setMouseTracking(True)
+        self._tag_list.entered.connect(self._tag_list.setCurrentIndex)
+        # Before the completer, which gives Enter and Tab to the text first.
+        self._tag_list.installEventFilter(self)
 
     def eventFilter(self, a0: QObject | None, a1: QEvent | None) -> bool:  # noqa: N802
-        """Intercept Enter to prevent newlines (single-line mode)."""
-        if (
-            a0 is self._text_edit
-            and isinstance(a1, QKeyEvent)
-            and a1.type() == QEvent.Type.KeyPress
-        ):
-            if a1.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                if self._tag_popup.isVisible():
-                    # Forward to popup
-                    self._tag_popup.keyPressEvent(a1)
-                    return True
-                # Accept input on Enter
+        """Enter accepts the input, or takes a tag from the open list; it
+        never makes a second line. Tab takes a tag too."""
+        if isinstance(a1, QKeyEvent) and a1.type() == QEvent.Type.KeyPress:
+            enter = a1.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+            if a0 is self._text_edit and enter:
                 self.accepted.emit()
                 return True
-            if a1.key() == Qt.Key.Key_Escape and self._tag_popup.isVisible():
-                self._tag_popup.hide()
+            if a0 is self._tag_list and (enter or a1.key() == Qt.Key.Key_Tab):
+                self._tag_list.hide()
+                self._insert_tag(self._tag_list.currentIndex().data())
                 return True
-            # Track @ and # for tag completion
-            if a1.text() in ("@", "#"):
-                QTimer.singleShot(0, self._start_tag_completion)
         return super().eventFilter(a0, a1)
 
-    def _start_tag_completion(self) -> None:
-        """Start tag completion after @ or # is typed."""
-        cursor = self._text_edit.textCursor()
-        self._tag_prefix_start = cursor.position()
-        self._update_tag_popup()
-
     def _on_text_changed(self) -> None:
-        """Debounce text changes."""
+        """Debounce text changes.
+
+        Qt reports one too when the highlighter colors the same text
+        again. The list is left alone then: it may have been closed, or
+        another row chosen.
+        """
         self._debounce_timer.start()
-        # Update tag popup if active
-        if self._tag_prefix_start is not None:
-            self._update_tag_popup()
-
-    def _update_tag_popup(self) -> None:
-        """Update tag completion popup based on current cursor position."""
-        if self._tag_prefix_start is None:
-            return
-
         text = self._text_edit.toPlainText()
-        cursor_pos = self._text_edit.textCursor().position()
+        if text != self._text_suggested_for:
+            self._text_suggested_for = text
+            self._suggest_tags()
 
-        if cursor_pos < self._tag_prefix_start:
-            self._tag_popup.hide()
-            self._tag_prefix_start = None
+    def _on_cursor_moved(self) -> None:
+        """Keep an open list to the tag that the cursor is at."""
+        if self._tag_list.isVisible():
+            self._suggest_tags()
+
+    def _suggest_tags(self) -> None:
+        """Show the tags in use that begin as the one being typed does."""
+        cursor = self._text_edit.textCursor()
+        typed = _TYPED_TAG.search(self._text_edit.toPlainText()[: cursor.position()])
+        # Not hasFocus(): the window may not have the focus back yet from
+        # a list that was just closed.
+        window = self._text_edit.window()
+        in_use = window is not None and window.focusWidget() is self._text_edit
+        if typed is None or not in_use:
+            self._tag_list.hide()
             return
 
-        # Extract typed prefix after @ or #
-        prefix = text[self._tag_prefix_start : cursor_pos]
-        if " " in prefix or not prefix:
-            self._tag_popup.hide()
-            self._tag_prefix_start = None
+        completer = self._tag_completer
+        prefix = f"@{typed[1]}"
+        completer.setCompletionPrefix(prefix)
+        found = completer.completionCount()
+        if found == 0 or (found == 1 and completer.currentCompletion().lower() == prefix.lower()):
+            self._tag_list.hide()
             return
 
-        # Position popup below cursor
-        cursor_rect = self._text_edit.cursorRect()
-        pos = self._text_edit.mapToGlobal(cursor_rect.bottomLeft())
-        self._tag_popup.filter_and_show(prefix, pos)
+        # Where the tag begins, and as wide as the list needs. Below the
+        # field and not the text, which scrolls a little while one types.
+        cursor.setPosition(typed.start())
+        place = self._text_edit.cursorRect(cursor)
+        viewport = self._text_edit.viewport()
+        if viewport is not None:
+            place.translate(viewport.pos())
+        field = self._text_edit.rect()
+        place.setTop(field.top())
+        place.setBottom(field.bottom() + 1)
+        bar = self._tag_list.verticalScrollBar()
+        place.setWidth(
+            self._tag_list.sizeHintForColumn(0)
+            + 2 * self._tag_list.frameWidth()
+            + (bar.sizeHint().width() if bar is not None else 0)
+        )
+        completer.complete(place)
+        self._tag_list.setCurrentIndex(completer.currentIndex())
 
     def _insert_tag(self, tag: str) -> None:
-        """Insert selected tag from popup."""
-        if self._tag_prefix_start is None:
-            return
-
+        """Put a suggested tag in the place of the one being typed."""
+        cursor = self._text_edit.textCursor()
         text = self._text_edit.toPlainText()
-        cursor_pos = self._text_edit.textCursor().position()
-
-        # Replace from the @ character (one before prefix_start) to cursor
-        at_pos = self._tag_prefix_start - 1
-        if at_pos >= 0:
-            new_text = text[:at_pos] + tag + " " + text[cursor_pos:]
-            self._text_edit.setPlainText(new_text)
-            # Move cursor after inserted tag
-            cursor = self._text_edit.textCursor()
-            cursor.setPosition(at_pos + len(tag) + 1)
-            self._text_edit.setTextCursor(cursor)
-
-        self._tag_prefix_start = None
-        self._tag_popup.hide()
+        typed = _TYPED_TAG.search(text[: cursor.position()])
+        if typed is None:
+            return
+        rest = _REST_OF_TAG.match(text, cursor.position())
+        end = rest.end() if rest is not None else cursor.position()
+        cursor.setPosition(typed.start())
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        # The space ends the tag. One that is there already is used.
+        cursor.insertText(tag if text[end : end + 1] == " " else f"{tag} ")
+        self._text_edit.setTextCursor(cursor)
 
     def _do_parse(self) -> None:
         """Parse current text and update UI.
@@ -659,8 +625,13 @@ class SmartInputWidget(QWidget):
             self._update_chips()
 
     def set_known_tags(self, tags: list[str]) -> None:
-        """Set tags available for auto-completion."""
-        self._tag_popup.set_tags(tags)
+        """Set the tags to suggest while one is typed."""
+        self._known_tags = sorted(tag if tag.startswith("@") else f"@{tag}" for tag in tags)
+        self._tag_completer.setModel(QStringListModel(self._known_tags, self._tag_completer))
+
+    def known_tags(self) -> list[str]:
+        """The tags that are suggested, in order, each with its @."""
+        return list(self._known_tags)
 
     def set_focus(self) -> None:
         """Focus the text input."""

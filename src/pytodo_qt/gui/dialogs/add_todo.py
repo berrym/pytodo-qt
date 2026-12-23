@@ -923,13 +923,8 @@ class AddTodoDialog(QDialog):
         return menu
 
     def _build_tag_menu(self) -> QMenu:
-        import contextlib
-
         menu = QMenu(self)
-        # Pull known tags from the smart input's completer.
-        known: list[str] = []
-        with contextlib.suppress(AttributeError):
-            known = sorted(self._smart_input._tag_popup._all_tags)
+        known = self._smart_input.known_tags()
         if not known:
             placeholder = QAction(self.tr("(no tags yet — type @name to add)"), self)
             placeholder.setEnabled(False)
@@ -937,11 +932,9 @@ class AddTodoDialog(QDialog):
             return menu
         # Cap at 12 to keep the menu readable
         for tag in known[:12]:
-            # Ensure leading @
-            display = tag if tag.startswith("@") else f"@{tag}"
-            action = QAction(display, self)
+            action = QAction(tag, self)
             action.triggered.connect(
-                lambda _checked=False, t=display: self._apply_quick_action(
+                lambda _checked=False, t=tag: self._apply_quick_action(
                     EntityKind.TAG, t, append_only=True
                 )
             )
