@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import gc
+import weakref
 
 import pytest
+from PyQt6 import sip
 from PyQt6.QtCore import QSize
 
 from pytodo_qt.core.bar_palette import contrast_ratio
@@ -876,3 +879,39 @@ class TestTheBannerLog:
         with qtbot.waitSignal(overlay.dismissed, timeout=2000):
             overlay._close_btn.click()
         assert "hidden while still open" not in caplog.text
+
+
+class TestOnlyQtDestroysABanner:
+    """The garbage collector may run while an event is delivered to a part
+    of a banner; a banner freed at that moment crashes the application
+    (#185)."""
+
+    def test_an_open_banner_outlives_its_last_reference(self, qtbot):
+        overlay = NotificationOverlay("t", "b", timeout_ms=0)
+        reference = weakref.ref(overlay)
+        del overlay
+        gc.collect()
+        kept = reference()
+        assert kept is not None
+        assert not sip.isdeleted(kept)
+        qtbot.addWidget(kept)
+
+    def test_a_closed_banner_is_there_until_qt_deletes_it(self, qtbot):
+        mgr = NotificationManager()
+        banner = mgr.show("t", "b", timeout_ms=0)
+        assert banner is not None
+        banner._dismissing = True
+        banner._finalize_dismiss()
+        assert mgr.visible_count == 0
+        reference = weakref.ref(banner)
+        del banner
+        gc.collect()
+        kept = reference()
+        assert kept is not None
+        assert not sip.isdeleted(kept)
+
+        qtbot.wait(20)
+        assert sip.isdeleted(kept)
+        del kept
+        gc.collect()
+        assert reference() is None

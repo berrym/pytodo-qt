@@ -25,6 +25,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from PyQt6 import sip
 from PyQt6.QtCore import (
     QEasingCurve,
     QPoint,
@@ -248,6 +249,14 @@ class NotificationOverlay(QWidget):
         self._timeout_ms = timeout_ms
 
         self._slide_anim: QPropertyAnimation | None = None
+
+        # Qt alone destroys a banner, in ``deleteLater``. Owned by Python,
+        # one that nothing refers to any longer is freed whenever the
+        # garbage collector runs, which can be while an event is on its
+        # way to one of its parts: the application then crashes (#185).
+        # Its own owner, not None: with None the banner would stay on
+        # screen without the Python object that closes it.
+        sip.transferto(self, self)
 
     # ------------------------------------------------------------------
     # Construction helpers
