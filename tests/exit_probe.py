@@ -28,6 +28,9 @@ The report is JSON:
   tray when the main window was constructed.
 - ``os_notifier_set_up`` — whether the main window had its
   desktop-notifier attribute once constructed.
+- ``keys`` — every key set in the main window, one entry for each action
+  or shortcut that has it: ``key``, the ``owner``'s name in the window,
+  and the ``tooltip`` and the key's ``native`` text for an action.
 """
 
 from __future__ import annotations
@@ -59,6 +62,7 @@ atexit.register(_after_cleanup)
 
 from PyQt6 import sip  # noqa: E402
 from PyQt6.QtCore import QTimer  # noqa: E402 — registers PyQt's exit cleanup
+from PyQt6.QtGui import QAction, QKeySequence, QShortcut  # noqa: E402
 from PyQt6.QtWidgets import QSystemTrayIcon  # noqa: E402
 
 import pytodo_qt  # noqa: E402
@@ -91,11 +95,31 @@ atexit.register(_before_cleanup)
 _original_init = main_window_module.MainWindow.__init__
 
 
+def _keys_of(window: main_window_module.MainWindow) -> list[dict[str, str]]:
+    names = {id(value): name for name, value in vars(window).items()}
+    found = [
+        {
+            "key": key.toString(),
+            "owner": names.get(id(action), action.text()),
+            "tooltip": action.toolTip(),
+            "native": key.toString(QKeySequence.SequenceFormat.NativeText),
+        }
+        for action in window.findChildren(QAction)
+        for key in action.shortcuts()
+    ]
+    found += [
+        {"key": shortcut.key().toString(), "owner": names.get(id(shortcut), "a QShortcut")}
+        for shortcut in window.findChildren(QShortcut)
+    ]
+    return found
+
+
 def _init_then_quit(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
     _original_init(self, *args, **kwargs)
     _windows.append(self)
     _report["system_tray_available"] = QSystemTrayIcon.isSystemTrayAvailable()
     _report["os_notifier_set_up"] = hasattr(self, "_notifier")
+    _report["keys"] = _keys_of(self)
     QTimer.singleShot(_QUIT_AFTER_MS, self._quit_application)
 
 

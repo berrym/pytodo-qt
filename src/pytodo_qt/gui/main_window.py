@@ -575,9 +575,9 @@ class MainWindow(QMainWindow):
         self.start_stopwatch_action = QAction(
             self._get_icon("stopwatch.svg"), self.tr("Start &Stopwatch"), self
         )
-        self.start_stopwatch_action.setShortcut("Ctrl+Shift+T")
+        self.start_stopwatch_action.setShortcut("Ctrl+Shift+W")
         self.start_stopwatch_action.setToolTip(
-            self._tip(self.tr("Start stopwatch on selected item"), "Ctrl+Shift+T")
+            self._tip(self.tr("Start stopwatch on selected item"), "Ctrl+Shift+W")
         )
         self.start_stopwatch_action.triggered.connect(self._on_start_stopwatch)
 
@@ -907,7 +907,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         # Task detail panel — docked to the right, hidden by default.
-        # Shows full metadata for the selected task. Toggle with Ctrl+I.
+        # Shows full metadata for the selected task. Its key is set on
+        # the View menu's Task Details.
         from .widgets.detail_panel import TaskDetailPanel
 
         self._detail_panel = TaskDetailPanel(self)
@@ -943,9 +944,6 @@ class MainWindow(QMainWindow):
         # button, programmatic show() in _update_detail_panel.
         self._detail_panel.visibilityChanged.connect(self._on_detail_panel_visibility_changed)
         self._connect_detail_panel_signals()
-
-        detail_shortcut = QShortcut(QKeySequence("Ctrl+Shift+D"), self)
-        detail_shortcut.activated.connect(self._toggle_detail_panel)
 
     def _connect_table_signals(self) -> None:
         """Connect TodoTableWidget signals to handlers."""

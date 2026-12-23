@@ -2,6 +2,7 @@
 
 Covers:
 - ShortcutsHelpDialog: creation, table contents
+- The main window's keys: none set twice, all of them in the help
 - ListSelectorWidget: set_current_by_index, cycle_list
 - FilterState/search shortcuts (existing, verified)
 """
@@ -9,6 +10,7 @@ Covers:
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import QTableWidget
 
 from pytodo_qt.core.models import Database, create_todo_list
@@ -82,6 +84,64 @@ class TestShortcutsHelpDialog:
     def test_f1_in_shortcuts(self):
         shortcuts = {s[1] for s in _SHORTCUTS}
         assert "F1" in shortcuts
+
+
+# ===========================================================================
+# The keys of the main window
+# ===========================================================================
+
+
+class TestMainWindowKeys:
+    """The keys set in the real main window, as launched for the session."""
+
+    # Their keys are the system's own, and differ from one to another.
+    SYSTEM_KEYS = {"undo_action": "Ctrl+Z", "redo_action": "Ctrl+Shift+Z", "exit_action": "Ctrl+Q"}
+
+    @staticmethod
+    def _help_keys() -> list[str]:
+        """The help's keys one by one, spelled as Qt spells them."""
+        keys: list[str] = []
+        for _category, shortcut, _description in _SHORTCUTS:
+            if shortcut == "Ctrl+1..9":
+                keys += [f"Ctrl+{number}" for number in range(1, 10)]
+            elif shortcut == "Ctrl+Left/Right":
+                keys += ["Ctrl+Left", "Ctrl+Right"]
+            else:
+                keys.append(QKeySequence(shortcut).toString())
+        return keys
+
+    def test_no_key_is_set_twice(self, exit_report):
+        """Qt runs neither of two that have the same key (#141)."""
+        owners: dict[str, list[str]] = {}
+        for entry in exit_report[1]["keys"]:
+            owners.setdefault(entry["key"], []).append(entry["owner"])
+        assert len(owners) > 30
+        assert {key: names for key, names in owners.items() if len(names) > 1} == {}
+
+    def test_edit_tags_the_stopwatch_and_the_details_have_their_keys(self, exit_report):
+        owners = {entry["key"]: entry["owner"] for entry in exit_report[1]["keys"]}
+        assert owners["Ctrl+Shift+T"] == "edit_tags_action"
+        assert owners["Ctrl+Shift+W"] == "start_stopwatch_action"
+        assert owners["Ctrl+Shift+D"] == "_detail_panel_action"
+
+    def test_the_help_lists_every_key_and_no_other(self, exit_report):
+        in_window = {
+            entry["key"]
+            for entry in exit_report[1]["keys"]
+            if entry["owner"] not in self.SYSTEM_KEYS
+        }
+        in_help = self._help_keys()
+        assert len(in_help) == len(set(in_help))
+        assert set(self.SYSTEM_KEYS.values()) <= set(in_help)
+        assert set(in_help) - set(self.SYSTEM_KEYS.values()) == in_window
+
+    def test_a_tooltip_that_names_a_key_names_the_action_s_own(self, exit_report):
+        named = [
+            entry for entry in exit_report[1]["keys"] if entry.get("tooltip", "").endswith(")")
+        ]
+        assert len(named) > 15
+        wrong = [entry for entry in named if not entry["tooltip"].endswith(f"({entry['native']})")]
+        assert wrong == []
 
 
 # ===========================================================================
