@@ -313,6 +313,18 @@ date_prefixes:
   - before
   - after
 
+# Words that go with a date whose day comes first or that is written in
+# numbers ("from 28 feb", "in 2/28"), besides the date prefixes.
+day_first_lead_ins:
+  - from
+  - in
+  - at
+  - about
+  - of
+  - and
+  - just
+  - the
+
 # ---------------------------------------------------------------------------
 # Approximation prefixes — quantity modifiers for estimates/pomodoro
 # NOT recurrence triggers (those are: over, for, until)

@@ -963,6 +963,7 @@ async def handle_create_item(request: web.Request) -> web.Response:
         if result.recurrence_type is not None:
             item.recurrence_type = result.recurrence_type
             item.recurrence_interval = result.recurrence_interval
+            item.recurrence_day = result.recurrence_day
             # Minutely recurrence needs a due_time — auto-set to now + interval
             if result.recurrence_type == "minutely" and item.due_time is None:
                 next_dt = datetime.now() + timedelta(minutes=result.recurrence_interval)

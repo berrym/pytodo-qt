@@ -1048,6 +1048,7 @@ class AddTodoDialog(QDialog):
                 recurrence_interval=result.recurrence_interval,
                 recurrence_end_date=result.recurrence_end_date,
                 recurrence_end_count=result.recurrence_end_count,
+                recurrence_day=result.recurrence_day,
                 estimated_pomodoros=result.pomodoro_estimate or 0,
                 estimated_minutes=result.estimated_minutes or 0,
                 work_duration=result.work_duration or 0,
@@ -1140,6 +1141,13 @@ class AddTodoDialog(QDialog):
             if self.due_date_checkbox.isChecked():
                 remind_before_days, reminder_cadence = self.advance_reminder_editor.value()
 
+            # "every year on feb 29" in the line: the fields show the
+            # Feb 28 it starts on, and it stays meant for the 29th
+            # unless its date or its repeat was changed here.
+            recurrence_day = None
+            if (due_date, recurrence_type) == (result.due_date, result.recurrence_type):
+                recurrence_day = result.recurrence_day
+
             self._item = TodoItem(
                 reminder=reminder,
                 priority=priority,
@@ -1155,6 +1163,7 @@ class AddTodoDialog(QDialog):
                 recurrence_interval=recurrence_interval,
                 recurrence_end_date=recurrence_end_date,
                 recurrence_end_count=recurrence_end_count,
+                recurrence_day=recurrence_day,
                 estimated_pomodoros=estimated_pomodoros,
                 estimated_minutes=estimated_minutes,
                 work_duration=self.task_work_duration_spin.value(),

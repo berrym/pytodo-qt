@@ -8,10 +8,12 @@ the line updates only the fields it has just changed.
 from __future__ import annotations
 
 from datetime import date, time, timedelta
+from functools import partial
 
 import pytest
 from PyQt6.QtCore import QDate
 
+from pytodo_qt.core.nlp_parser import parse
 from pytodo_qt.gui.dialogs.add_todo import AddTodoDialog
 
 TOMORROW = date.today() + timedelta(days=1)
@@ -322,3 +324,43 @@ class TestOpeningAndClosing:
         type_line(dialog, "Buy milk p1")
         assert dialog.tags_edit.text() == "@home"
         assert dialog.priority_combo.currentData() == 1
+
+
+# ---------------------------------------------------------------------------
+# "every year on feb 29" (#137)
+# ---------------------------------------------------------------------------
+
+
+class TestYearlyOnFeb29:
+    """The task is due on Feb 28 of a short year and meant for the 29th."""
+
+    LINE = "Party every year on feb 29"
+
+    @pytest.fixture(autouse=True)
+    def in_a_short_year(self, monkeypatch):
+        monkeypatch.setattr(
+            "pytodo_qt.gui.widgets.smart_input.parse", partial(parse, today=date(2097, 1, 10))
+        )
+
+    def test_from_the_line(self, qtbot):
+        dialog = AddTodoDialog()
+        qtbot.addWidget(dialog)
+        type_line(dialog, self.LINE)
+        item = accepted(dialog)
+        assert (item.due_date, item.recurrence_day) == (date(2097, 2, 28), 29)
+
+    def test_from_the_fields_as_the_line_set_them(self, qtbot):
+        item = accepted(open_advanced(qtbot, self.LINE))
+        assert (item.due_date, item.recurrence_day) == (date(2097, 2, 28), 29)
+
+    def test_a_date_set_by_hand_is_meant_as_it_is(self, qtbot):
+        dialog = open_advanced(qtbot, self.LINE)
+        set_date_by_hand(dialog, date(2097, 3, 28))
+        item = accepted(dialog)
+        assert (item.due_date, item.recurrence_day) == (date(2097, 3, 28), None)
+
+    def test_a_repeat_set_by_hand_is_meant_as_it_is(self, qtbot):
+        dialog = open_advanced(qtbot, self.LINE)
+        dialog.type_combo.setCurrentIndex(dialog.type_combo.findData("monthly"))
+        item = accepted(dialog)
+        assert (item.recurrence_type, item.recurrence_day) == ("monthly", None)

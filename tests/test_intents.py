@@ -63,6 +63,7 @@ class TestLoading:
             "number_words",
             "couple_few",
             "date_prefixes",
+            "day_first_lead_ins",
             "approximation_prefixes",
             "duration_end_phrases",
             "fuzzy_threshold",

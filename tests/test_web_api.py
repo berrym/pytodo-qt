@@ -21,6 +21,7 @@ import ssl
 import subprocess
 import tempfile
 from datetime import date, timedelta
+from functools import partial
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -28,11 +29,14 @@ import pytest
 from aiohttp import WSCloseCode, WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
 
+from pytodo_qt.core import nlp_parser
 from pytodo_qt.core.config import AppConfig, ConfigManager, WebConfig
 from pytodo_qt.core.models import (
     Database,
     create_todo_item,
     create_todo_list,
+    occurrence_date,
+    recurrence_day_of,
 )
 from pytodo_qt.gui.completion_report import CompletionBefore
 from pytodo_qt.web.api import database_key, ws_clients_key
@@ -1904,6 +1908,30 @@ class TestCreateItemExtended:
             assert data["due_date"] is not None
             assert data["remind_before_days"] == 3
             assert data["reminder_cadence"] == "once"
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
+    async def test_create_item_with_nlp_yearly_on_feb_29_is_meant_for_the_29th(self, monkeypatch):
+        """Due on Feb 28 of a short year, and on Feb 29 in a leap year (#137)."""
+        monkeypatch.setattr(nlp_parser, "parse", partial(nlp_parser.parse, today=date(2027, 1, 10)))
+        db = _make_db_with_data()
+        list_id = next(iter(db.lists))
+        client = await _make_client(db)
+        await client.start_server()
+        try:
+            resp = await client.post(
+                f"/api/lists/{list_id}/items",
+                json={"reminder": "Party every year on feb 29", "parse_nlp": True},
+            )
+            assert resp.status == 201
+            data = await resp.json()
+            assert (data["reminder"], data["due_date"]) == ("Party", "2027-02-28")
+            item = db.lists[list_id].items[UUID(data["id"])]
+            assert item.recurrence_day == 29
+            assert occurrence_date(
+                date(2027, 2, 28), "yearly", 1, 1, recurrence_day_of(item)
+            ) == date(2028, 2, 29)
         finally:
             await client.close()
 

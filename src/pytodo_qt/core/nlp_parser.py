@@ -14,6 +14,7 @@ Pure Python — no Qt dependency. The only regex is for @/# tag syntax detection
 
 from __future__ import annotations
 
+import calendar
 import re
 import unicodedata
 from collections.abc import Callable, Mapping
@@ -88,6 +89,10 @@ class ParseResult:
     recurrence_interval: int = 1
     recurrence_end_date: date | None = None
     recurrence_end_count: int | None = None
+    # 29 where "every year on feb 29" starts on the Feb 28 of a short
+    # year. A caller stores it on an item that takes this due date, so
+    # that the item is on Feb 29 in a leap year.
+    recurrence_day: int | None = None
     pomodoro_estimate: int | None = None
     estimated_minutes: int | None = None
     work_duration: int | None = None
@@ -121,6 +126,7 @@ class _DateTimeResult(NamedTuple):
     due_time_end: time | None
     due_time_block: str | None
     event_date: date | None
+    recurrence_day: int | None
 
 
 # ---------------------------------------------------------------------------
@@ -1282,16 +1288,24 @@ def _extract_recurrence(
         after = tokens[i + 2].text if i + 2 < len(tokens) else None
         if following in intents["time_of_day"] or _parse_time_token(following) is not None:
             continue
-        # So does a bare hour: "until 5", "from 2 until 5". With a month
-        # or a unit after it the number belongs to a date or a duration
-        # ("until 5 dec", "until 3 weeks are up").
+        # "until feb 28", "until 28 feb", "until 2/28". A day that does
+        # not exist ends nothing and stays in the name.
+        found = _read_month_day(tokens, i + 1) or _read_numeric_date(tokens, i + 1)
+        if found is not None:
+            end_day = found.next_date(today)
+            if end_day is not None:
+                rec_end_date = end_day
+                tracker.reserve(
+                    EntitySpan(
+                        start, tokens[found.last].end, EntityKind.RECURRENCE, f"until {end_day}"
+                    )
+                )
+            break
+        # A bare hour is a time of day: "until 5", "from 2 until 5". With
+        # a unit after it the number belongs to a duration ("until 3
+        # weeks are up").
         hour = None if following in intents["quantity_words"] else _token_to_number(following)
-        if (
-            hour is not None
-            and 1 <= hour <= 12
-            and after not in _month_words()
-            and after not in intents["time_estimate_units"]
-        ):
+        if hour is not None and 1 <= hour <= 12 and after not in intents["time_estimate_units"]:
             continue
         # "until the 5th": the day of this month, or of the next once it
         # has passed. Left to the date parser, a bare ordinal is read as
@@ -1300,8 +1314,7 @@ def _extract_recurrence(
             beyond = tokens[i + 3].text if i + 3 < len(tokens) else None
             day_num, consumed = _ordinal_to_day(after, beyond)
             last = i + 1 + consumed
-            then = tokens[last + 1].text if last + 1 < len(tokens) else None
-            if day_num is not None and then != "of" and then not in _month_words():
+            if day_num is not None:
                 try:
                     end_day = date(today.year, today.month, day_num)
                 except ValueError:
@@ -1797,12 +1810,13 @@ def _add_months(d: date, months: int) -> date:
     return date(year, month, min(d.day, max_day))
 
 
-def _month_words() -> set[str]:
-    """Month names and their abbreviations, lowercase."""
-    import calendar as _cal
-
-    names = {_cal.month_name[i].lower() for i in range(1, 13)}
-    return names | {_cal.month_abbr[i].lower() for i in range(1, 13)}
+def _month_numbers() -> dict[str, int]:
+    """Month names and their abbreviations, lowercase, with their numbers."""
+    months = {"sept": 9}
+    for i in range(1, 13):
+        months[calendar.month_name[i].lower()] = i
+        months[calendar.month_abbr[i].lower()] = i
+    return months
 
 
 def _ordinal_to_day(token_text: str, next_token_text: str | None = None) -> tuple[int | None, int]:
@@ -1820,7 +1834,7 @@ def _ordinal_to_day(token_text: str, next_token_text: str | None = None) -> tupl
     stripped = (
         token_text.removesuffix("st").removesuffix("nd").removesuffix("rd").removesuffix("th")
     )
-    if stripped.isdigit():
+    if stripped.isdecimal():
         num = int(stripped)
         if 1 <= num <= 31:
             return num, 1
@@ -1840,17 +1854,149 @@ def _ordinal_to_day(token_text: str, next_token_text: str | None = None) -> tupl
     return None, 0
 
 
+class _MonthDay(NamedTuple):
+    """A month and a day as the text has them, which may not exist."""
+
+    month: int
+    day: int
+    year: int | None  # Where the text gives one
+    last: int  # Index of the last token that belongs to it
+
+    def next_date(self, today: date, *, every_year: bool = False) -> date | None:
+        """The date meant: the next one, today included, or the one of the
+        year given. None for a day that does not exist.
+
+        Feb 29 is that of the next leap year. For something done
+        ``every_year`` it is Feb 28 in the years that have no 29th.
+        """
+        if self.year is not None:
+            years = range(self.year, self.year + 1)
+        else:
+            # Leap years are at most eight apart (2096, 2104).
+            years = range(today.year, today.year + 9)
+        for year in years:
+            day = self.day
+            if every_year and self.year is None and (self.month, day) == (2, 29):
+                day = 29 if calendar.isleap(year) else 28
+            try:
+                found = date(year, self.month, day)
+            except ValueError:
+                continue
+            if self.year is not None or found >= today:
+                return found
+        return None
+
+
+def _day_number(tokens: list[_Token], i: int, *, spoken: bool) -> tuple[int | None, int]:
+    """The number at token ``i`` that can stand beside a month, and the
+    index of its last token: "28", "28th", "twenty eighth", and with
+    ``spoken`` "twenty eight".
+
+    Two digits are taken whatever they are, so that "mar 32" is a day
+    that does not exist and not a March of 2032.
+    """
+    if i >= len(tokens):
+        return None, i
+    word = tokens[i].text
+    following = tokens[i + 1].text if i + 1 < len(tokens) else None
+    day, consumed = _ordinal_to_day(word, following)
+    if day is not None:
+        return day, i + consumed - 1
+    if word.isdecimal():
+        return (int(word) if len(word) <= 2 else None), i
+    if not spoken:
+        return None, i
+    number_words = _get_intents()["number_words"]
+    number = number_words.get(word)
+    unit = number_words.get(following)
+    if number in (20, 30) and unit is not None and 1 <= unit <= 9:
+        return number + unit, i + 1
+    return number, i
+
+
+def _read_month_day(tokens: list[_Token], i: int, *, spoken: bool = True) -> _MonthDay | None:
+    """Read a month and a day that start at token ``i``, in either order:
+    "feb 28", "february the 28th", "28 feb", "the 28th of february",
+    each with or without a year after it.
+    """
+
+    def at(index: int) -> str:
+        return tokens[index].text if index < len(tokens) else ""
+
+    months = _month_numbers()
+    month = months.get(at(i))
+    if month is not None:
+        first = i + 2 if at(i + 1) == "the" else i + 1
+        day, last = _day_number(tokens, first, spoken=spoken)
+        if day is None:
+            return None
+    else:
+        first = i + 1 if at(i) == "the" else i
+        day, last = _day_number(tokens, first, spoken=spoken)
+        if day is None:
+            return None
+        has_of = at(last + 1) == "of"
+        last += 2 if has_of else 1
+        month = months.get(at(last))
+        if month is None:
+            return None
+        # "the second may be wrong", "two may be enough"
+        if at(last) == "may" and not has_of and not at(first)[0].isdigit():
+            return None
+
+    year = None
+    if at(last + 1).isdecimal() and len(at(last + 1)) == 4:
+        last += 1
+        year = int(at(last))
+    return _MonthDay(month, day, year, last)
+
+
+def _read_numeric_date(tokens: list[_Token], i: int, *, hyphen: bool = True) -> _MonthDay | None:
+    """Read token ``i`` as a month and a day in numbers: "2/28",
+    "2/28/2027", "2-28". The month comes first, unless only the second
+    number can be one ("25/12"). ``hyphen`` tells whether two numbers
+    with a hyphen count.
+    """
+    text = tokens[i].text
+    mark = "/" if "/" in text else "-"
+    parts = text.split(mark)
+    if (
+        len(parts) not in (2, 3)
+        or not all(part.isdecimal() for part in parts)
+        or any(len(part) > 2 for part in parts[:2])
+        or (mark == "-" and len(parts) == 2 and not hyphen)
+    ):
+        return None
+    month, day = int(parts[0]), int(parts[1])
+    if month > 12 >= day:
+        month, day = day, month
+    year = None
+    if len(parts) == 3:
+        if len(parts[2]) not in (2, 4):
+            return None
+        year = int(parts[2]) + (2000 if len(parts[2]) == 2 else 0)
+    return _MonthDay(month, day, year, i)
+
+
 def _extract_dates_and_times(
-    text: str, tokens: list[_Token], tracker: _SpanTracker, today: date
+    text: str,
+    tokens: list[_Token],
+    tracker: _SpanTracker,
+    today: date,
+    *,
+    every_year: bool = False,
 ) -> _DateTimeResult:
-    """Extract dates and times: token-based for common patterns, dateparser for complex ones."""
+    """Extract dates and times: token-based for common patterns, dateparser for complex ones.
+
+    ``every_year`` is for a task that repeats each year, see
+    ``_MonthDay.next_date``.
+    """
     import calendar as _cal
 
     intents = _get_intents()
     due_date: date | None = None
     due_time: time | None = None
     due_time_end: time | None = None
-    skip_dateparser = False
 
     # Index by position: calendar.day_name / day_abbr are locale-aware
     # sequences that support indexing but not iteration in the type stubs.
@@ -1859,10 +2005,7 @@ def _extract_dates_and_times(
         day_names[_cal.day_name[i].lower()] = i
         day_names[_cal.day_abbr[i].lower()] = i
 
-    month_names = {}
-    for i in range(1, 13):
-        month_names[_cal.month_name[i].lower()] = i
-        month_names[_cal.month_abbr[i].lower()] = i
+    month_names = _month_numbers()
 
     def _set_date(d: date, start: int, end: int) -> None:
         nonlocal due_date
@@ -1900,6 +2043,23 @@ def _extract_dates_and_times(
             tracker.unreserve_kind(EntityKind.DATE)
             due_date = d
             tracker.reserve(EntitySpan(prefix_start, end, EntityKind.DATE, d.strftime("%b %d, %Y")))
+
+    # Where the text names a day that does not exist ("feb 30"): it
+    # stays in the name, and no date is made of a part of it.
+    no_such_days: list[tuple[int, int]] = []
+    # The Feb 28 that stands for Feb 29 in "every year on feb 29".
+    short_leap_day: date | None = None
+
+    def _set_month_day(found: _MonthDay, first: int) -> None:
+        nonlocal short_leap_day
+        start, end = tokens[first].start, tokens[found.last].end
+        d = found.next_date(today, every_year=every_year)
+        if d is None:
+            no_such_days.append((start, end))
+            return
+        if d.day != found.day:
+            short_leap_day = d
+        _set_date(d, start, end)
 
     def _set_time(t: time, start: int, end: int) -> None:
         nonlocal due_time
@@ -1956,22 +2116,11 @@ def _extract_dates_and_times(
                     ed = _resolve_next_day_name(target.text, today)
             elif next_tok.text in day_names:
                 ed = _resolve_day_name(next_tok.text, today)
-            elif next_tok.text in month_names and j + 2 < len(tokens):
-                m = month_names[next_tok.text]
-                day_tok = tokens[j + 2]
-                day_num = None
-                if day_tok.text.isdigit():
-                    day_num = int(day_tok.text)
-                else:
-                    day_num = _token_to_number(day_tok.text.rstrip(","))
-                if day_num is not None:
-                    import contextlib
-
-                    with contextlib.suppress(ValueError):
-                        ed = date(today.year, m, day_num)
-                        if ed < today:
-                            ed = date(today.year + 1, m, day_num)
-                        ed_end = day_tok.end
+            else:
+                found = _read_month_day(tokens, j + 1) or _read_numeric_date(tokens, j + 1)
+                if found is not None:
+                    ed = found.next_date(today)
+                    ed_end = tokens[found.last].end
 
             if ed is not None:
                 event_date = ed
@@ -2238,72 +2387,28 @@ def _extract_dates_and_times(
         elif tok.text == "the" and i + 1 < len(tokens):
             next2 = tokens[i + 2].text if i + 2 < len(tokens) else None
             day_num, ord_consumed = _ordinal_to_day(tokens[i + 1].text, next2)
-            if day_num is not None:
+            found = _read_month_day(tokens, i, spoken=False)
+            if found is not None:
+                _set_month_day(found, i)
+                i = found.last
+            elif day_num is not None:
                 ord_end_idx = i + ord_consumed  # index of last ordinal token
-                # Check for "of <month>" after the ordinal
-                of_idx = ord_end_idx + 1
-                if (
-                    of_idx + 1 < len(tokens)
-                    and tokens[of_idx].text == "of"
-                    and tokens[of_idx + 1].text in month_names
-                ):
-                    m = month_names[tokens[of_idx + 1].text]
-                    try:
-                        d = date(today.year, m, day_num)
-                        if d < today:
-                            d = date(today.year + 1, m, day_num)
-                        _set_date(d, tok.start, tokens[of_idx + 1].end)
-                    except ValueError:
-                        pass
-                    i = of_idx + 1
-                else:
-                    # Just "the 15th" / "the first" — this month or next
-                    try:
-                        d = date(today.year, today.month, day_num)
-                        if d <= today:
-                            d = _add_months(d, 1)
-                        _set_date(d, tok.start, tokens[ord_end_idx].end)
-                    except ValueError:
-                        pass
-                    i = ord_end_idx
+                # Just "the 15th" / "the first" — this month or next
+                try:
+                    d = date(today.year, today.month, day_num)
+                    if d <= today:
+                        d = _add_months(d, 1)
+                    _set_date(d, tok.start, tokens[ord_end_idx].end)
+                except ValueError:
+                    pass
+                i = ord_end_idx
 
         # Month name + day: "March 20", "March 20 2027"
         elif tok.text in month_names:
-            m = month_names[tok.text]
-            if i + 1 < len(tokens):
-                next2_month = tokens[i + 2].text if i + 2 < len(tokens) else None
-                day_num, ord_consumed_m = _ordinal_to_day(
-                    tokens[i + 1].text.rstrip(","), next2_month
-                )
-                if day_num is not None:
-                    year = today.year
-                    end_idx = i + ord_consumed_m
-                    invalid_date = False
-                    # Check for year after ordinal
-                    year_idx = end_idx + 1
-                    if (
-                        year_idx < len(tokens)
-                        and tokens[year_idx].text.isdigit()
-                        and len(tokens[year_idx].text) == 4
-                    ):
-                        year = int(tokens[year_idx].text)
-                        end_idx = year_idx
-                    else:
-                        try:
-                            d = date(year, m, day_num)
-                            if d < today:
-                                year += 1
-                        except ValueError:
-                            invalid_date = True
-                    if not invalid_date:
-                        import contextlib
-
-                        with contextlib.suppress(ValueError):
-                            _set_date(date(year, m, day_num), tok.start, tokens[end_idx].end)
-                    else:
-                        # Invalid date (e.g. Feb 30) — skip dateparser fallback
-                        skip_dateparser = True
-                    i = end_idx
+            found = _read_month_day(tokens, i, spoken=False)
+            if found is not None:
+                _set_month_day(found, i)
+                i = found.last
 
         i += 1
 
@@ -3196,8 +3301,31 @@ def _extract_dates_and_times(
         if t is not None and not after_counting_word:
             _set_time(t, tok.start, tok.end)
 
-    # --- Phase 4: dateparser fallback for anything we didn't catch ---
-    if due_date is None and not skip_dateparser:
+    # --- A day and a month in the other orders ---
+    # "15 mar", "3/15", "march five". Only where nothing else gave a
+    # date: in "friday, ratio 1/2" the numbers are no date.
+    if due_date is None:
+        i = 0
+        while i < len(tokens):
+            # Two bare numbers with a hyphen are a date only after a
+            # word that says so: "due 10-15", not "read pages 10-15".
+            after_date_word = i > 0 and tokens[i - 1].text in intents["date_prefixes"]
+            found = _read_month_day(tokens, i) or _read_numeric_date(
+                tokens, i, hyphen=after_date_word
+            )
+            if found is not None and tracker.is_free(tokens[i].start, tokens[found.last].end):
+                # "from 28 feb": the word before it goes with the date.
+                joined = (
+                    i > 0
+                    and tokens[i - 1].text in intents["day_first_lead_ins"]
+                    and tracker.is_free(tokens[i - 1].start, tokens[i - 1].end)
+                )
+                _set_month_day(found, i - 1 if joined else i)
+                i = found.last
+            i += 1
+
+    # --- dateparser fallback for anything we didn't catch ---
+    if due_date is None:
         try:
             from dateparser.search import search_dates
 
@@ -3229,6 +3357,11 @@ def _extract_dates_and_times(
                         # not let it reinterpret a time word already left
                         # in the name.
                         if any(pos <= start < end_pos for start in title_moments):
+                            search_start = pos + 1
+                            continue
+                        # Nor make a date of a part of one that does not
+                        # exist: of "feb 30" it reads the month alone.
+                        if any(pos < end and start < end_pos for start, end in no_such_days):
                             search_start = pos + 1
                             continue
                         prefix_start = pos
@@ -3314,7 +3447,14 @@ def _extract_dates_and_times(
                 span.kind = EntityKind.FILLER
                 span.display = text[span.start : span.end]
 
-    return _DateTimeResult(due_date, due_time, due_time_end, due_time_block, event_date)
+    return _DateTimeResult(
+        due_date,
+        due_time,
+        due_time_end,
+        due_time_block,
+        event_date,
+        29 if due_date is not None and due_date == short_leap_day else None,
+    )
 
 
 # A clock time before this, placed at night, is after midnight.
@@ -4004,7 +4144,9 @@ def parse(
     work_duration = _extract_work_duration(tokens, tracker)
 
     # 7. Dates and times
-    dt_result = _extract_dates_and_times(text, tokens, tracker, today)
+    dt_result = _extract_dates_and_times(
+        text, tokens, tracker, today, every_year=rec_type == "yearly" and rec_interval == 1
+    )
     due_date = dt_result.due_date
     due_time = dt_result.due_time
     due_time_end = dt_result.due_time_end
@@ -4015,6 +4157,9 @@ def parse(
     # friday"). If the amount had been taken as an estimate, look for
     # another.
     due_date, estimate_given_up = _apply_date_offset(text, tokens, tracker, due_date, today)
+    # A date that was moved is no longer the last of February in place
+    # of the 29th.
+    recurrence_day = dt_result.recurrence_day if due_date == dt_result.due_date else None
     if estimate_given_up:
         estimated_minutes = _extract_estimated_minutes(tokens, tracker)
 
@@ -4082,6 +4227,7 @@ def parse(
         recurrence_interval=rec_interval,
         recurrence_end_date=rec_end_date,
         recurrence_end_count=rec_end_count,
+        recurrence_day=recurrence_day,
         pomodoro_estimate=pomodoro,
         estimated_minutes=estimated_minutes,
         work_duration=work_duration,

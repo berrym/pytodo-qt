@@ -78,6 +78,7 @@ def load_intents(lang: str = "en") -> dict[str, Any]:
     # --- Sets ---
     result["pomodoro_units"] = set(raw["pomodoro_units"])
     result["date_prefixes"] = set(raw["date_prefixes"])
+    result["day_first_lead_ins"] = _word_set(raw.get("day_first_lead_ins"))
     result["approximation_prefixes"] = set(raw["approximation_prefixes"])
     result["duration_end_phrases"] = set(raw["duration_end_phrases"])
 

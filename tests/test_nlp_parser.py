@@ -4215,3 +4215,244 @@ class TestPriorityWordChoices:
 
     def test_a_choice_for_a_word_not_there_does_nothing(self) -> None:
         assert _read("call bob", urgent=True, high=False, **{"": True}) == ("call bob", None)
+
+
+# ---------------------------------------------------------------------------
+# A month and a day, in every order (#137)
+# ---------------------------------------------------------------------------
+
+# The day number of this date is what a date made of a month alone gets,
+# so none of the texts below has a 23rd by accident.
+WINTER = date(2026, 12, 23)
+
+
+def _named_and_due(text: str, today: date = WINTER) -> tuple[str, date | None]:
+    r = parse(text, today=today)
+    return r.reminder, r.due_date
+
+
+class TestMonthAndDay:
+    @pytest.mark.parametrize(
+        "written",
+        [
+            "feb 28",
+            "february 28th",
+            "february the 28th",
+            "feb twenty eighth",
+            "feb twenty eight",
+            "28 feb",
+            "28th feb",
+            "28th of february",
+            "the 28th of february",
+            "twenty eighth of feb",
+            "twenty eight feb",
+            "2/28",
+            "02/28",
+            "28/2",
+            "2-28",
+            "2/28/2027",
+            "2/28/27",
+            "feb 28, 2027",
+            "28 feb 2027",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("text", "recurrence"),
+        [
+            ("party on {}", None),
+            ("party on {} at 5pm", None),
+            ("party every year on {}", "yearly"),
+            ("party on {} every year", "yearly"),
+            ("party every month on {}", "monthly"),
+        ],
+    )
+    def test_every_order_is_the_same_date(
+        self, written: str, text: str, recurrence: str | None
+    ) -> None:
+        r = parse(text.format(written), today=WINTER)
+        assert (r.reminder, r.due_date) == ("party", date(2027, 2, 28))
+        assert r.recurrence_type == recurrence
+        assert r.recurrence_day is None
+        assert r.due_time == (time(17, 0) if "5pm" in text else None)
+
+    @pytest.mark.parametrize(
+        ("today", "due"),
+        [
+            (date(2026, 12, 22), date(2026, 12, 23)),
+            (date(2026, 12, 23), date(2026, 12, 23)),
+            (date(2026, 12, 24), date(2027, 12, 23)),
+        ],
+    )
+    @pytest.mark.parametrize("written", ["dec 23", "23 dec", "12/23", "the 23rd of december"])
+    def test_the_next_one_today_included(self, written: str, today: date, due: date) -> None:
+        assert _named_and_due(f"party on {written}", today) == ("party", due)
+
+    @pytest.mark.parametrize("written", ["feb 29", "29 feb", "2/29", "the 29th of february"])
+    @pytest.mark.parametrize(
+        ("today", "due"),
+        [
+            (date(2026, 12, 23), date(2028, 2, 29)),
+            (date(2028, 2, 29), date(2028, 2, 29)),
+            (date(2028, 3, 1), date(2032, 2, 29)),
+            (date(2096, 3, 1), date(2104, 2, 29)),
+        ],
+    )
+    def test_feb_29_is_in_the_next_leap_year(self, written: str, today: date, due: date) -> None:
+        assert _named_and_due(f"party on {written}", today) == ("party", due)
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            "feb 30",
+            "30 feb",
+            "the 30th of feb",
+            "2/30",
+            "feb 29 2027",
+            "29 feb 2027",
+            "2/29/2027",
+            "31 apr",
+            "31st of april",
+            "sept 31",
+            "mar 32",
+            "32 mar",
+            "13/13",
+        ],
+    )
+    def test_a_day_that_does_not_exist_stays_in_the_name(self, written: str) -> None:
+        text = f"party on {written}"
+        assert _named_and_due(text) == (text, None)
+        assert parse(text, today=WINTER).spans == []
+
+    def test_another_date_beside_one_that_does_not_exist_is_read(self) -> None:
+        assert _named_and_due("move feb 30 party to friday") == (
+            "move feb 30 party to",
+            date(2026, 12, 25),
+        )
+
+    def test_numbers_are_no_date_beside_another_date(self) -> None:
+        assert _named_and_due("mix 1/2 cup friday") == ("mix 1/2 cup", date(2026, 12, 25))
+        assert _named_and_due("3 may come friday") == ("3 may come", date(2026, 12, 25))
+
+    def test_a_lowered_digit_is_no_number(self) -> None:
+        """``str.isdigit`` has it as a digit, and ``int`` does not take it."""
+        assert _named_and_due("₂/₃") == ("₂/₃", None)
+
+    def test_numbers_with_a_hyphen_need_a_date_word(self) -> None:
+        assert _named_and_due("read pages 2-28") == ("read pages 2-28", None)
+        assert _named_and_due("read pages by 2-28") == ("read pages", date(2027, 2, 28))
+
+    def test_may_as_a_verb_does_not_take_a_number_word_before_it(self) -> None:
+        assert _named_and_due("the second may be wrong") == ("may be wrong", date(2027, 1, 2))
+        assert _named_and_due("party on the second of may") == ("party", date(2027, 5, 2))
+
+    @pytest.mark.parametrize("word", ["from", "in", "at", "about", "of", "and", "just", "the"])
+    def test_the_word_before_goes_with_the_date(self, word: str) -> None:
+        assert _named_and_due(f"party {word} 2/28") == ("party", date(2027, 2, 28))
+
+    def test_the_word_before_is_left_to_the_tag_it_belongs_to(self) -> None:
+        r = parse("party hashtag about 28 feb", today=WINTER)
+        assert (r.reminder, r.tags, r.due_date) == ("party", ["@about"], date(2027, 2, 28))
+
+    def test_an_amount_before_it_moves_it(self) -> None:
+        for written in ("feb 29", "29 feb", "2/29"):
+            assert _named_and_due(f"order cake 3 days before {written}") == (
+                "order cake",
+                date(2028, 2, 26),
+            )
+
+    def test_a_reminder_asked_for_before_it(self) -> None:
+        for written in ("feb 29", "29 feb"):
+            r = parse(f"remind me 3 days before {written} party", today=WINTER)
+            assert (r.reminder, r.due_date, r.remind_before_days) == (
+                "party",
+                date(2028, 2, 29),
+                3,
+            )
+
+    @pytest.mark.parametrize("written", ["feb 29", "29 feb", "2/29", "the 29th of feb"])
+    def test_the_date_a_task_is_scheduled_for(self, written: str) -> None:
+        r = parse(f"schedule dentist for {written}", today=WINTER)
+        assert (r.reminder, r.due_date, r.event_date) == (
+            "schedule dentist",
+            None,
+            date(2028, 2, 29),
+        )
+
+
+class TestYearlyOnFeb29:
+    """It starts on the last of February in a year without a 29th."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "party every year on feb 29",
+            "party every year on 29 feb",
+            "party every year on 2/29",
+            "party yearly on the 29th of february",
+            "party feb 29 every year",
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("today", "due", "day"),
+        [
+            (date(2026, 12, 23), date(2027, 2, 28), 29),
+            (date(2027, 2, 28), date(2027, 2, 28), 29),
+            (date(2027, 3, 1), date(2028, 2, 29), None),
+            (date(2028, 2, 28), date(2028, 2, 29), None),
+            (date(2028, 3, 1), date(2029, 2, 28), 29),
+        ],
+    )
+    def test_the_first_one(self, text: str, today: date, due: date, day: int | None) -> None:
+        r = parse(text, today=today)
+        assert (r.reminder, r.recurrence_type) == ("party", "yearly")
+        assert (r.due_date, r.recurrence_day) == (due, day)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "party every 4 years on feb 29",
+            "party every year on feb 29 2028",
+            "party every month on feb 29",
+        ],
+    )
+    def test_only_what_is_done_each_year_is_on_the_28th(self, text: str) -> None:
+        r = parse(text, today=WINTER)
+        assert (r.due_date, r.recurrence_day) == (date(2028, 2, 29), None)
+
+    def test_with_a_year_that_has_none_it_stays_in_the_name(self) -> None:
+        r = parse("party every year on feb 29 2027", today=WINTER)
+        assert (r.reminder, r.recurrence_day) == ("party on feb 29 2027", None)
+
+    def test_a_date_moved_from_it_is_not_meant_for_the_29th(self) -> None:
+        r = parse("order cake every year 3 days before feb 29", today=WINTER)
+        assert (r.due_date, r.recurrence_day) == (date(2027, 2, 25), None)
+
+    def test_a_date_written_after_it_counts(self) -> None:
+        r = parse("party every year feb 29 or mar 3", today=WINTER)
+        assert (r.due_date, r.recurrence_day) == (date(2027, 3, 3), None)
+
+
+class TestRepeatsUntilAMonthAndDay:
+    @pytest.mark.parametrize(
+        ("written", "end"),
+        [
+            ("feb 28", date(2027, 2, 28)),
+            ("28 feb", date(2027, 2, 28)),
+            ("the 28th of feb", date(2027, 2, 28)),
+            ("2/28", date(2027, 2, 28)),
+            ("5 mar", date(2027, 3, 5)),
+            ("feb 29", date(2028, 2, 29)),
+            ("feb 28 2030", date(2030, 2, 28)),
+        ],
+    )
+    def test_ends_on_it_and_leaves_the_rest_to_be_read(self, written: str, end: date) -> None:
+        r = parse(f"water plants daily until {written} at noon @home", today=WINTER)
+        assert (r.reminder, r.recurrence_type) == ("water plants", "daily")
+        assert (r.recurrence_end_date, r.due_date, r.due_time) == (end, WINTER, time(12, 0))
+        assert r.tags == ["@home"]
+
+    @pytest.mark.parametrize("written", ["feb 30", "30 feb", "2/30", "feb 29 2027"])
+    def test_a_day_that_does_not_exist_ends_nothing(self, written: str) -> None:
+        r = parse(f"water plants daily until {written}", today=WINTER)
+        assert (r.recurrence_end_date, r.due_date) == (None, WINTER)
+        assert r.reminder == f"water plants until {written}"
