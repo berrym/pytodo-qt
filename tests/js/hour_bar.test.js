@@ -249,16 +249,14 @@ test("a zone that would lie behind the label alone is not drawn", () => {
 });
 
 test("the whole bar opens the task, its zone with it", () => {
-  const drawn = draw(
-    segment({
-      end_minute: 460,
-      state: "completed_late",
-      zone_start_minute: 420,
-      zone_end_minute: 460,
-    }),
-  );
-  assert.deepEqual(drawn.hits, [
-    { x: 100, y: 360, w: 80, h: 100, item_id: "a" },
+  const seg = segment({
+    end_minute: 460,
+    state: "completed_late",
+    zone_start_minute: 420,
+    zone_end_minute: 460,
+  });
+  assert.deepEqual(draw(seg).hits, [
+    { x: 100, y: 360, w: 80, h: 100, item_id: "a", seg: seg },
   ]);
 });
 

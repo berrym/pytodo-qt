@@ -104,6 +104,9 @@ function makePage() {
       get lastChild() {
         return el.children[el.children.length - 1] || null;
       },
+      get nextSibling() {
+        return beside(1);
+      },
       get nextElementSibling() {
         return beside(1);
       },
@@ -142,7 +145,7 @@ function makePage() {
         el.attributes[name] = String(value);
       },
       getAttribute: (name) => {
-        if (name === "data-id") return el.dataset.id || null;
+        if (name.startsWith("data-")) return el.dataset[name.slice(5)] ?? null;
         if (name === "tabindex" && el.tabIndex !== undefined) {
           return String(el.tabIndex);
         }

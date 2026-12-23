@@ -810,7 +810,10 @@ body {
 /* A task that a key goes to is brought into sight clear of the header
    and of the bar at the bottom, which lie over the page. */
 .item,
-.board-card {
+.board-card,
+.cal-item,
+.cal-item-more,
+.cal-task {
   scroll-margin: 140px 12px calc(var(--nav-height) + var(--safe-bottom) + 12px);
 }
 
@@ -1042,6 +1045,7 @@ body {
   font-weight: 400;
   color: var(--text-secondary);
   background: var(--bg);
+  margin-left: auto;
   padding: 2px 8px;
   border-radius: 10px;
 }
@@ -1049,6 +1053,30 @@ body {
 .board-column-count.over-wip {
   background: var(--danger-bg);
   color: var(--danger);
+}
+
+/* Higher than the text beside it: it reaches into the head's padding,
+   and the head keeps its height. */
+.board-column-menu {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin: -7px -6px -7px 4px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .board-column-menu:hover {
+    color: var(--text);
+  }
 }
 
 .board-column-items {
@@ -1339,17 +1367,27 @@ body {
 .cal-day.today .cal-day-num {
   color: var(--accent);
 }
-.cal-item {
-  font-size: 11px;
-  padding: 2px 4px;
+.cal-item,
+.cal-item-more {
+  display: block;
+  width: 100%;
+  min-height: 24px;
   margin-bottom: 2px;
+  padding: 2px 4px;
+  border: none;
   border-radius: 3px;
-  background: var(--bg-secondary);
-  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+}
+.cal-item {
   border-left: 3px solid var(--normal);
+  background: var(--bg-secondary);
+  color: var(--text);
 }
 .cal-item.priority-high {
   border-left-color: var(--high);
@@ -1357,14 +1395,15 @@ body {
 .cal-item.priority-low {
   border-left-color: var(--low);
 }
+/* Told apart by color alone: faded as well, the title fell below the
+   4.5:1 asked of text. */
 .cal-item.completed {
+  color: var(--completed-text);
   text-decoration: line-through;
-  opacity: 0.6;
 }
 .cal-item-more {
-  font-size: 10px;
+  background: none;
   color: var(--text-secondary);
-  padding: 1px 4px;
 }
 
 /* Month on a narrow screen: day numbers with a dot for a task due,
@@ -1466,6 +1505,10 @@ body {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
+/* Nothing lies over a list that scrolls by itself. */
+.cal-week-days.scrolls .cal-task {
+  scroll-margin: 12px;
+}
 .cal-week-days .cal-day-tasks:first-child {
   margin-top: 6px;
 }
@@ -1561,7 +1604,6 @@ body {
 }
 .cal-hour-grid-pinned {
   display: block;
-  cursor: pointer;
   flex-shrink: 0;
 }
 .cal-hour-grid-scroll {
@@ -1575,6 +1617,13 @@ body {
 }
 .cal-hour-grid-hours {
   display: block;
+}
+/* Lies over a bar of the picture, which is what is seen of it. */
+.cal-bar {
+  position: absolute;
+  padding: 0;
+  border: none;
+  background: none;
   cursor: pointer;
 }
 .cal-hour-grid-loading {
@@ -2997,7 +3046,9 @@ label.settings-row {
 
   /* Brought into sight clear of the header, which stays at the top. */
   .item,
-  .board-card {
+  .board-card,
+  .cal-item,
+  .cal-item-more {
     scroll-margin: 60px 12px 12px;
   }
 
@@ -3640,6 +3691,25 @@ button:focus-visible,
 
 .board-card:focus-visible {
   border-radius: var(--radius-sm);
+}
+
+.cal-task:focus-visible {
+  border-radius: var(--radius-lg);
+}
+
+/* Between the lines of a day there is room for the ring alone. */
+.cal-item:focus-visible,
+.cal-item-more:focus-visible {
+  outline-offset: 0;
+  border-radius: 3px;
+}
+
+/* A bar can have any color: a line of the page's own parts the ring
+   from it. */
+.cal-bar:focus-visible {
+  outline-offset: -2px;
+  border-radius: 0;
+  box-shadow: inset 0 0 0 3px var(--bg-card);
 }
 
 /* What scrolls cuts a ring off that lies outside its entries. */

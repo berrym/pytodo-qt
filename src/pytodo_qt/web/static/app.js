@@ -4816,6 +4816,19 @@
       });
       attachRightClick(header, openMenu);
 
+      // The same menu by a button, for the keyboard and for whoever does
+      // not know of the other ways. It is known by its column's place.
+      var menuBtn = document.createElement("button");
+      menuBtn.type = "button";
+      menuBtn.className = "board-column-menu";
+      menuBtn.dataset.column = colIdx;
+      menuBtn.setAttribute("aria-label", "Menu for the column " + colName);
+      menuBtn.textContent = "\u22EF";
+      menuBtn.addEventListener("click", function () {
+        openMenu(askedByTouch() ? undefined : menuPlaceAt(menuBtn));
+      });
+      header.appendChild(menuBtn);
+
       col.appendChild(header);
 
       // Items
@@ -5085,16 +5098,23 @@
       renderCalendar();
     });
   calTabs.forEach(function (tab) {
-    tab.classList.toggle("active", tab.dataset.cal === calSubView);
     tab.addEventListener("click", function () {
       calSubView = tab.dataset.cal;
       keepPlace(CAL_VIEW_KEY, calSubView);
-      calTabs.forEach(function (t) {
-        t.classList.toggle("active", t === tab);
-      });
+      markCalTab();
       renderCalendar();
     });
   });
+  markCalTab();
+
+  // Marks the tab of the view in use, for a screen reader as well.
+  function markCalTab() {
+    calTabs.forEach(function (tab) {
+      var inUse = tab.dataset.cal === calSubView;
+      tab.classList.toggle("active", inUse);
+      tab.setAttribute("aria-pressed", inUse ? "true" : "false");
+    });
+  }
 
   function navigateCalendar(dir) {
     // The Timeline is not about one date; its arrows are hidden.
@@ -5164,8 +5184,29 @@
   // longer on screen, and is dropped.
   var calDraws = 0;
 
+  // What had the focus in the calendar as a draw began, until the draw
+  // is done, which for an hour grid is when the server has answered. Or
+  // "first": the day's first task is to have it.
+  var calFocus = null;
+
+  // The one stop of Tab after a draw, and the focus back where it was.
+  function focusCalendarAgain() {
+    markTabStop(calContainer);
+    var focused = calFocus;
+    calFocus = null;
+    if (focused !== "first") {
+      focusTaskAgain(focused);
+      return;
+    }
+    if (document.activeElement !== document.body) return;
+    var first = tasksIn(calContainer)[0];
+    if (first && lastWasKey) goToTask(first);
+    else focusInPlace(first || onScreenIn("")[0]);
+  }
+
   function renderCalendar() {
     if (!calContainer) return;
+    calFocus = focusedTask() || calFocus;
     calDraws++;
     if (!calDateChosen) calDate = new Date();
     var dated = calSubView !== "timeline";
@@ -5176,6 +5217,7 @@
     else if (calSubView === "timeline") renderTimelineView();
     else renderDayView();
     calDrawnFrom = calShownFrom();
+    if (!calShowsHourGrid()) focusCalendarAgain();
   }
 
   // What the Month and the Timeline were last drawn from, to tell
@@ -5194,18 +5236,29 @@
   // Timeline asks the server for its figures each time.
   //
   // The Month and the Timeline are drawn from the current list's tasks.
-  // The Week and the Day are drawn from the server's answer, which
-  // covers every list, so that answer is what is compared.
+  // The Week and the Day are drawn from the server's answer for that
+  // list, so that answer is what is compared.
   function refreshCalendar() {
     if (!calContainer) return;
     if (redrawHeld()) return;
     if (calShowsHourGrid()) {
+      _putBarsBack();
       _refreshHourGrid();
       return;
     }
     if (!calDateChosen) calDate = new Date();
     if (calShownFrom() === calDrawnFrom) return;
     keepingPageScroll(renderCalendar);
+  }
+
+  // A task that was deleted is back in the list, by Undo or because the
+  // server refused: its bar can be used again. With the same answer from
+  // the server the hours are not drawn anew.
+  function _putBarsBack() {
+    calContainer.querySelectorAll(".cal-bar.item-exit").forEach(function (el) {
+      var id = el.dataset.id;
+      if (taskById(id) && !deletingHere[id]) el.classList.remove("item-exit");
+    });
   }
 
   // Draws with the page left where it was scrolled to. A calendar that
@@ -5329,20 +5382,24 @@
               ? "priority-low"
               : "";
         html +=
-          '<div class="cal-item ' +
+          '<button type="button" class="cal-item ' +
           pCls +
           (it.complete ? " completed" : "") +
           '" data-id="' +
           it.id +
+          '" data-day="' +
+          key +
           '">' +
           _escHtml(it.reminder) +
-          "</div>";
+          "</button>";
       }
       if (dayItems.length > 3) {
         html +=
-          '<div class="cal-item-more">+' +
+          '<button type="button" class="cal-item-more" data-id="" data-day="' +
+          key +
+          '">+' +
           (dayItems.length - 3) +
-          " more</div>";
+          " more</button>";
       }
       html += "</div>";
     }
@@ -5355,15 +5412,64 @@
     html += "</div>";
     calContainer.innerHTML = html;
 
-    // Click handlers for items
-    calContainer.querySelectorAll(".cal-item[data-id]").forEach(function (el) {
-      markIfOpen(el);
-      el.addEventListener("click", function () {
-        location.hash = "#/item/" + el.dataset.id;
-      });
-      attachRightClick(el, function (at) {
-        openItemContextMenu(taskById(el.dataset.id), at);
-      });
+    calContainer.querySelectorAll(".cal-item").forEach(function (el) {
+      var item = taskById(el.dataset.id);
+      standsForCalTask(
+        el,
+        item,
+        _calLabel(item, item.due_date, _taskTimeLines(item).join(" to ")),
+      );
+    });
+    calContainer.querySelectorAll(".cal-item-more").forEach(function (el) {
+      standsForMore(el, el.textContent);
+    });
+  }
+
+  // A date given as YYYY-MM-DD, in words.
+  function _dayInWords(dayKey) {
+    return new Date(dayKey + "T00:00:00").toLocaleDateString(undefined, {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+    });
+  }
+
+  // What a screen reader says of a task in the calendar: where it stands
+  // and how it is drawn are not told otherwise.
+  function _calLabel(item, dayKey, when) {
+    return (
+      item.reminder +
+      ", " +
+      _dayInWords(dayKey) +
+      ", " +
+      when +
+      (item.complete ? ", done" : "")
+    );
+  }
+
+  // Makes a button of the calendar stand for a task: pressed it opens
+  // it, and it has its menu. The keys know it by its task and by the day
+  // it is under (data-id, data-day), as a task of several days has a bar
+  // in each.
+  function standsForCalTask(el, item, label) {
+    el.taskItem = item;
+    el.setAttribute("aria-label", label);
+    markIfOpen(el);
+    el.addEventListener("click", function () {
+      location.hash = "#/item/" + item.id;
+    });
+    attachRightClick(el, function (at) {
+      openItemContextMenu(taskOf(el), at);
+    });
+  }
+
+  // Makes a button stand for the tasks of a day there is no room for:
+  // pressed it opens the day. It has no task (an empty data-id), and no
+  // menu.
+  function standsForMore(el, count) {
+    el.setAttribute("aria-label", count + " on " + _dayInWords(el.dataset.day));
+    el.addEventListener("click", function () {
+      _openCalendarDay(el.dataset.day);
     });
   }
 
@@ -5479,7 +5585,11 @@
   function selectCalendarDay(day) {
     calDate = new Date(day.getFullYear(), day.getMonth(), day.getDate());
     calDateChosen = !calShowsToday();
+    var hadFocus = calContainer.contains(document.activeElement);
     keepingPageScroll(renderCalendar);
+    // The day pressed was drawn again, and the focus fell to the page.
+    var selected = calContainer.querySelector(".cal-mini-day.selected");
+    if (hadFocus && selected) focusInPlace(selected);
   }
 
   // Opens a day in the Day view, from a place in another view that
@@ -5494,11 +5604,10 @@
     );
     calSubView = "day";
     keepPlace(CAL_VIEW_KEY, calSubView);
-    calTabs.forEach(function (tab) {
-      tab.classList.toggle("active", tab.dataset.cal === calSubView);
-    });
+    markCalTab();
     calDateChosen = !calShowsToday();
     renderCalendar();
+    calFocus = "first";
   }
 
   function _taskCount(count) {
@@ -5535,9 +5644,13 @@
     return ["All day"];
   }
 
-  // A task as a row of the calendar's lists. timeLines replaces the
-  // time of day where the row stands for something else.
-  function _calTaskRow(item, timeLines) {
+  // The part of the narrow Week that is no day, as the day its tasks are
+  // under: it sorts before every date.
+  var _OVERDUE = "0-overdue";
+
+  // A task as a row of the calendar's lists, under a day. timeLines
+  // replaces the time of day where the row stands for something else.
+  function _calTaskRow(item, dayKey, timeLines) {
     var row = document.createElement("button");
     row.type = "button";
     row.className =
@@ -5564,12 +5677,12 @@
     title.textContent = item.reminder;
     row.appendChild(title);
 
-    row.addEventListener("click", function () {
-      location.hash = "#/item/" + item.id;
-    });
-    attachRightClick(row, function (at) {
-      openItemContextMenu(item, at);
-    });
+    row.dataset.day = dayKey;
+    standsForCalTask(
+      row,
+      item,
+      _calLabel(item, item.due_date, _taskTimeLines(item).join(" to ")),
+    );
     return row;
   }
 
@@ -5602,7 +5715,7 @@
     section.appendChild(heading);
 
     _sortDayTasks(items).forEach(function (item) {
-      section.appendChild(_calTaskRow(item));
+      section.appendChild(_calTaskRow(item, _dayKey(day)));
     });
     return section;
   }
@@ -5611,7 +5724,7 @@
   var _HOUR_ROW_HEIGHT = 30;
   var _GRID_HEADER_HEIGHT = 32;
   var _HOUR_LABEL_WIDTH = 50;
-  var _CHIP_HEIGHT = 22;
+  var _CHIP_HEIGHT = 24;
   var _CHIP_SPACING = 2;
   var _ROW_PADDING = 4;
   var _GRID_CANVAS_MIN_WIDTH = 560;
@@ -5890,7 +6003,7 @@
       .forEach(function (item) {
         var due = new Date(item.due_date + "T00:00:00");
         section.appendChild(
-          _calTaskRow(item, [
+          _calTaskRow(item, _OVERDUE, [
             due.toLocaleDateString(undefined, {
               weekday: "short",
               day: "numeric",
@@ -6067,11 +6180,13 @@
         // The view may have changed its width since the frame was made.
         _fitHourGridWidth();
         _outlineOpenTask();
+        focusCalendarAgain();
       })
       .catch(function () {
         if (hourGridLoading === draw) hourGridLoading = 0;
         if (draw !== calDraws) return;
         loading.textContent = "Failed to load calendar data";
+        focusCalendarAgain();
       });
   }
 
@@ -6118,6 +6233,7 @@
     var old = calContainer.querySelector(".cal-hour-grid-scroll");
     var scrolled = old ? old.scrollTop : 0;
     var aside = old ? old.parentElement.scrollLeft : 0;
+    calFocus = focusedTask() || calFocus;
     keepingPageScroll(function () {
       var grid = _buildHourGrid(days);
       _paintPinnedAndHours(grid.pinned, grid.hours, data, days, grid.width);
@@ -6125,12 +6241,12 @@
       grid.wrap.scrollLeft = aside;
     });
     _outlineOpenTask();
+    focusCalendarAgain();
   }
 
-  // Outlines the bars of the open task. The grid is a picture, which
-  // has no element for a bar: the outline is laid over it, and scrolls
-  // with it. A bar that has no lane of its own is in the block that
-  // counts it.
+  // Outlines the bars of the open task. The grid is a picture: the
+  // outline is laid over it, and scrolls with it. A bar that has no lane
+  // of its own is in the block that counts it.
   function _outlineOpenTask() {
     if (!calContainer) return;
     calContainer.querySelectorAll(".cal-open-task").forEach(function (el) {
@@ -6206,20 +6322,82 @@
     _paintPinnedZone(pinned, data, layout);
     _paintHoursZone(hours, data, layout);
 
-    _installHourGridClickHandler(pinned);
-    _installHourGridClickHandler(hours);
+    _layBars(pinned, data, layout, pinnedH);
+    _layBars(hours, data, layout, hoursH);
+  }
+
+  // Lays a button without a look of its own over every bar of a picture
+  // of the hours, for the pointer, the keys and a screen reader: day by
+  // day, and in each by the hour. height is the picture's.
+  function _layBars(canvas, data, layout, height) {
+    var after = canvas.nextSibling;
+    canvas._hitRects
+      .map(function (r) {
+        var d = Math.floor((r.x - _HOUR_LABEL_WIDTH) / layout.colWidth);
+        return { at: r, day: data.days[d].date };
+      })
+      .sort(function (a, b) {
+        if (a.day !== b.day) return a.day < b.day ? -1 : 1;
+        return a.at.y - b.at.y || a.at.x - b.at.x;
+      })
+      .forEach(function (bar) {
+        var r = bar.at;
+        var el = document.createElement("button");
+        el.type = "button";
+        el.className = "cal-bar";
+        el.style.left = canvas.offsetLeft + r.x + "px";
+        el.style.top = canvas.offsetTop + r.y + "px";
+        el.style.width = r.w + "px";
+        el.style.height = _barReach(r, canvas._hitRects, height) + "px";
+        el.dataset.id = r.item_id || "";
+        el.dataset.day = bar.day;
+        if (r.item_id) {
+          var item = data.items[r.item_id];
+          standsForCalTask(el, item, _calLabel(item, bar.day, _barTime(r.seg)));
+        } else {
+          standsForMore(el, "+" + r.item_ids.length + " more");
+        }
+        canvas.parentElement.insertBefore(el, after);
+      });
+  }
+
+  // When a bar is, in words: its hours or all day, and that it is
+  // overdue, which only its color says. The mark of a task overdue since
+  // another day says for how long.
+  function _barTime(seg) {
+    if (seg.is_marker) return seg.marker_label;
+    var overdue = seg.state === "overdue_active" ? ", overdue" : "";
+    if (seg.is_all_day) return "All day" + overdue;
+    function clock(minute) {
+      return (
+        String(Math.floor(minute / 60)).padStart(2, "0") +
+        ":" +
+        String(Math.round(minute % 60)).padStart(2, "0")
+      );
+    }
+    return clock(seg.start_minute) + " to " + clock(seg.end_minute) + overdue;
+  }
+
+  // How far down a bar can be pressed. That of a short task is a few
+  // pixels high, and reaches into the free room under it: to the least
+  // size of something to be tapped (WCAG 2.5.8), the next bar below or
+  // the end of the picture.
+  function _barReach(r, bars, height) {
+    var room = Math.min(_LANE_MIN_WIDTH, height - r.y);
+    bars.forEach(function (other) {
+      var under = other.x < r.x + r.w && other.x + other.w > r.x;
+      if (under && other.y > r.y) room = Math.min(room, other.y - r.y);
+    });
+    return Math.max(r.h, room);
   }
 
   // Sizes a canvas in the page's units; its own pixels are ratio times
-  // as many each way. The size in units is kept for finding what a
-  // click is on.
+  // as many each way.
   function _sizeCanvas(canvas, width, height, ratio) {
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
     canvas.style.width = width + "px";
     canvas.style.height = height + "px";
-    canvas._unitWidth = width;
-    canvas._unitHeight = height;
   }
 
   function _paintPinnedZone(canvas, data, layout) {
@@ -6736,7 +6914,7 @@
       });
     }
 
-    hitRects.push({ x: x, y: y, w: w, h: h, item_id: seg.item_id });
+    hitRects.push({ x: x, y: y, w: w, h: h, item_id: seg.item_id, seg: seg });
   }
 
   function _paintAllDayChip(ctx, hitRects, item, seg, x, y, w) {
@@ -6748,7 +6926,7 @@
 
     ctx.font = "11px sans-serif";
     var text = (item.reminder || "").substring(0, Math.floor(w / 7));
-    _paintLabelOn(ctx, text, x + 4, y + h - 6, {
+    _paintLabelOn(ctx, text, x + 4, y + h - 8, {
       x: x,
       y: y,
       w: w,
@@ -6756,7 +6934,7 @@
       fill: color,
     });
 
-    hitRects.push({ x: x, y: y, w: w, h: h, item_id: seg.item_id });
+    hitRects.push({ x: x, y: y, w: w, h: h, item_id: seg.item_id, seg: seg });
   }
 
   function _paintMarkerChip(ctx, hitRects, item, seg, x, y, w) {
@@ -6767,7 +6945,7 @@
 
     ctx.font = "bold 10px sans-serif";
     var text = seg.marker_label || (item.reminder || "").substring(0, 14);
-    _paintLabelOn(ctx, text, x + 4, y + h - 5, {
+    _paintLabelOn(ctx, text, x + 4, y + h - 7, {
       x: x,
       y: y,
       w: w,
@@ -6775,43 +6953,7 @@
       fill: color,
     });
 
-    hitRects.push({ x: x, y: y, w: w, h: h, item_id: seg.item_id });
-  }
-
-  // The bar of the grid that is under the pointer, or null.
-  function _barAt(canvas, e) {
-    // In the units the bars were painted in.
-    var rect = canvas.getBoundingClientRect();
-    var scaleX = canvas._unitWidth / rect.width;
-    var scaleY = canvas._unitHeight / rect.height;
-    var x = (e.clientX - rect.left) * scaleX;
-    var y = (e.clientY - rect.top) * scaleY;
-    var hits = canvas._hitRects || [];
-    // Iterate newest-first so overlapping segments favor the last
-    // painted one (typically the most specific).
-    for (var i = hits.length - 1; i >= 0; i--) {
-      var r = hits[i];
-      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return r;
-    }
-    return null;
-  }
-
-  function _installHourGridClickHandler(canvas) {
-    canvas.addEventListener("click", function (e) {
-      var bar = _barAt(canvas, e);
-      if (!bar) return;
-      if (bar.day) _openCalendarDay(bar.day);
-      else location.hash = "#/item/" + bar.item_id;
-    });
-    // A block that counts several tasks stands for no one of them, and
-    // has no menu.
-    canvas.addEventListener("contextmenu", function (e) {
-      var bar = _barAt(canvas, e);
-      var task = bar && !bar.day && taskById(bar.item_id);
-      if (!task || askedByTouch()) return;
-      e.preventDefault();
-      openItemContextMenu(task, { x: e.clientX, y: e.clientY });
-    });
+    hitRects.push({ x: x, y: y, w: w, h: h, item_id: seg.item_id, seg: seg });
   }
 
   function _escHtml(str) {
@@ -8896,11 +9038,24 @@
   }
 
   // The element a task is shown by in the view on screen: its row, its
-  // card or its line in the month. A bar of the hour grid is none.
-  function taskOnScreen(itemId) {
-    return onScreenIn("[data-id]:not(.cal-open-task)").find(function (el) {
-      return el.dataset.id === itemId;
+  // card or its button in the calendar. There it can be under several
+  // days: the one under the day given, or else the one last used.
+  function taskOnScreen(itemId, day) {
+    var shown = onScreenIn("[data-id]:not(.cal-open-task)").filter(
+      function (el) {
+        return el.dataset.id === itemId;
+      },
+    );
+    var there = shown.find(function (el) {
+      return el.dataset.day === day;
     });
+    // What stands for the rest of a day stands for no other day's.
+    if (there || !itemId) return there;
+    return (
+      shown.find(function (el) {
+        return el.tabIndex === 0;
+      }) || shown[0]
+    );
   }
 
   // Changes the width of the view. Its lines wrap anew, and what was
@@ -8933,35 +9088,54 @@
     if (opened) opened.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
-  // Which control of which task has the focus in the main area, or
-  // null. A draw replaces every row and card, and the focus fell to the
-  // page with the one it was on.
+  // Which task an element is for, and in the calendar under which day.
+  function spotOf(el) {
+    return { id: el.dataset.id, day: el.dataset.day };
+  }
+
+  function isAtSpot(el, spot) {
+    return (
+      Boolean(spot) && el.dataset.id === spot.id && el.dataset.day === spot.day
+    );
+  }
+
+  // Which control of which task has the focus in the main area, or the
+  // menu button of which column; null for anything else. A draw replaces
+  // every row and card, and the focus fell to the page with the one it
+  // was on.
   function focusedTask() {
     var el = document.activeElement;
+    if (el && el.dataset && el.dataset.column) {
+      return { column: el.dataset.column };
+    }
     var task = el && el.closest ? el.closest("#main [data-id]") : null;
     if (!task) return null;
     return {
-      id: task.dataset.id,
+      spot: spotOf(task),
       control: el === task ? "" : el.classList[0],
-      near: tasksNear(task).map(function (other) {
-        return other.dataset.id;
-      }),
+      near: tasksNear(task).map(spotOf),
     };
   }
 
   // What stands after a draw for what had the focus before it: the same
   // control of the same task, or where the task is gone the one next to
-  // it. null where there is none.
+  // it; the menu button of the column in the same place. null where
+  // there is none.
   function taskDrawnAgain(focused) {
     if (!focused) return null;
-    var task = taskOnScreen(focused.id);
+    if (focused.column) {
+      return onScreenIn(".board-column-menu").find(function (el) {
+        return el.dataset.column === focused.column;
+      });
+    }
+    var task = taskOnScreen(focused.spot.id, focused.spot.day);
     if (task) {
       var control =
         focused.control && task.getElementsByClassName(focused.control)[0];
       return control || task;
     }
     for (var i = 0; i < focused.near.length; i++) {
-      var near = taskOnScreen(focused.near[i]);
+      var near = taskOnScreen(focused.near[i].id, focused.near[i].day);
       if (near) return near;
     }
     return null;
@@ -8979,13 +9153,24 @@
   // The keys of a task (#66)
   // ====================================================================
 
-  // The rows and cards the keys act on. One that waits to be added has
-  // no id yet, and nothing to open.
+  // The rows, cards and buttons of the calendar the keys act on. One
+  // that waits to be added has no id yet, and nothing to open.
   var TASK =
-    ".item[data-id], .board-card[data-id], .board-card-subtask-row[data-id]";
+    ".item[data-id], .board-card[data-id], .board-card-subtask-row[data-id], " +
+    "#cal-container [data-day]";
 
-  // For each place that shows tasks, the id of the one Tab stops at.
+  // The places that show tasks, each with one stop of Tab for them.
+  var TASK_PLACES =
+    "#items-container, #board-container, #search-results, #cal-container";
+
+  // For each of them, by its id, the task Tab stops at.
   var tabStops = {};
+
+  // The task an element stands for. The calendar's hours are drawn from
+  // an answer of their own, and the list may know more of it since.
+  function taskOf(el) {
+    return taskById(el.dataset.id) || el.taskItem;
+  }
 
   // Makes a row or card a thing the keys can stand on: named by its
   // task, which it keeps for them.
@@ -9007,7 +9192,7 @@
     });
     var stop =
       unfolded.find(function (el) {
-        return el.dataset.id === tabStops[place.id];
+        return isAtSpot(el, tabStops[place.id]);
       }) || unfolded[0];
     // A subtask on a card comes after its card, and has the last word on
     // its own controls.
@@ -9023,16 +9208,15 @@
   document.getElementById("main").addEventListener("focusin", function (e) {
     var task = e.target.closest(TASK);
     if (!task) return;
-    var place = task.closest(
-      "#items-container, #board-container, #search-results",
-    );
-    if (!place || tabStops[place.id] === task.dataset.id) return;
-    tabStops[place.id] = task.dataset.id;
+    var place = task.closest(TASK_PLACES);
+    if (!place || isAtSpot(task, tabStops[place.id])) return;
+    tabStops[place.id] = spotOf(task);
     markTabStop(place);
   });
 
-  // The tasks Up and Down go through: a column's on the board, or all
-  // of the list's or the results'. One that is on its way out is none.
+  // The tasks Up and Down go through: a column's on the board, a day's
+  // in the calendar, or all of the list's or the results'. One that is
+  // on its way out is none.
   function tasksIn(place) {
     return Array.from(place.querySelectorAll(TASK)).filter(function (el) {
       return isOnScreen(el) && !el.classList.contains("item-exit");
@@ -9040,18 +9224,45 @@
   }
 
   function tasksAround(task) {
-    var place = task.closest(
-      ".board-column, #items-container, #search-results",
-    );
-    return place ? tasksIn(place) : [];
+    var place = task.closest(".board-column") || task.closest(TASK_PLACES);
+    if (!place) return [];
+    return tasksIn(place).filter(function (el) {
+      return el.dataset.day === task.dataset.day;
+    });
+  }
+
+  // The tasks of the calendar's days before or after a task's own, the
+  // nearest day first. step: 1 for those after, -1 for those before.
+  function daysBeside(task, step) {
+    var days = {};
+    tasksIn(task.closest("#cal-container")).forEach(function (el) {
+      var day = el.dataset.day;
+      (days[day] = days[day] || []).push(el);
+    });
+    var inOrder = Object.keys(days).sort();
+    if (step < 0) inOrder.reverse();
+    return inOrder
+      .slice(inOrder.indexOf(task.dataset.day) + 1)
+      .map(function (day) {
+        return days[day];
+      });
   }
 
   // The tasks around one, the nearest first: those after it, then those
-  // before it, then on the board those of the other columns.
+  // before it, then on the board those of the other columns, and in the
+  // calendar those of the days after and before. A bar of the same task
+  // on another day goes when the task does.
   function tasksNear(task) {
     var around = tasksAround(task);
     var at = around.indexOf(task);
     var near = around.slice(at + 1).concat(around.slice(0, at).reverse());
+    if (task.closest("#cal-container")) {
+      return near
+        .concat(...daysBeside(task, 1), ...daysBeside(task, -1))
+        .filter(function (el) {
+          return el.dataset.id !== task.dataset.id;
+        });
+    }
     var board = task.closest("#board-container");
     if (!board) return near;
     return near.concat(
@@ -9061,24 +9272,33 @@
     );
   }
 
-  // The task beside one in the next column that has any, at the height
-  // nearest to its own. step: 1 to the right, -1 to the left.
-  function taskAcross(task, step) {
-    var column = task.closest(".board-column");
-    if (!column) return null;
+  // The tasks of the board's columns beside a task's own, the nearest
+  // column first. step: 1 to the right, -1 to the left.
+  function columnsBeside(task, step) {
     var next = step > 0 ? "nextElementSibling" : "previousElementSibling";
+    var columns = [];
+    var col = task.closest(".board-column")[next];
+    for (; col; col = col[next]) columns.push(tasksIn(col));
+    return columns;
+  }
+
+  // The task beside one in the next column of the board or day of the
+  // calendar that has any, at the height nearest to its own.
+  function taskAcross(task, step) {
+    var beside = [];
+    if (task.closest(".board-column")) beside = columnsBeside(task, step);
+    else if (task.closest("#cal-container")) beside = daysBeside(task, step);
     var top = task.getBoundingClientRect().top;
     function away(el) {
       return Math.abs(el.getBoundingClientRect().top - top);
     }
-    for (var col = column[next]; col; col = col[next]) {
-      var tasks = tasksIn(col);
-      if (tasks.length === 0) continue;
-      return tasks.reduce(function (best, el) {
-        return away(el) < away(best) ? el : best;
-      });
-    }
-    return null;
+    var tasks = beside.find(function (some) {
+      return some.length > 0;
+    });
+    if (!tasks) return null;
+    return tasks.reduce(function (best, el) {
+      return away(el) < away(best) ? el : best;
+    });
   }
 
   // Gives a task the focus and brings it into sight.
@@ -9092,16 +9312,16 @@
   // on the board to the last column: the focus does not go along, and
   // the next task has it where this one was.
   async function tickTask(task) {
-    var id = task.dataset.id;
+    var spot = spotOf(task);
     var next = tasksNear(task)[0];
-    var nextId = next && next.dataset.id;
+    var nextSpot = next && spotOf(next);
     haptic(10);
-    await onToggle(id);
+    await onToggle(spot.id);
     var now = document.activeElement;
-    if (!now || !now.matches(TASK) || now.dataset.id !== id) return;
+    if (!now || !now.matches(TASK) || !isAtSpot(now, spot)) return;
     var after = tasksNear(now)[0];
-    if (nextId && (!after || after.dataset.id !== nextId)) {
-      goToTask(taskOnScreen(nextId));
+    if (nextSpot && (!after || !isAtSpot(after, nextSpot))) {
+      goToTask(taskOnScreen(nextSpot.id, nextSpot.day));
     }
   }
 
@@ -9125,9 +9345,10 @@
   }
 
   // What a key does on a task. Up, Down, Home and End, and on the board
-  // Left and Right, go to another; they do so from a task's checkbox
-  // and buttons as well, where every other key is the control's own.
-  // True where the key was one of these.
+  // and in the calendar Left and Right, go to another; they do so from a
+  // task's checkbox and buttons as well, where every other key is the
+  // control's own, as it is on what stands for the rest of a day. True
+  // where the key was one of these.
   function taskKey(e, task) {
     var around = tasksAround(task);
     var at = around.indexOf(task);
@@ -9137,12 +9358,13 @@
       Home: around[0],
       End: around[around.length - 1],
     };
-    if (task.closest(".board-column")) {
+    if (task.closest(".board-column, #cal-container")) {
       goes.ArrowRight = taskAcross(task, 1);
       goes.ArrowLeft = taskAcross(task, -1);
     }
     if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-      openItemContextMenu(task.taskItem, menuPlaceAt(task));
+      if (!task.dataset.id) return false;
+      openItemContextMenu(taskOf(task), menuPlaceAt(task));
       return true;
     }
     if (e.shiftKey) return false;
@@ -9150,7 +9372,7 @@
       goToTask(goes[e.key]);
       return true;
     }
-    if (e.target !== task) return false;
+    if (e.target !== task || !task.dataset.id) return false;
     if (["Enter", " ", "Delete", "Backspace"].indexOf(e.key) === -1) {
       return false;
     }
@@ -9163,7 +9385,7 @@
       tickTask(task);
     } else {
       var next = tasksNear(task)[0];
-      onDelete(task.dataset.id, task.taskItem.reminder, task);
+      onDelete(task.dataset.id, taskOf(task).reminder, task);
       goToTask(next);
     }
     return true;

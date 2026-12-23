@@ -795,11 +795,18 @@ class TestCalendarViewIsRemembered:
         """The page's markup marks the Month."""
         js = self._app()
         start = js.index("  calTabs.forEach(function (tab) {")
-        tabs = js[start : js.index("\n  });\n", start)]
-        assert 'tab.classList.toggle("active", tab.dataset.cal === calSubView);' in tabs
-        assert tabs.index("tab.dataset.cal === calSubView") < tabs.index(
-            'tab.addEventListener("click"'
-        )
+        end = js.index("\n  });\n", start)
+        assert "\n      markCalTab();\n" in js[start:end]
+        assert js[end:].startswith("\n  });\n  markCalTab();\n")
+
+    def test_the_tab_in_use_is_told_to_a_screen_reader(self):
+        """Its color alone said which of the four is chosen (#66)."""
+        mark = self._app().split("  function markCalTab() {\n")[1].split("\n  }\n")[0]
+        assert "var inUse = tab.dataset.cal === calSubView;" in mark
+        assert 'tab.classList.toggle("active", inUse);' in mark
+        assert 'tab.setAttribute("aria-pressed", inUse ? "true" : "false");' in mark
+        html = (STATIC_DIR / "index.html").read_text()
+        assert '<div class="cal-sub-tabs" role="group" aria-label="Calendar view">' in html
 
     def test_every_tab_of_the_page_is_a_view_that_can_be_stored(self):
         import re
@@ -923,7 +930,9 @@ class TestCalendarMonth:
         assert 'return ["All day"];' in lines
         row = self._function("_calTaskRow")
         assert 'var row = document.createElement("button");' in row
-        assert 'location.hash = "#/item/" + item.id;' in row
+        assert "standsForCalTask(" in row
+        stands = self._function("standsForCalTask")
+        assert 'location.hash = "#/item/" + item.id;' in stands
 
     def test_compact_month_is_styled(self):
         css = self._css()
@@ -1099,7 +1108,7 @@ class TestCalendarWeek:
     def test_an_overdue_task_shows_the_day_it_was_due(self):
         body = self._function("_overdueTaskList")
         assert 'name.textContent = "Overdue";' in body
-        assert "_calTaskRow(item, [" in body
+        assert "_calTaskRow(item, _OVERDUE, [" in body
         assert 'weekday: "short",' in body
 
     def test_today_and_tomorrow_are_named_in_their_headings(self):
@@ -1512,10 +1521,24 @@ class TestCalendarHourGrid:
             assert f"var H = layout.{height};" in zone, name
             assert "canvas.width" not in zone, name
 
-    def test_a_click_is_found_in_the_units_the_bars_were_painted_in(self):
-        body = self._function("_barAt")
-        assert "var scaleX = canvas._unitWidth / rect.width;" in body
-        assert "var scaleY = canvas._unitHeight / rect.height;" in body
+    def test_the_buttons_lie_over_the_bars_once_they_are_painted(self):
+        """A picture has nothing the keyboard or a screen reader can go
+        to (#66). Where each button lies: tests/js/keyboard.test.js."""
+        body = self._function("_paintPinnedAndHours")
+        for part, zone in (("pinned", "_paintPinnedZone("), ("hours", "_paintHoursZone(")):
+            lay = f"_layBars({part}, data, layout, {part}H);"
+            assert body.index(zone) < body.index(lay), part
+        # Nothing looks for a bar under a press any longer.
+        for gone in ("_barAt", "_installHourGridClickHandler", "_unitWidth"):
+            assert gone not in self._app(), gone
+        css = (STATIC_DIR / "style.css").read_text()
+        rule = css.split("\n.cal-bar {\n")[1].split("\n}\n")[0]
+        assert "position: absolute;" in rule
+        assert "background: none;" in rule
+
+    def test_a_bar_of_all_day_is_high_enough_to_press(self):
+        """WCAG 2.5.8 asks for 24 by 24."""
+        assert "\n  var _CHIP_HEIGHT = 24;\n" in self._app()
 
     @staticmethod
     def _luminance(color: str) -> float:
@@ -1646,8 +1669,8 @@ class TestCalendarHourGrid:
     def test_a_tap_on_the_count_opens_the_day(self):
         """The block that stands for bars without a lane has a day
         where a bar has a task."""
-        click = "".join(self._function("_installHourGridClickHandler").split())
-        assert "if(bar.day)_openCalendarDay(bar.day);" in click
+        assert "standsForMore(el, " in self._function("_layBars")
+        assert "_openCalendarDay(el.dataset.day);" in self._function("standsForMore")
         opened = self._function("_openCalendarDay")
         assert 'calSubView = "day";' in opened
         assert "keepPlace(CAL_VIEW_KEY, calSubView);" in opened
@@ -1747,12 +1770,12 @@ class TestCalendarFollowsData:
         assert "fingerprint([calSubView, _dayKey(calDate), _calItems()])" in shown
 
     def test_week_and_day_compare_the_servers_answer(self):
-        """Their grid is drawn from the server's answer, which covers
-        every list; the current list's tasks do not tell whether it has
-        changed."""
+        """Their grid is drawn from the server's answer, bars and all;
+        the current list's tasks do not tell whether it has changed.
+        With the same answer a bar whose task is back is put back."""
         body = self._function("refreshCalendar")
         assert "if (calShowsHourGrid()) {" in body
-        assert "_refreshHourGrid();" in body
+        assert "\n      _putBarsBack();\n      _refreshHourGrid();\n" in body
         grid = self._function("_refreshHourGrid")
         assert (
             grid.index("_fetchSegments(range.start, range.days)")
@@ -2908,7 +2931,10 @@ class TestTaskPanel:
         assert rule in self._wide()
 
     def test_a_task_is_brought_into_sight_clear_of_the_header(self):
-        rule = "\n  .item,\n  .board-card {\n    scroll-margin: 60px 12px 12px;\n  }\n"
+        rule = (
+            "\n  .item,\n  .board-card,\n  .cal-item,\n  .cal-item-more {\n"
+            "    scroll-margin: 60px 12px 12px;\n  }\n"
+        )
         assert rule in self._wide()
 
     def test_a_view_that_was_given_the_focus_shows_no_ring(self):
@@ -2949,16 +2975,47 @@ class TestMouseAndKeyboard:
             "function createItemCard(",
             "function createBoardCard(",
             "function renderBoard(",
-            "function _calTaskRow(",
+            "function standsForCalTask(",
         ):
             assert "attachRightClick(" in self._js(place), place
         assert self._js("function createBoardCard(").count("attachRightClick(") == 2
-        month = self._js('querySelectorAll(".cal-item[data-id]")')
-        assert "attachRightClick(el, function (at) {" in month
-        hours = self._js("function _installHourGridClickHandler(")
-        assert 'canvas.addEventListener("contextmenu"' in hours
-        assert "bar && !bar.day && taskById(bar.item_id)" in hours
-        assert "if (!task || askedByTouch()) return;" in hours
+        for place in ("_renderWideMonth", "_calTaskRow", "_layBars"):
+            assert "standsForCalTask(" in self._js(f"function {place}("), place
+
+    def test_the_month_is_made_of_buttons(self):
+        """A task was 17 px high and no key reached it; the count of the
+        rest did nothing at all."""
+        month = self._js("function _renderWideMonth(")
+        assert '<button type="button" class="cal-item-more" data-id="" data-day="\'' in month
+        assert "standsForMore(el, el.textContent);" in month
+        rule = self._rule(".cal-item,\n.cal-item-more")
+        assert "min-height: 24px;" in rule
+
+    def test_a_done_task_of_the_month_can_be_read(self):
+        """Faded, its title fell below 4.5:1."""
+        rule = self._rule(".cal-item.completed")
+        assert "color: var(--completed-text);" in rule
+        assert "opacity" not in rule
+        fills = TestTextOnFills()
+        for theme, v in fills._themes().items():
+            assert fills._contrast(v["completed-text"], v["bg-secondary"]) >= 4.5, theme
+            assert fills._contrast(v["text"], v["bg-secondary"]) >= 4.5, theme
+            assert fills._contrast(v["text-secondary"], v["bg"]) >= 4.5, theme
+
+    def test_the_head_of_a_column_has_a_button_for_its_menu(self):
+        """The menu opened by the right button or a long press alone,
+        and nothing on screen said that there is one."""
+        board = self._js("function renderBoard(")
+        assert 'menuBtn.type = "button";' in board
+        assert 'menuBtn.setAttribute("aria-label", "Menu for the column " + colName);' in board
+        assert "openMenu(askedByTouch() ? undefined : menuPlaceAt(menuBtn));" in board
+        rule = self._rule(".board-column-menu")
+        assert "width: 32px;\n  height: 32px;" in rule
+        assert "color: var(--text-secondary);" in rule
+        assert "background: var(--bg-secondary);" in self._rule(".board-column-header")
+        fills = TestTextOnFills()
+        for theme, v in fills._themes().items():
+            assert fills._contrast(v["text-secondary"], v["bg-secondary"]) >= 4.5, theme
 
     def test_everything_the_keys_stand_on_is_drawn_for_them(self):
         assert "standsForTask(div, item);" in self._js("function createItemCard(")
@@ -3011,7 +3068,7 @@ class TestMouseAndKeyboard:
     def test_a_task_gone_to_is_clear_of_the_header_and_the_bar(self):
         """The header is 133 px high on a phone that shows the banner
         about the home screen."""
-        rule = self._rule(".item,\n.board-card")
+        rule = self._rule(".item,\n.board-card,\n.cal-item,\n.cal-item-more,\n.cal-task")
         assert "scroll-margin: 140px 12px calc(" in rule
         assert "var(--nav-height) + var(--safe-bottom)" in rule
 
