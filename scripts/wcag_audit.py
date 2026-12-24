@@ -177,6 +177,7 @@ def _web_pairs() -> list[Pair]:
         "border": "#878787",
         "accent": "#1976d2",
         "accent-hover": "#1565c0",
+        "notice-action": "#64b5f6",
         "danger": "#c62828",
         "success": "#2e7d32",
         "warning": "#b45309",
@@ -203,6 +204,7 @@ def _web_pairs() -> list[Pair]:
         "border": "#787878",
         "accent": "#64b5f6",
         "accent-hover": "#42a5f5",
+        "notice-action": "#0d47a1",
         "danger": "#ef9a9a",
         "success": "#81c784",
         "warning": "#ffb74d",
@@ -254,6 +256,10 @@ def _web_pairs() -> list[Pair]:
             ("high on bg", c["high"], c["bg"]),
             ("normal on bg", c["normal"], c["bg"]),
             ("low on bg", c["low"], c["bg"]),
+            # A notice is filled with the color of the page's text. The
+            # Undo button's focus ring has the color of its text.
+            ("bg on text (a notice)", c["bg"], c["text"]),
+            ("notice-action on text (Undo on a notice)", c["notice-action"], c["text"]),
         ]
         for label, fg, bg in text_pairs:
             out.append(Pair(label, theme_name, fg, bg, THRESHOLD_TEXT, "text"))

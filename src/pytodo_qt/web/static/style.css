@@ -39,6 +39,11 @@
   --chip-shade: 25%;
   --accent-hover: #1565c0;
   --accent-subtle: rgba(25, 118, 210, 0.08);
+  /* The button on a notice. A notice has the page's colors turned
+     round, dark on the light page and light on the dark one, and the
+     accent color is made for the page: on a notice it is 3.5:1 and
+     1.7:1. */
+  --notice-action: #64b5f6;
   --danger: #c62828;
   --danger-bg: rgba(198, 40, 40, 0.1);
   --success: #2e7d32;
@@ -123,6 +128,7 @@
     --chip-shade: 0%;
     --accent-hover: #42a5f5;
     --accent-subtle: rgba(100, 181, 246, 0.08);
+    --notice-action: #0d47a1;
     --danger: #ef9a9a;
     --danger-bg: rgba(239, 154, 154, 0.15);
     --success: #81c784;
@@ -186,6 +192,7 @@
   --chip-shade: 0%;
   --accent-hover: #42a5f5;
   --accent-subtle: rgba(100, 181, 246, 0.08);
+  --notice-action: #0d47a1;
   --danger: #ef9a9a;
   --danger-bg: rgba(239, 154, 154, 0.15);
   --success: #81c784;
@@ -2650,12 +2657,16 @@ label.settings-row {
 .toast-undo {
   background: transparent;
   border: none;
-  color: var(--accent);
+  color: var(--notice-action);
   font-weight: 600;
   font-size: 14px;
   cursor: pointer;
   padding: 4px 8px;
   white-space: nowrap;
+}
+
+.toast-undo:focus-visible {
+  outline-color: var(--notice-action);
 }
 
 @keyframes toast-in {

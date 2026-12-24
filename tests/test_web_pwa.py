@@ -1166,9 +1166,29 @@ class TestCalendarContrast:
         by_system = css.split(':root:not([data-theme="light"]) {')[1].split("\n  }\n")[0]
         by_switch = css.split(':root[data-theme="dark"] {')[1].split("\n}\n")[0]
         variable = re.compile(
-            r"--(on-accent|accent|text-secondary|completed-text):\s*(#[0-9a-fA-F]{6});"
+            r"--(on-accent|accent|text-secondary|completed-text|notice-action):"
+            r"\s*(#[0-9a-fA-F]{6});"
         )
-        assert dict(variable.findall(by_system)) == dict(variable.findall(by_switch))
+        by_system_colors = dict(variable.findall(by_system))
+        assert len(by_system_colors) == 5
+        assert by_system_colors == dict(variable.findall(by_switch))
+
+    def test_a_notice_and_its_undo_button(self):
+        """A notice is filled with the color of the page's text. The
+        accent color on it is 3.5:1 in the light theme and 1.7:1 in the
+        dark one."""
+        for theme, colors in self._themes().items():
+            for what in ("bg", "notice-action"):
+                ratio = self._contrast(colors[what], colors["text"])
+                assert ratio >= 4.5, (theme, what, round(ratio, 2))
+        css = self._css()
+        notice = css.split("\n.toast {")[1].split("}")[0]
+        assert "background: var(--text);" in notice
+        assert "color: var(--bg);" in notice
+        assert "  color: var(--notice-action);" in css.split("\n.toast-undo {")[1].split("}")[0]
+        # The ring lies on the notice as well.
+        ring = css.split("\n.toast-undo:focus-visible {")[1].split("}")[0]
+        assert "outline-color: var(--notice-action);" in ring
 
     def test_text_on_the_accent_color(self):
         """The selected day, today in the week's strip, the active tab.
