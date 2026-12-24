@@ -1416,14 +1416,16 @@
 
   // Puts a change into the queue. Returns the time of the queued change
   // that carries it: its own, that of an earlier change it was merged
-  // into, or null where it took an earlier change back.
-  function enqueueOfflineEdit(path, opts) {
+  // into, or null where it took an earlier change back. One that is
+  // apart is merged with no other (QueueRules.withChange).
+  function enqueueOfflineEdit(path, opts, apart) {
     var queue = getOfflineQueue();
     var change = {
       path: path,
       opts: opts,
       timestamp: QueueRules.newTimestamp(queue, Date.now()),
     };
+    if (apart) change.apart = true;
     var after = QueueRules.withChange(queue, change);
     // Made without the server: it waits from the start.
     if (!serverConnected) after = QueueRules.allWaiting(after);
@@ -1508,6 +1510,8 @@
   //   "refused"   the server will not accept it; its reason is shown
   // step, when given, receives the queue before and after a change that
   // is queued: what the Undo of a notice about that change takes back.
+  // It also receives the change's id, by which the server knows it, and
+  // may ask with "apart" that the change is merged with no other.
   //
   // Every change is put into the queue first, and sent from it at
   // once where the server is there. There is one way to the server:
@@ -1564,8 +1568,14 @@
   // task sheet tells of its own edits in its own place.
   async function putThroughQueue(path, opts, step) {
     var before = getOfflineQueue();
-    var carrier = enqueueOfflineEdit(path, opts);
+    var carrier = enqueueOfflineEdit(path, opts, Boolean(step && step.apart));
     var after = getOfflineQueue();
+    if (step) {
+      var carrying = after.find(function (queued) {
+        return queued.timestamp === carrier;
+      });
+      step.changeId = carrying ? QueueRules.changeIdOf(carrying) : null;
+    }
     var fate = { outcome: "queued" };
     if (serverConnected && carrier !== null) fate = await changeSent(carrier);
     if (fate.outcome !== "queued") return fate;
@@ -3521,15 +3531,20 @@
     var fields = { column: column };
     var ua = getItemUpdatedAt(itemId);
     if (ua !== undefined) fields.updated_at = ua;
+    var tick = tickByMove(itemId, column);
+    if (tick) fields.change_id = newItemId();
     var opts = {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(fields),
     };
-    var outcome = await sendOrQueue(path, opts);
+    var step = { apart: Boolean(tick) };
+    var outcome = await sendOrQueue(path, opts, step);
+    if (outcome === "queued" && tick) sayTicked(tick, step);
     if (outcome === "sent") {
       await refreshCurrentList();
-      showToast("Moved to " + column);
+      if (tick) sayTicked(tick, step);
+      else showToast("Moved to " + column);
       // By key the focus went along with the card, which may be in a
       // column that is out of sight.
       var moved = taskOnScreen(itemId);
@@ -3789,14 +3804,13 @@
   // Pick-up-and-place move mode (board cards)
   // ====================================================================
 
-  var moveMode = null; // { itemId, itemReminder, sourceColumn }
+  var moveMode = null; // { itemId, itemReminder }
 
-  function enterMoveMode(itemId, itemReminder, sourceColumn) {
+  function enterMoveMode(itemId, itemReminder) {
     if (moveMode) exitMoveMode();
     moveMode = {
       itemId: itemId,
       itemReminder: itemReminder,
-      sourceColumn: sourceColumn,
     };
     haptic(15);
     renderMoveUI();
@@ -3932,35 +3946,33 @@
   async function executeDrop(targetColumn) {
     if (!moveMode) return;
     var itemId = moveMode.itemId;
-    var sourceColumn = moveMode.sourceColumn;
-    var boardColumns = cachedBoardData ? cachedBoardData.board_columns : [];
-    var isCompletionCol =
-      boardColumns.length > 0 &&
-      targetColumn === boardColumns[boardColumns.length - 1];
-    var wasInCompletionCol =
-      boardColumns.length > 0 &&
-      sourceColumn === boardColumns[boardColumns.length - 1];
     exitMoveMode();
 
     var dropFields = { column: targetColumn };
     var dropUa = getItemUpdatedAt(itemId);
     if (dropUa !== undefined) dropFields.updated_at = dropUa;
+    var tick = tickByMove(itemId, targetColumn);
+    if (tick) dropFields.change_id = newItemId();
+    var step = { apart: Boolean(tick) };
     // Sent or queued as a move from a task's menu is: without the
     // server the card stays in its new column, marked "Not sent".
-    var outcome = await sendOrQueue("/items/" + itemId + "/move", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(dropFields),
-    });
+    var outcome = await sendOrQueue(
+      "/items/" + itemId + "/move",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(dropFields),
+      },
+      step,
+    );
     // Refused: sendOrQueue has said why, and the board is drawn again.
     if (outcome !== "sent" && outcome !== "queued") return;
     if (outcome === "sent") await refreshCurrentList();
-    var msg = 'Moved to "' + targetColumn + '"';
-    if (isCompletionCol && !wasInCompletionCol) {
-      msg += " (completed)";
-    } else if (!isCompletionCol && wasInCompletionCol) {
-      msg += " (marked incomplete)";
+    if (tick) {
+      sayTicked(tick, step);
+      return;
     }
+    var msg = 'Moved to "' + targetColumn + '"';
     if (outcome === "queued") msg += " (offline)";
     showToast(msg);
   }
@@ -4004,7 +4016,7 @@
           dragging = false;
         } else {
           // Was a tap, not a drag — enter pick-up-and-place mode
-          enterMoveMode(item.id, item.reminder, item.board_column);
+          enterMoveMode(item.id, item.reminder);
         }
       }
 
@@ -4035,7 +4047,6 @@
         moveMode = {
           itemId: dragItem.id,
           itemReminder: dragItem.reminder,
-          sourceColumn: dragItem.board_column,
         };
       }
       // Add drop zones to columns
@@ -4365,6 +4376,31 @@
   // a change arrived.
   var drawnRows = { list: null, rows: {} };
 
+  // The tasks of the list in the order they are shown, each with those
+  // of its subtasks that have a row: none while they are folded away.
+  function tasksInOrder(items) {
+    var topLevel = [];
+    var childMap = {};
+    items.forEach(function (item) {
+      if (item.parent_id) {
+        if (!childMap[item.parent_id]) childMap[item.parent_id] = [];
+        childMap[item.parent_id].push(item);
+      } else {
+        topLevel.push(item);
+      }
+    });
+    return sortItems(topLevel).map(function (item) {
+      var subtasks = childMap[item.id] || [];
+      var folded = subtasks.length > 0 && Boolean(collapsedParents[item.id]);
+      return {
+        item: item,
+        hasSubtasks: subtasks.length > 0,
+        folded: folded,
+        subtasks: folded ? [] : sortItems(subtasks),
+      };
+    });
+  }
+
   function renderItems(items, force) {
     if (!itemsContainer) return;
 
@@ -4405,24 +4441,14 @@
     }
     if (emptyMsg) emptyMsg.classList.add("hidden");
 
-    // Separate top-level and subtasks
-    var topLevel = [];
-    var childMap = {};
-    (items || []).forEach(function (item) {
-      if (item.parent_id) {
-        if (!childMap[item.parent_id]) childMap[item.parent_id] = [];
-        childMap[item.parent_id].push(item);
-      } else {
-        topLevel.push(item);
-      }
-    });
+    var tasks = tasksInOrder(items || []);
 
     // A subtask waiting to be added is drawn under its task, where
     // that is shown; any other waiting task at the top.
     var placed = QueueRules.placedAdds(
       waiting,
-      topLevel.map(function (item) {
-        return item.id;
+      tasks.map(function (task) {
+        return task.item.id;
       }),
     );
     placed.atTop.forEach(function (queued) {
@@ -4430,19 +4456,14 @@
     });
     if (!items) return;
 
-    topLevel = sortItems(topLevel);
-
-    topLevel.forEach(function (item) {
-      var hasChildren = childMap[item.id] && childMap[item.id].length > 0;
-      var isCollapsed = hasChildren && collapsedParents[item.id];
-      place(createItemCard(item, items, hasChildren, isCollapsed), item);
-      if (hasChildren && !isCollapsed) {
-        sortItems(childMap[item.id]).forEach(function (child) {
-          var el = createItemCard(child, items, false, false);
-          el.classList.add("subtask");
-          place(el, child);
-        });
-      }
+    tasks.forEach(function (task) {
+      var item = task.item;
+      place(createItemCard(item, items, task.hasSubtasks, task.folded), item);
+      task.subtasks.forEach(function (child) {
+        var el = createItemCard(child, items, false, false);
+        el.classList.add("subtask");
+        place(el, child);
+      });
       // Also under a task whose subtasks are folded away: these are
       // not among them yet, and "Not sent" has to be seen.
       placed.under[item.id].forEach(function (queued) {
@@ -9591,8 +9612,8 @@
     });
   }
 
-  // What the search on screen found: for each task the id of its list
-  // and that list's columns.
+  // What the search on screen found: for each task the task itself, the
+  // id and the name of its list and that list's columns.
   var foundTasks = {};
   // Counts the searches. One that is still being answered when the next
   // begins is dropped: both showed their results, one under the other.
@@ -9933,7 +9954,9 @@
           row = createQueuedAddRow(item);
         } else {
           foundTasks[item.id] = {
+            item: item,
             listId: group.list.id,
+            listName: group.list.name,
             columns: group.columns,
           };
           row = createItemCard(item, null);
@@ -10200,16 +10223,229 @@
   // Event handlers
   // ====================================================================
 
+  // Ticks or unticks a task, from wherever in the page that is asked
+  // for. The notice waits until the tick is kept, as a delete's does.
   async function onToggle(itemId) {
     var path = "/items/" + itemId + "/toggle";
+    var fields = { change_id: newItemId() };
     var ua = getItemUpdatedAt(itemId);
-    var opts = { method: "PATCH" };
-    if (ua !== undefined) {
-      opts.headers = { "Content-Type": "application/json" };
-      opts.body = JSON.stringify({ updated_at: ua });
-    }
-    var outcome = await sendOrQueue(path, opts);
+    if (ua !== undefined) fields.updated_at = ua;
+    var tick = tickFrom(itemId);
+    var step = {};
+    var outcome = await sendOrQueue(
+      path,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(fields),
+      },
+      step,
+    );
     if (outcome === "sent") await refreshCurrentList();
+    if (tick && (outcome === "sent" || outcome === "queued")) {
+      sayTicked(tick, step);
+    }
+  }
+
+  // --- The notice of a tick ---
+  //
+  // Worded as the desktop's status line is (gui/completion_report.py):
+  //
+  //   Done: "check snooze" — moved to the finished tasks
+
+  // A longer name is cut short, as the desktop cuts it.
+  var TICK_NAME_LIMIT = 40;
+
+  function shortName(name) {
+    var words = name.split(/\s+/).filter(Boolean).join(" ");
+    if (words.length <= TICK_NAME_LIMIT) return words;
+    return words.slice(0, TICK_NAME_LIMIT - 1).trimEnd() + "\u2026";
+  }
+
+  // A task the page shows, and its list: one of the chosen list, or one
+  // that the search found in another. null for a task it does not show.
+  function knownTask(itemId) {
+    var item = cachedItems.find(function (it) {
+      return it.id === itemId;
+    });
+    if (item) {
+      var list = cachedLists.find(function (one) {
+        return one.id === currentListId;
+      });
+      return {
+        item: item,
+        listId: currentListId,
+        listName: list ? list.name : "",
+      };
+    }
+    return foundTasks[itemId] || null;
+  }
+
+  // The tasks of the list view in their order, and those above one of
+  // them; null while another view is shown, or the task has no row.
+  // Not read from the rows on screen: while a press lasts they are not
+  // drawn again (redrawHeld), and a tick is made at the end of one.
+  function rowsAbove(itemId) {
+    if (shownView() !== "home" || viewMode !== "list") return null;
+    var all = [];
+    tasksInOrder(cachedItems).forEach(function (task) {
+      [task.item].concat(task.subtasks).forEach(function (item) {
+        all.push(item.id);
+      });
+    });
+    var at = all.indexOf(itemId);
+    return at === -1 ? null : { all: all, above: all.slice(0, at) };
+  }
+
+  // Whether a row went past another. Rows that came or went meanwhile,
+  // by a change made elsewhere, do not count.
+  function rowMoved(then, now) {
+    if (!then || !now) return false;
+    var aboveThen = then.above.filter(function (id) {
+      return now.all.indexOf(id) !== -1;
+    });
+    var aboveNow = now.above.filter(function (id) {
+      return then.all.indexOf(id) !== -1;
+    });
+    return (
+      aboveThen.length !== aboveNow.length ||
+      aboveThen.some(function (id) {
+        return aboveNow.indexOf(id) === -1;
+      })
+    );
+  }
+
+  // A tick that is about to be made: what it makes of the task, and
+  // where the task is before it. null for a task the page does not show.
+  function tickFrom(itemId) {
+    var known = knownTask(itemId);
+    if (!known) return null;
+    return {
+      id: itemId,
+      name: '"' + shortName(known.item.reminder) + '"',
+      done: !known.item.complete,
+      listId: known.listId,
+      listName: known.listName,
+      column: known.item.board_column,
+      rows: rowsAbove(itemId),
+      movedTo: null,
+    };
+  }
+
+  // The tick a move to a column makes: into the last column a task is
+  // done, and out of it no longer. null for a move that does neither.
+  function tickByMove(itemId, column) {
+    var tick = tickFrom(itemId);
+    var columns = columnsFor(itemId);
+    var last = columns[columns.length - 1];
+    if (!tick || last === undefined) return null;
+    if (tick.done ? column !== last : tick.column !== last || column === last) {
+      return null;
+    }
+    tick.movedTo = column;
+    return tick;
+  }
+
+  // Where a ticked task went, as the page now shows it: the column it
+  // was moved to; its list, where that is not the one shown; the column
+  // it is in now, on the board; in the list view the finished or the
+  // open tasks, when its row moved. Otherwise nothing is said.
+  function placeOfTick(tick) {
+    if (tick.movedTo !== null) return 'moved to "' + tick.movedTo + '"';
+    if (tick.listId !== currentListId) {
+      return 'in "' + shortName(tick.listName) + '"';
+    }
+    var known = knownTask(tick.id);
+    // A repeating task whose next date has come is open again.
+    if (!known || known.item.complete !== tick.done) return "";
+    if (shownView() !== "home") return "";
+    if (viewMode === "board") {
+      // A subtask stands under its task and is in no column.
+      var column = known.item.board_column;
+      if (known.item.parent_id || column === tick.column) return "";
+      return 'moved to "' + column + '"';
+    }
+    if (!rowMoved(tick.rows, rowsAbove(tick.id))) return "";
+    return tick.done
+      ? "moved to the finished tasks"
+      : "moved back to the open tasks";
+  }
+
+  // The notice of the latest tick; the next one takes its place.
+  var tickNotice = null;
+
+  function showTickNotice(message, undo) {
+    if (tickNotice) tickNotice.remove();
+    tickNotice = showToast(message, undo);
+  }
+
+  // Says what a tick did and where the task went. With step, what the
+  // tick left in the queue and its id, there is an Undo for it.
+  function sayTicked(tick, step) {
+    var line = (tick.done ? "Done: " : "Not done: ") + tick.name;
+    var place = placeOfTick(tick);
+    if (place) line += " \u2014 " + place;
+    var waits = waitingChanges().some(function (queued) {
+      return QueueRules.itemIdOf(queued.path) === tick.id;
+    });
+    if (waits || !serverConnected) line += " (offline)";
+    showTickNotice(
+      line,
+      step &&
+        function () {
+          undoTick(tick, step);
+        },
+    );
+  }
+
+  // Undo on the notice of a tick: takes back that one tick, whatever
+  // has been done to other tasks since. The task gets back its column,
+  // the time it was done and its count of repeats, which ticking it a
+  // second time would not give it. A task that has itself been changed
+  // since is left as it is, and that is said.
+  async function undoTick(tick, step) {
+    // An edit of it in the task sheet is such a change.
+    if (pendingItemFields[tick.id]) await changesAreKept();
+    await queueRunOver();
+    var known = knownTask(tick.id);
+    var back = Object.assign({}, tick, {
+      done: !tick.done,
+      column: known ? known.item.board_column : tick.column,
+      rows: rowsAbove(tick.id),
+      movedTo: null,
+    });
+    var became = await withQueueLock(async function () {
+      if (QueueRules.changedSince(getOfflineQueue(), tick.id, step.after)) {
+        return "changed";
+      }
+      return step.after && takeBackQueuedStep(step) ? "taken back" : "sent";
+    });
+    if (became === "taken back") {
+      sayTicked(back);
+      return;
+    }
+    var changed = tick.name + " was changed since \u2014 not undone";
+    if (became === "changed") {
+      showTickNotice(changed);
+      return;
+    }
+    try {
+      await serverOnly("/items/" + tick.id + "/undo-tick", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ change_id: step.changeId }),
+      });
+    } catch (e) {
+      if (e.noAnswer) return;
+      if (e.status === 409) showTickNotice(changed);
+      else if (e.status === 404) showTickNotice("Nothing to undo");
+      else showTickNotice(tick.name + " not undone");
+      await refreshCurrentList();
+      return;
+    }
+    await refreshCurrentList();
+    sayTicked(back);
+    fetchUndoState();
   }
 
   // Deletes a task, from wherever in the page that is asked for. The
@@ -10264,20 +10500,25 @@
     return true;
   }
 
-  // Undo of a delete that was queued. While it waits, it is taken out
-  // of the queue, and the changes to the task that it replaced are put
-  // back. Once it has been sent, the server has deleted the task, and
-  // is asked to restore it.
-  async function undoQueuedDelete(step, itemId, name) {
-    // A run that is sending the queue may have the delete on its way to
-    // the server; which of the two applies is known when the run ends.
-    // A run of this copy is waited for here; one of another copy by
-    // the lock, under which the step is taken back.
+  // A run that is sending the queue may have a change on its way to the
+  // server; whether an Undo of it takes it out of the queue or asks the
+  // server is known when the run ends. A run of this copy is waited for
+  // here; one of another copy by the lock, under which the step is
+  // taken back.
+  async function queueRunOver() {
     while (replayRunning) {
       await new Promise(function (resolve) {
         setTimeout(resolve, 100);
       });
     }
+  }
+
+  // Undo of a delete that was queued. While it waits, it is taken out
+  // of the queue, and the changes to the task that it replaced are put
+  // back. Once it has been sent, the server has deleted the task, and
+  // is asked to restore it.
+  async function undoQueuedDelete(step, itemId, name) {
+    await queueRunOver();
     var takenBack = await withQueueLock(async function () {
       return takeBackQueuedStep(step);
     });
@@ -10452,8 +10693,10 @@
   // Toast notifications
   // ====================================================================
 
+  // Shows a notice for a few seconds, with an Undo button where there is
+  // something for it to do, and returns it.
   function showToast(message, undoCallback) {
-    if (!toastContainer) return;
+    if (!toastContainer) return null;
     var toast = document.createElement("div");
     toast.className = "toast";
     toast.textContent = message;
@@ -10476,6 +10719,7 @@
       },
       undoCallback ? 5500 : 3000,
     );
+    return toast;
   }
 
   // ====================================================================

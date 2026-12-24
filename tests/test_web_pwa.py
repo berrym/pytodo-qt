@@ -179,7 +179,7 @@ class TestAppJsOfflineQueue:
         send = js.split("async function sendOrQueue(")[1].split("\n  }\n")[0]
         assert "await queueChange(path, opts, step);" in send
         queue = js.split("async function putThroughQueue(")[1].split("\n  }\n")[0]
-        assert queue.index("enqueueOfflineEdit(path, opts);") < queue.index("await changeSent(")
+        assert queue.index("enqueueOfflineEdit(path, opts,") < queue.index("await changeSent(")
         for body in (send, queue):
             assert "await api(" not in body
             assert "serverFetch(" not in body
@@ -573,7 +573,7 @@ class TestRowEntryAnimation:
         body = self._function("renderItems")
         assert body.count("itemsContainer.appendChild(") == 1
         assert "place(createQueuedAddRow(queued), queued);" in body
-        assert "place(createItemCard(item, items, hasChildren, isCollapsed), item);" in body
+        assert "place(createItemCard(item, items, task.hasSubtasks, task.folded), item);" in body
         assert "place(el, child);" in body
 
     def test_rows_of_another_list_are_all_new(self):
@@ -1932,8 +1932,9 @@ class TestNoticeUndo:
         that is sending the queue is waited for: the delete may be on
         its way."""
         body = self._function("undoQueuedDelete")
+        assert "while (replayRunning) {" in self._function("queueRunOver")
         assert (
-            body.index("while (replayRunning) {")
+            body.index("await queueRunOver();")
             < body.index("takeBackQueuedStep(step)")
             < body.index("await restoreDeletedItem(itemId, name);")
         )
@@ -2140,6 +2141,10 @@ class TestServerNotReached:
         """tests/js/queue_send.test.js, run under Node (#78)."""
         self._node("queue_send.test.js")
 
+    def test_a_tick_says_where_the_task_went_and_can_be_taken_back(self):
+        """tests/js/tick_notice.test.js, run under Node (#132)."""
+        self._node("tick_notice.test.js")
+
     def test_a_task_opens_from_whatever_list_it_is_in(self):
         """tests/js/other_list.test.js, run under Node (#139)."""
         self._node("other_list.test.js")
@@ -2265,12 +2270,13 @@ class TestServerNotReached:
             'serverOnly("/lists", {',
             'serverOnly("/items/" + item.id + "/restore", {',
             'serverOnly("/items/" + itemId + "/restore", { method: "PATCH" })',
+            'serverOnly("/items/" + tick.id + "/undo-tick", {',
         ):
             assert js.count(sent) == 1, sent
         assert js.count('serverOnly("/lists/" + currentListId + "/columns", {') == 3
         assert js.count('"/lists/" + currentListId + "/apply-preset",') == 1
         assert js.count('serverOnly("/lists/" + listId, {') == 2
-        assert js.count("serverOnly(") == 13  # the twelve, and the function
+        assert js.count("serverOnly(") == 14  # the thirteen, and the function
         # No change is sent past it and past the queue: what is left of
         # api() with a method is the preview of a task being typed, a
         # question, which has the deadline of a read.
@@ -2292,7 +2298,7 @@ class TestServerNotReached:
         # caller says that the change failed.
         # (Undo and Redo say nothing of an error of any kind.)
         assert js.count("e.noAnswer = true;") == 1
-        assert js.count("e.noAnswer") == 11
+        assert js.count("e.noAnswer") == 12
         sending = js.split("async function serverOnly(path, opts) {")[1].split("\n  }\n")[0]
         assert "showToast(NO_ANSWER);" in sending
         assert "No answer from the server. What it did will show when it is reached again." in js

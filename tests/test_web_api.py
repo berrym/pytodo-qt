@@ -3983,6 +3983,214 @@ class TestRestoreWithTheDesktopRunning:
         assert stack.count() == 3
 
 
+class TestUndoOfATick:
+    """Undo on the page's notice of a tick (#132) names the tick, and
+    puts the task back as it was before that tick. Ticking it a second
+    time gives it another column or another time of completion."""
+
+    COLUMNS = ("To Do", "Doing", "Review", "Done")
+    STATE = (
+        "complete",
+        "completed_at",
+        "recurrence_count",
+        "due_date",
+        "recurrence_day",
+        "board_column",
+    )
+
+    def _state(self, item) -> dict:
+        return {name: getattr(item, name) for name in self.STATE}
+
+    async def _start(self, desktop: bool = True, **fields):
+        """A client, the undo stack of its window, and the first task of
+        a list with a board, with the fields given to it."""
+        from pytodo_qt.web.api import main_window_key
+
+        db = _make_db_with_data()
+        lst = next(iter(db.lists.values()))
+        lst.board_columns = list(self.COLUMNS)
+        item, other = list(lst.active_items())[:2]
+        item.board_column = "Review"
+        for name, value in fields.items():
+            setattr(item, name, value)
+        window = TestRestoreWithTheDesktopRunning._window(db)
+        client = await _make_client(db)
+        if desktop:
+            client.server.app[main_window_key] = window
+        await client.start_server()
+        return client, window._undo_stack, lst, item, other
+
+    async def _tick(self, client, item, change_id="tick-1", column=None) -> None:
+        body = {"change_id": change_id, **({} if column is None else {"column": column})}
+        action = "toggle" if column is None else "move"
+        resp = await client.patch(f"/api/items/{item.id}/{action}", json=body)
+        assert resp.status == 200
+
+    async def _undo(self, client, item, change_id="tick-1"):
+        resp = await client.patch(f"/api/items/{item.id}/undo-tick", json={"change_id": change_id})
+        return resp.status, await resp.json()
+
+    @pytest.mark.parametrize("latest", [True, False])
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {},
+            {"due_date": date(2099, 1, 5), "recurrence_type": "daily", "recurrence_count": 3},
+            {"complete": True, "completed_at": 1111, "board_column": "Done"},
+        ],
+        ids=["open", "repeating", "done"],
+    )
+    @pytest.mark.asyncio
+    async def test_the_task_is_as_it_was(self, qapp, fields, latest):
+        from pytodo_qt.gui.commands import CompletionCommand
+
+        client, stack, _lst, item, other = await self._start(**fields)
+        before = self._state(item)
+        try:
+            await self._tick(client, item)
+            assert item.complete is not before["complete"]
+            ticked = self._state(item)
+            if not latest:
+                await self._tick(client, other, "tick-2")
+            status, answer = await self._undo(client, item)
+        finally:
+            await client.close()
+        assert status == 200
+        assert answer["complete"] is before["complete"]
+        assert self._state(item) == before
+        if latest:
+            # The tick's own command was undone, and can be redone.
+            assert (stack.count(), stack.index()) == (1, 0)
+        else:
+            # The later tick stands; this Undo is a command of its own.
+            assert other.complete is True
+            assert (stack.count(), stack.index()) == (3, 3)
+            assert isinstance(stack.command(2), CompletionCommand)
+            stack.undo()
+            assert self._state(item) == ticked
+            stack.redo()
+            assert self._state(item) == before
+
+    @pytest.mark.parametrize("latest", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_move_into_the_last_column(self, qapp, latest):
+        client, _stack, _lst, item, other = await self._start()
+        before = self._state(item)
+        try:
+            await self._tick(client, item, column="Done")
+            assert item.complete is True
+            if not latest:
+                await self._tick(client, other, "tick-2")
+            status, _ = await self._undo(client, item)
+        finally:
+            await client.close()
+        assert status == 200
+        assert self._state(item) == before
+
+    @pytest.mark.asyncio
+    async def test_a_move_that_does_not_tick_is_no_tick(self, qapp):
+        client, _stack, _lst, item, _other = await self._start()
+        try:
+            await self._tick(client, item, column="Doing")
+            status, _ = await self._undo(client, item)
+        finally:
+            await client.close()
+        assert status == 404
+        assert item.board_column == "Doing"
+
+    @pytest.mark.asyncio
+    async def test_without_a_window(self):
+        client, _stack, _lst, item, _other = await self._start(desktop=False)
+        before = self._state(item)
+        try:
+            await self._tick(client, item)
+            assert item.complete is True
+            status, _ = await self._undo(client, item)
+        finally:
+            await client.close()
+        assert status == 200
+        assert self._state(item) == before
+
+    @pytest.mark.asyncio
+    async def test_a_task_changed_since_is_left_as_it_is(self, qapp):
+        client, stack, _lst, item, _other = await self._start()
+        try:
+            await self._tick(client, item)
+            item.reminder = "Buy oat milk"
+            item.updated_at += 1
+            status, answer = await self._undo(client, item)
+        finally:
+            await client.close()
+        assert status == 409
+        assert answer["current"]["reminder"] == "Buy oat milk"
+        assert item.complete is True
+        assert stack.count() == 1
+
+    @pytest.mark.asyncio
+    async def test_the_tick_of_somebody_else_is_not_taken_back(self, qapp):
+        client, _stack, _lst, item, _other = await self._start()
+        try:
+            for change_id in ("mine", "theirs", "theirs too"):
+                await self._tick(client, item, change_id)
+            status, _ = await self._undo(client, item, "mine")
+        finally:
+            await client.close()
+        assert status == 409
+        assert item.complete is True
+
+    @pytest.mark.asyncio
+    async def test_a_tick_is_taken_back_once(self, qapp):
+        client, _stack, _lst, item, _other = await self._start()
+        try:
+            await self._tick(client, item)
+            assert (await self._undo(client, item))[0] == 200
+            assert (await self._undo(client, item))[0] == 404
+        finally:
+            await client.close()
+        assert item.complete is False
+
+    @pytest.mark.asyncio
+    async def test_a_tick_taken_back_on_the_desktop_is_not_taken_back_again(self, qapp):
+        client, stack, _lst, item, _other = await self._start()
+        try:
+            await self._tick(client, item)
+            stack.undo()
+            item.updated_at += 1
+            status, _ = await self._undo(client, item)
+        finally:
+            await client.close()
+        assert status == 409
+        assert item.complete is False
+
+    @pytest.mark.asyncio
+    async def test_a_deleted_task_and_one_of_a_private_list(self, qapp):
+        client, _stack, lst, item, other = await self._start()
+        try:
+            for one in (item, other):
+                await self._tick(client, one)
+            item.mark_deleted()
+            assert (await self._undo(client, item))[0] == 409
+            lst.private = True
+            assert (await self._undo(client, item))[0] == 404
+            assert (await self._undo(client, other))[0] == 404
+        finally:
+            await client.close()
+        assert other.complete is True
+
+    @pytest.mark.asyncio
+    async def test_a_request_that_names_no_tick(self, qapp):
+        client, _stack, _lst, item, _other = await self._start()
+        try:
+            await self._tick(client, item)
+            resp = await client.patch(f"/api/items/{item.id}/undo-tick", json={})
+            assert resp.status == 400
+            resp = await client.patch("/api/items/no-id/undo-tick", json={"change_id": "a"})
+            assert resp.status == 400
+        finally:
+            await client.close()
+        assert item.complete is True
+
+
 # ===========================================================================
 # Sort configuration API
 # ===========================================================================
@@ -6513,7 +6721,7 @@ class TestRequestBodies:
     now reads its body in one of two ways, and a body that cannot be
     read, or is no JSON object, is answered 400 with nothing applied."""
 
-    # The sixteen routes that read a body: method, path, and whether a
+    # The seventeen routes that read a body: method, path, and whether a
     # request without a body is served.
     def _routes(self, lst, item, deleted, device_id) -> list[tuple[str, str, bool]]:
         return [
@@ -6525,6 +6733,7 @@ class TestRequestBodies:
             ("PUT", f"/api/items/{item.id}", False),
             ("DELETE", f"/api/items/{item.id}", True),
             ("PATCH", f"/api/items/{item.id}/toggle", True),
+            ("PATCH", f"/api/items/{item.id}/undo-tick", False),
             ("PATCH", f"/api/items/{item.id}/move", False),
             ("PATCH", f"/api/items/{item.id}/parent", False),
             ("PATCH", f"/api/items/{deleted.id}/restore", True),
@@ -6556,7 +6765,7 @@ class TestRequestBodies:
             sum(len(one.items) for one in db.lists.values()),
         )
 
-    def test_the_sixteen_are_every_handler_that_reads_a_body(self):
+    def test_the_seventeen_are_every_handler_that_reads_a_body(self):
         """A handler that reads a body by itself would be outside the rule."""
         import inspect
 
@@ -6564,11 +6773,11 @@ class TestRequestBodies:
 
         source = inspect.getsource(api)
         assert source.count("await request.json()") == 1
-        # Twelve handlers, and _optional_body itself.
-        assert source.count("await _required_body(request)") == 13
+        # Thirteen handlers, and _optional_body itself.
+        assert source.count("await _required_body(request)") == 14
         assert source.count("await _optional_body(request)") == 4
         db, _ws, lst, item, deleted, device_id, _headers = self._setup()
-        assert len(self._routes(lst, item, deleted, device_id)) == 16
+        assert len(self._routes(lst, item, deleted, device_id)) == 17
 
     @pytest.mark.asyncio
     async def test_a_body_that_is_no_json_is_refused_everywhere(self):

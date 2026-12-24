@@ -272,12 +272,17 @@ function page(disk, network, options) {
       // A task deleted in the page.
       "function haptic() {}",
       functionText("onDelete"),
+      functionText("queueRunOver"),
       functionText("sendItemFields"),
       functionText("saveItemFieldForce"),
       // The board: a card picked up to be moved.
       "var moveMode = env.moving || null;",
       "var cachedBoardData = { board_columns: ['To Do', 'Doing', 'Done'] };",
       "function exitMoveMode() { moveMode = null; }",
+      // The tick a move makes, and its notice, are tested in
+      // tick_notice.test.js.
+      "function tickByMove() { return env.ticks || null; }",
+      "function sayTicked(tick, step) { env.toasts.push(tick + ', id ' + step.changeId); }",
       functionText("executeDrop"),
       "var changeFates = {};",
       functionText("changeSent"),
@@ -1615,12 +1620,12 @@ test("an edit that was waiting in the sheet is sent once, however often the shee
 // --- A card moved on the board ---
 
 const MOVE_A = "PATCH /items/" + ITEM_A + "/move";
-const moving = (from) => ({ itemId: ITEM_A, sourceColumn: from });
+const moving = { itemId: ITEM_A };
 
 test("a card dropped on a column is sent through the queue", async () => {
   const disk = device([]);
   const network = server();
-  const made = page(disk, network, { moving: moving("To Do") });
+  const made = page(disk, network, { moving: moving });
   await made.drop("Doing");
   assert.deepEqual(network.received, [MOVE_A]);
   assert.deepEqual(JSON.parse(network.bodies[0]), {
@@ -1638,28 +1643,57 @@ test("without the server the move is kept, and the notice says so", async () => 
   const network = server();
   const made = page(disk, network, {
     connected: false,
-    moving: moving("To Do"),
+    moving: moving,
   });
-  await made.drop("Done");
+  await made.drop("Doing");
   assert.deepEqual(network.received, []);
   assert.equal(disk.queue.length, 1);
   assert.equal(disk.queue[0].waiting, true);
-  assert.deepEqual(made.env.toasts, ['Moved to "Done" (completed) (offline)']);
+  assert.deepEqual(made.env.toasts, ['Moved to "Doing" (offline)']);
   // Drawn again with the card in its new column.
   assert.ok(made.env.draws > 0);
 });
 
-test("a move out of the last column says the task is no longer done", async () => {
-  const made = page(device([]), server(), { moving: moving("Done") });
-  await made.drop("To Do");
-  assert.deepEqual(made.env.toasts, ['Moved to "To Do" (marked incomplete)']);
+test("a drop that ticks the task has the notice of a tick, which knows the change's id", async () => {
+  for (const connected of [true, false]) {
+    const disk = device([]);
+    const network = server();
+    const made = page(disk, network, {
+      connected: connected,
+      moving: moving,
+      ticks: "ticked",
+    });
+    await made.drop("Done");
+    assert.deepEqual(made.env.toasts, ["ticked, id made-1"]);
+    const sent = connected ? network.bodies[0] : disk.queue[0].opts.body;
+    assert.equal(JSON.parse(sent).change_id, "made-1");
+    if (!connected) assert.equal(disk.queue[0].apart, true);
+  }
+});
+
+test("a move that ticks is not merged into the move before it", async () => {
+  const disk = device([]);
+  const made = page(disk, server(), { connected: false, moving: moving });
+  await made.drop("Doing");
+  const second = { apart: true };
+  await made.change(
+    "/items/" + ITEM_A + "/move",
+    { method: "PATCH", body: JSON.stringify({ column: "Done" }) },
+    second,
+  );
+  assert.deepEqual(
+    disk.queue.map((queued) => JSON.parse(queued.opts.body).column),
+    ["Doing", "Done"],
+  );
+  assert.equal(second.before.length, 1);
+  assert.equal(second.after.length, 2);
 });
 
 test("a move the server refuses says the server's reason, and no more", async () => {
   const network = server();
   network.status = 400;
   network.error = "Invalid column name";
-  const made = page(device([]), network, { moving: moving("To Do") });
+  const made = page(device([]), network, { moving: moving, ticks: "ticked" });
   await made.drop("Doing");
   assert.deepEqual(made.env.toasts, ["Invalid column name"]);
 });

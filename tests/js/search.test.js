@@ -390,9 +390,12 @@ test("the server answers with nothing: No results found", async () => {
 test("a task found is known with its list and that list's columns", async () => {
   const made = page();
   await made.search("seeds");
-  assert.deepEqual(made.foundTasks(), {
-    b1: { listId: "bb", columns: ["To Do", "Done"] },
-  });
+  const found = made.foundTasks();
+  assert.deepEqual(Object.keys(found), ["b1"]);
+  assert.equal(found.b1.item.id, "b1");
+  assert.equal(found.b1.listId, "bb");
+  assert.equal(found.b1.listName, "Garden");
+  assert.deepEqual(found.b1.columns, ["To Do", "Done"]);
 });
 
 test("the tasks of a first draw all come in", async () => {
@@ -455,9 +458,8 @@ test("a stored list's columns go with its tasks", async () => {
   const made = page({ away: true, stored: {}, worker: true });
   made.env.workerHas = { bb: TASKS().bb };
   await made.search("seeds");
-  assert.deepEqual(made.foundTasks(), {
-    b1: { listId: "bb", columns: ["Ideas", "Grown"] },
-  });
+  assert.equal(made.foundTasks().b1.listId, "bb");
+  assert.deepEqual(made.foundTasks().b1.columns, ["Ideas", "Grown"]);
 });
 
 // --- A list that is neither answered nor stored ---

@@ -155,6 +155,9 @@
   //     its column. Only when it directly follows: an update either
   //     side of a tick stays where it was made, since a tick on a
   //     repeating task depends on the fields at that moment.
+  //   - A move marked "apart" is not merged, nor is one that follows
+  //     it: a move that ticks or unticks its task has an Undo of its
+  //     own, which takes back that move and not the one before it.
   //   - A delete takes every earlier change to the item with it.
   function withChange(queue, change) {
     var result = queue.slice();
@@ -199,7 +202,9 @@
     if (
       previous === -1 ||
       kindOf(result[previous]) !== kind ||
-      result[previous].sent
+      result[previous].sent ||
+      result[previous].apart ||
+      change.apart
     ) {
       result.push(change);
       return result;
@@ -274,6 +279,20 @@
       changed = true;
     }
     return changed ? result : null;
+  }
+
+  // Whether the queue holds a change to the item that was made after a
+  // step, given the queue as the step left it; without one, whether it
+  // holds any change to the item.
+  function changedSince(queue, itemId, after) {
+    return queue.some(function (queued) {
+      return (
+        itemIdOf(queued.path) === itemId &&
+        !(after || []).some(function (there) {
+          return there.timestamp === queued.timestamp;
+        })
+      );
+    });
   }
 
   // The column the server gives an item that stops being complete: the
@@ -684,6 +703,7 @@
     placedAdds: placedAdds,
     addIdOf: addIdOf,
     changeIdOf: changeIdOf,
+    changedSince: changedSince,
     hasItsId: hasItsId,
     withItsId: withItsId,
     readyToSend: readyToSend,

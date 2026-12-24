@@ -9,6 +9,7 @@ sync LWW resolution works correctly after undo/redo.
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import date, time
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -643,6 +644,8 @@ class CompletionCommand(QUndoCommand):
         self._list_id = list_id
         self._item_ids = list(item_ids)
         self._commands = list(commands)
+        # The id the web page gave the tick; None for one made elsewhere.
+        self.web_change_id: str | None = None
 
     def redo(self) -> None:
         before = self._window._completion_snapshot(self._list_id, self._item_ids)
@@ -655,6 +658,76 @@ class CompletionCommand(QUndoCommand):
         for command in reversed(self._commands):
             command.undo()
         self._window._report_completion(self._list_id, self._item_ids, before, undone=True)
+
+
+@dataclass(frozen=True)
+class CompletionState:
+    """All that a tick or an untick changes in an item."""
+
+    complete: bool
+    completed_at: int | None
+    recurrence_count: int
+    due_date: date | None
+    recurrence_day: int | None
+    board_column: str
+
+    @classmethod
+    def of(cls, item: TodoItem) -> CompletionState:
+        return cls(
+            complete=item.complete,
+            completed_at=item.completed_at,
+            recurrence_count=item.recurrence_count,
+            due_date=item.due_date,
+            recurrence_day=item.recurrence_day,
+            board_column=item.board_column,
+        )
+
+    def put_back(self, item: TodoItem) -> None:
+        item.complete = self.complete
+        item.completed_at = self.completed_at
+        item.recurrence_count = self.recurrence_count
+        item.due_date = self.due_date
+        item.recurrence_day = self.recurrence_day
+        item.board_column = self.board_column
+        item.mark_updated()
+
+
+class TakeBackTickCommand(QUndoCommand):
+    """Take one earlier tick of an item back, leaving later commands in place.
+
+    Ticking the item again is not the same: that gives it a new time of
+    completion, or the first column and not the one it came from.
+    """
+
+    def __init__(
+        self, window: MainWindow, list_id: UUID, item_id: UUID, before_tick: CompletionState
+    ) -> None:
+        super().__init__("Take back tick")
+        self._window = window
+        self._list_id = list_id
+        self._item_id = item_id
+        self._before_tick = before_tick
+        self._ticked: CompletionState | None = None
+
+    def redo(self) -> None:
+        item = self._item()
+        if item is not None:
+            self._ticked = CompletionState.of(item)
+            self._put(self._before_tick, item)
+
+    def undo(self) -> None:
+        item = self._item()
+        if item is not None and self._ticked is not None:
+            self._put(self._ticked, item)
+
+    def _item(self) -> TodoItem | None:
+        todo_list = self._window._database.lists.get(self._list_id)
+        return None if todo_list is None else todo_list.get_item(self._item_id)
+
+    def _put(self, state: CompletionState, item: TodoItem) -> None:
+        state.put_back(item)
+        self._window._save_database()
+        self._window._refresh_ui()
 
 
 class EditRecurrenceCommand(QUndoCommand):

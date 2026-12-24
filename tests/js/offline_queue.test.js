@@ -293,6 +293,30 @@ test("withChange: a move following a move replaces its column", () => {
   });
 });
 
+test("withChange: a move that ticks its task is merged with none, before or after it", () => {
+  const apart = (change) => Object.assign(change, { apart: true });
+  const ticks = rules.withChange(
+    [move(1, ITEM_A, "In Progress", 100)],
+    apart(move(2, ITEM_A, "Done", 100)),
+  );
+  assert.deepEqual(stamps(ticks), [1, 2]);
+  const after = rules.withChange(ticks, move(3, ITEM_A, "Done", 100));
+  assert.deepEqual(stamps(after), [1, 2, 3]);
+  assert.equal(rules.carrierOf(after, after[2]), 3);
+});
+
+test("changedSince: a change to the item that the step did not leave there", () => {
+  const step = [tick(1, ITEM_A), tick(2, ITEM_B)];
+  assert.equal(rules.changedSince(step, ITEM_A, step), false);
+  assert.equal(rules.changedSince([], ITEM_A, step), false);
+  const later = step.concat([move(3, ITEM_A, "Done", 100)]);
+  assert.equal(rules.changedSince(later, ITEM_A, step), true);
+  assert.equal(rules.changedSince(later, ITEM_B, step), false);
+  // The step is not in the queue: any change to the item is a later one.
+  assert.equal(rules.changedSince(step, ITEM_A, undefined), true);
+  assert.equal(rules.changedSince(step, ITEM_C, undefined), false);
+});
+
 test("withChange: a move and a field update are kept apart", () => {
   const queue = rules.withChange(
     [update(1, ITEM_A, { priority: 1, updated_at: 100 })],

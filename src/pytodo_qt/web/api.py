@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import time as _time
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -40,7 +41,20 @@ if TYPE_CHECKING:
     from ..core.config import ConfigManager
     from ..core.models import Database
     from ..core.nlp_parser import EntitySpan
+    from ..gui.commands import CompletionState
     from .device_store import PairedDevice
+
+
+@dataclass(frozen=True)
+class TickOnRecord:
+    """The latest tick of an item made from the page, as its Undo needs it."""
+
+    change_id: str | None
+    before: CompletionState
+    # The item's time of change as the tick left it: with another one,
+    # the item has been changed since.
+    updated_at: int
+
 
 # Typed app keys (shared with server.py, defined here to avoid circular imports)
 database_key: web.AppKey[Database] = web.AppKey("database")
@@ -55,6 +69,7 @@ authenticated_device_key: web.RequestKey[PairedDevice] = web.RequestKey("authent
 ws_device_id_key: web.ResponseKey[str] = web.ResponseKey("device_id")
 main_window_key: web.AppKey[Any] = web.AppKey("main_window")
 analytics_key: web.AppKey[Any] = web.AppKey("analytics")
+ticks_key: web.AppKey[dict[UUID, TickOnRecord]] = web.AppKey("ticks")
 
 
 _SECURITY_HEADERS = {
@@ -353,6 +368,7 @@ def _conflict_response(current_data: dict[str, Any]) -> web.Response:
 
 def setup_routes(app: web.Application) -> None:
     """Register all API routes on the aiohttp application."""
+    app[ticks_key] = {}
     # List endpoints
     app.router.add_get("/api/lists", handle_get_lists)
     app.router.add_get("/api/lists/{list_id}", handle_get_list)
@@ -367,6 +383,7 @@ def setup_routes(app: web.Application) -> None:
     app.router.add_put("/api/items/{item_id}", handle_update_item)
     app.router.add_delete("/api/items/{item_id}", handle_delete_item)
     app.router.add_patch("/api/items/{item_id}/toggle", handle_toggle_item)
+    app.router.add_patch("/api/items/{item_id}/undo-tick", handle_undo_tick)
     app.router.add_patch("/api/items/{item_id}/move", handle_move_item)
     app.router.add_patch("/api/items/{item_id}/parent", handle_set_parent)
     app.router.add_patch("/api/items/{item_id}/restore", handle_restore_item)
@@ -1183,6 +1200,9 @@ async def handle_toggle_item(request: web.Request) -> web.Response:
     ):
         return _conflict_response(_item_to_json(item))
 
+    from ..gui.commands import CompletionState
+
+    before = CompletionState.of(item)
     # On record before the save, which stores it with the item.
     _record_change(db, item_id, change_id)
     window = request.app.get(main_window_key)
@@ -1211,7 +1231,9 @@ async def handle_toggle_item(request: web.Request) -> web.Response:
             cmd = ToggleCompleteCommand(window, lst.id, [(item.id, item.complete)])
         from ..gui.commands import CompletionCommand
 
-        window._undo_stack.push(CompletionCommand(window, lst.id, [item.id], [cmd]))
+        completion = CompletionCommand(window, lst.id, [item.id], [cmd])
+        completion.web_change_id = change_id
+        window._undo_stack.push(completion)
     else:
         item.toggle_complete()
         if lst and lst.board_columns:
@@ -1222,6 +1244,71 @@ async def handle_toggle_item(request: web.Request) -> web.Response:
                 from ..gui.commands import _best_incomplete_column
 
                 item.board_column = _best_incomplete_column(item, lst)
+        _schedule_save_and_refresh(request)
+    _keep_tick(request, item, change_id, before)
+    return web.json_response(_item_to_json(item))
+
+
+def _keep_tick(
+    request: web.Request, item: TodoItem, change_id: str | None, before: CompletionState
+) -> None:
+    """Keep what a tick replaced, for the Undo on the page's notice of it."""
+    request.app[ticks_key][item.id] = TickOnRecord(change_id, before, item.updated_at)
+
+
+async def handle_undo_tick(request: web.Request) -> web.Response:
+    """PATCH /api/items/{item_id}/undo-tick — Take back one tick of an item.
+
+    The request names the tick by the change_id it was made with, so it
+    takes back that tick and no other, whatever has been done to other
+    items since; POST /api/undo takes back the latest command, which may
+    be another client's. An item that has itself changed since, another
+    tick or a delete included, is left as it is, and the answer is 409.
+
+    When the latest command is the tick, that command is undone.
+    Otherwise the item is put back as it was by a command of its own,
+    which leaves the commands made since in place.
+    """
+    db: Database = request.app[database_key]
+    try:
+        item_id = UUID(request.match_info["item_id"])
+    except ValueError:
+        return _error(400, "Invalid item ID")
+
+    body = await _required_body(request)
+    if body is None:
+        return _error(400, "Invalid JSON body")
+    change_id = _change_id(body)
+    if change_id is None:
+        return _error(400, "change_id is required")
+
+    item, lst = _find_item_and_list(db, item_id)
+    if item is None or lst is None:
+        if _is_deleted_item(db, item_id):
+            return _error(409, "Item was deleted")
+        return _error(404, "Item not found")
+
+    ticks = request.app[ticks_key]
+    tick = ticks.get(item_id)
+    if tick is None:
+        return _error(404, "Nothing to undo")
+    if tick.change_id != change_id or tick.updated_at != item.updated_at:
+        return _conflict_response(_item_to_json(item))
+    del ticks[item_id]
+
+    window = request.app.get(main_window_key)
+    if window:
+        from ..gui.commands import CompletionCommand, TakeBackTickCommand
+
+        stack = window._undo_stack
+        latest = stack.command(stack.index() - 1) if stack.canUndo() else None
+        if isinstance(latest, CompletionCommand) and latest.web_change_id == change_id:
+            stack.undo()
+        else:
+            take_back = TakeBackTickCommand(window, lst.id, item_id, tick.before)
+            stack.push(CompletionCommand(window, lst.id, [item_id], [take_back]))
+    else:
+        tick.before.put_back(item)
         _schedule_save_and_refresh(request)
     return web.json_response(_item_to_json(item))
 
@@ -1271,10 +1358,15 @@ async def handle_move_item(request: web.Request) -> web.Response:
             auto_complete = False
         cmd = MoveToColumnCommand(window, lst.id, item.id, old_column, column, auto_complete)
         if auto_complete is not None and auto_complete != item.complete:
-            from ..gui.commands import CompletionCommand
+            from ..gui.commands import CompletionCommand, CompletionState
 
-            cmd = CompletionCommand(window, lst.id, [item.id], [cmd])
-        window._undo_stack.push(cmd)
+            before = CompletionState.of(item)
+            completion = CompletionCommand(window, lst.id, [item.id], [cmd])
+            completion.web_change_id = change_id
+            window._undo_stack.push(completion)
+            _keep_tick(request, item, change_id, before)
+        else:
+            window._undo_stack.push(cmd)
     else:
         item.board_column = column
         item.mark_updated()
