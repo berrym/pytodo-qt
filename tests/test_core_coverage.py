@@ -118,10 +118,10 @@ class TestFormatDueDateCompletedOverdueWithYear:
         assert "Jun" in result
 
     def test_completed_overdue_same_year(self):
-        yesterday = date.today() - timedelta(days=2)
-        result = format_due_date(yesterday, complete=True)
-        # Same year: no year shown
-        assert str(yesterday.year) not in result
+        with patch("pytodo_qt.core.models.date") as mocked:
+            mocked.today.return_value = date(2026, 6, 10)
+            # Same year: no year shown
+            assert format_due_date(date(2026, 6, 8), complete=True) == "Jun 08"
 
 
 class TestComputeNextDueDateWeeklyMultiInterval:
