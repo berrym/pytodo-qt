@@ -772,11 +772,9 @@ class TestMainWindowMarksBackgroundRefreshes:
             window._database.active_list, background=False
         )
 
-    def test_the_minute_tick_refreshes_in_the_background(self, monkeypatch):
-        from pytodo_qt.core import models
-
-        monkeypatch.setattr(models, "advance_all_overdue_recurring", lambda _db: 0)
+    def test_the_minute_tick_refreshes_in_the_background(self):
         window = MagicMock()
+        window._move_repeating_on.return_value = 0
         window._last_known_today = date.today()
         timed = create_todo_item("due at a set time", due_date=date.today())
         timed.due_time = time(23, 59)

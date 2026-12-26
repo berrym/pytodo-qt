@@ -275,6 +275,7 @@ def _deliverer(notifier=None) -> SimpleNamespace:
         _notifier=notifier,
         _notification_manager=MagicMock(),
         _actionable=[],
+        _arriving=[],
         _ACTIONABLE_KEPT=MainWindow._ACTIONABLE_KEPT,
         _OS_BUTTONS=MainWindow._OS_BUTTONS,
         actions=[],
@@ -463,7 +464,7 @@ def test_a_notification_without_a_task_is_delivered_as_before(platform, monkeypa
     """The summary and several reminders in one: no buttons, gone by
     itself."""
     created = []
-    window = SimpleNamespace(_notify=MagicMock(return_value=None))
+    window = SimpleNamespace(_notify=MagicMock(return_value=None), _kept_for_start=None)
 
     def fake_create_task(coroutine):
         created.append(coroutine)

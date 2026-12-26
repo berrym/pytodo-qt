@@ -224,8 +224,8 @@ class TestClosedByItsEndDate:
             recurrence_end_date=clock.now.date(),
             recurrence_count=3,
         )
-        wait = {"daily": 1, "weekly": 7, "minutely": 0}[kind]
-        clock.now = datetime.combine(clock.now.date() + timedelta(days=wait), time(23, 31))
+        wait = {"daily": 1, "weekly": 7, "minutely": 1}[kind]
+        clock.now = datetime.combine(clock.now.date() + timedelta(days=wait), time(0, 31))
         assert advance_overdue_recurring(item)
         assert (item.complete, item.recurrence_count) == (True, 3)
         item.mark_done(False)

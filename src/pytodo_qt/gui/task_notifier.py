@@ -42,6 +42,9 @@ from ..core.reminder_outcomes import OUTCOME_WINDOW, to_ms
 
 logger = Logger(__name__)
 
+# Reminders due together that have a notification each, with its buttons.
+# More than these share one, which has none.
+MAX_SEPARATE = 3
 # Lines shown in a notification that lists several items; the rest are
 # counted in a trailing "+N more".
 _MAX_LINES = 5
@@ -101,8 +104,11 @@ class TaskNotifier(QObject):
         self._clock = clock
         self._last_pruned: date | None = None
 
-    def evaluate(self) -> Evaluation:
+    def evaluate(self, *, leaving: bool = False) -> Evaluation:
         """Deliver every notification due now and record it as fired.
+
+        With ``leaving``, only those of the repeating tasks about to move
+        on to another day: to be called before they are moved.
 
         What the evaluation consumed is recorded before anything is
         delivered, so a failure while delivering cannot cause the same
@@ -127,6 +133,7 @@ class TaskNotifier(QObject):
             self._time_blocks(),
             focus_active=self._focus_active(),
             snoozed=snoozed,
+            leaving=leaving,
         )
         if result.fired:
             self._storage.record_notifications(result.fired)
@@ -134,8 +141,12 @@ class TaskNotifier(QObject):
             self._storage.forget_snoozed_reminders(result.snoozes_done)
         self._prune(now)
 
+        if len(result.reminders) > MAX_SEPARATE:
+            self._deliver(*self.format_reminders(result.reminders), None)
+        else:
+            for reminder in result.reminders:
+                self._deliver(*self.format_reminders((reminder,)), self.target_of(reminder))
         if result.reminders:
-            self._deliver(*self.format_reminders(result.reminders), self.target_of(result))
             self._record_shown(result.reminders, now)
         # The summary, the report of missed items and the evening
         # preview share one notification: a preview due together with
@@ -149,13 +160,10 @@ class TaskNotifier(QObject):
         return result
 
     @staticmethod
-    def target_of(result: Evaluation) -> ReminderTarget | None:
-        """What the buttons of the reminders' notification act on: the
-        task, where it is about one. Several reminders in one
-        notification have no task buttons; a click opens the window."""
-        if len(result.reminders) != 1:
-            return None
-        reminder = result.reminders[0]
+    def target_of(reminder: Reminder) -> ReminderTarget:
+        """What the buttons of a reminder's notification act on. Several
+        reminders in one notification have no task buttons; a click opens
+        the window."""
         return ReminderTarget(
             reminder.item_id,
             reminder.key,

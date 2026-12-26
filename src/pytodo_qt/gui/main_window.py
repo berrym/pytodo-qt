@@ -166,6 +166,9 @@ class MainWindow(QMainWindow):
     _ACTIONABLE_KEPT = 3
     # At most this many buttons on an operating system's notification.
     _OS_BUTTONS = 3
+    # What the first look at the tasks found due while the window was still
+    # being made, until it can be shown; None once it has been.
+    _kept_for_start: list[tuple[str, str, ReminderTarget | None]] | None = None
 
     def __init__(self):
         super().__init__()
@@ -269,6 +272,21 @@ class MainWindow(QMainWindow):
             if style_hints is not None and hasattr(style_hints, "colorSchemeChanged"):
                 style_hints.colorSchemeChanged.connect(self._on_system_theme_changed)
 
+        # Before the data: loading it moves repeating tasks on, and what is
+        # due of those is looked for first. It is shown a little later, by
+        # _look_after_start.
+        self._kept_for_start = []
+        self._task_notifier = TaskNotifier(
+            storage=self._storage,
+            lists=lambda: self._database.lists.values(),
+            settings=self._notification_policy_settings,
+            time_blocks=lambda: self._config_manager.config.time_blocks,
+            time_format=lambda: self._config_manager.config.appearance.time_format,
+            deliver=self._deliver_task_notification,
+            focus_active=self._focus_session_running,
+            parent=self,
+        )
+
         # Load data
         self._load_database()
 
@@ -296,17 +314,6 @@ class MainWindow(QMainWindow):
 
         self._last_known_today = _date_init.today()
 
-        self._task_notifier = TaskNotifier(
-            storage=self._storage,
-            lists=lambda: self._database.lists.values(),
-            settings=self._notification_policy_settings,
-            time_blocks=lambda: self._config_manager.config.time_blocks,
-            time_format=lambda: self._config_manager.config.appearance.time_format,
-            deliver=self._deliver_task_notification,
-            focus_active=self._focus_session_running,
-            parent=self,
-        )
-
         # Once-a-minute housekeeping: task notifications, overdue refresh,
         # recurring-item advance. Single-shot and re-armed on every tick
         # so each one lands just after the wall-clock minute — a reminder
@@ -327,7 +334,7 @@ class MainWindow(QMainWindow):
         # First notification evaluation shortly after launch rather than at
         # the next minute boundary: it delivers the daily summary and any
         # reminders that came due while the app was not running.
-        QTimer.singleShot(2000, self._evaluate_task_notifications)
+        QTimer.singleShot(2000, self._look_after_start)
 
     def _setup_window(self) -> None:
         """Configure the main window."""
@@ -1473,9 +1480,7 @@ class MainWindow(QMainWindow):
 
     def _advance_overdue_recurring(self) -> None:
         """Auto-advance overdue recurring items across all lists."""
-        from ..core.models import advance_all_overdue_recurring
-
-        count = advance_all_overdue_recurring(self._database)
+        count = self._move_repeating_on()
         if count > 0:
             logger.log.info("Auto-advanced %d overdue recurring item(s)", count)
             self._reconcile_board_columns()
@@ -1750,6 +1755,8 @@ class MainWindow(QMainWindow):
         # task's id, and the OS notification's identifier (None for a
         # banner of the overlay).
         self._actionable: list[tuple[str, str | None]] = []
+        # Those being sent at this moment, by the task's id.
+        self._arriving: list[str] = []
 
     def _start_discovery(self) -> None:
         """Start the mDNS discovery service for peer discovery."""
@@ -1957,9 +1964,7 @@ class MainWindow(QMainWindow):
 
             if pull_ok and push_ok:
                 self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
-                from ..core.models import advance_all_overdue_recurring
-
-                advance_all_overdue_recurring(self._database)
+                self._move_repeating_on()
                 self._save_database()
                 self._refresh_ui(background=True)
                 self.status_bar_widget.set_sync_status("success", auto=True)
@@ -2255,9 +2260,7 @@ class MainWindow(QMainWindow):
             self._record_unseen_changes(counts.changed_lists)
             # A new list without items is a change, though no item was merged.
             if counts.anything:
-                from ..core.models import advance_all_overdue_recurring
-
-                advance_all_overdue_recurring(self._database)
+                self._move_repeating_on()
                 self._save_database()
                 self._refresh_ui(background=True)
                 if self._web_server is not None:
@@ -2369,14 +2372,25 @@ class MainWindow(QMainWindow):
         else:
             self.status_bar_widget.show_message(text)
 
+    def _move_repeating_on(self) -> int:
+        """Move every repeating task to the occurrence it should be at, and
+        return how many moved.
+
+        The one way to do it here: what is due of a task that leaves its
+        day is given first. Moved without a look, a task due at 23:58 in
+        an application started at 00:03 would never say so.
+        """
+        from ..core.models import advance_all_overdue_recurring
+
+        self._evaluate_task_notifications(leaving=True)
+        return advance_all_overdue_recurring(self._database)
+
     def _check_timed_overdue(self) -> None:
         """Auto-advance overdue recurring items and refresh UI for timed items."""
         from datetime import date
 
-        from ..core.models import advance_all_overdue_recurring
-
         # Auto-advance overdue recurring items (handles midnight rollover)
-        count = advance_all_overdue_recurring(self._database)
+        count = self._move_repeating_on()
         if count > 0:
             self._reconcile_board_columns()
             self._save_database()
@@ -2417,12 +2431,10 @@ class MainWindow(QMainWindow):
         """Run the once-a-minute housekeeping."""
         self._arm_minute_timer()
 
-        # Before recurring items are advanced: one repeating within the
-        # day moves to its next occurrence as soon as its due time passes,
-        # and evaluated afterward the alert for the occurrence that just
-        # came due would never be seen.
-        self._evaluate_task_notifications()
+        # After repeating tasks are moved on: one repeating by the minute
+        # moves to an occurrence when it comes, and is due from then on.
         self._check_timed_overdue()
+        self._evaluate_task_notifications()
 
         # Refresh status bar PIN (auto-regenerates when expired)
         if self._web_server is not None:
@@ -2432,10 +2444,18 @@ class MainWindow(QMainWindow):
 
         self._check_lan_address()
 
-    def _evaluate_task_notifications(self) -> None:
-        """Deliver any task notifications that are due now."""
+    def _look_after_start(self) -> None:
+        """Show what was found due while loading, then look at all tasks."""
+        kept, self._kept_for_start = self._kept_for_start or [], None
+        for notification in kept:
+            self._deliver_task_notification(*notification)
+        self._evaluate_task_notifications()
+
+    def _evaluate_task_notifications(self, *, leaving: bool = False) -> None:
+        """Deliver any task notifications that are due now; with
+        ``leaving``, only of repeating tasks about to leave their day."""
         try:
-            self._task_notifier.evaluate()
+            self._task_notifier.evaluate(leaving=leaving)
         except Exception:
             logger.log.exception("Task notification evaluation failed")
 
@@ -2463,7 +2483,9 @@ class MainWindow(QMainWindow):
     def _deliver_task_notification(
         self, title: str, body: str, target: ReminderTarget | None = None
     ) -> None:
-        if target is None:
+        if self._kept_for_start is not None:
+            self._kept_for_start.append((title, body, target))
+        elif target is None:
             asyncio.create_task(self._notify(title, body, timeout=10))
         else:
             asyncio.create_task(self._notify_actionable(title, body, target))
@@ -2487,19 +2509,26 @@ class MainWindow(QMainWindow):
         """Deliver a notification about one task, with its buttons.
 
         The notification about the same task given before is taken away,
-        and beyond _ACTIONABLE_KEPT the oldest is.
+        and beyond _ACTIONABLE_KEPT the oldest is. Those on their way to the
+        screen count: several due in one minute are sent at the same time.
         """
         tag = str(target.item_id)
-        await self._withdraw_actionable(tag)
-        while len(tags := self._reminder_tags()) >= self._ACTIONABLE_KEPT:
-            await self._withdraw_actionable(tags[0])
-        await self._show_actionable(
-            tag,
-            title,
-            body,
-            self._actions_for(target),
-            lambda action: self._on_notification_action(action, target),
-        )
+        self._arriving.append(tag)
+        try:
+            await self._withdraw_actionable(tag)
+            while (tags := self._reminder_tags()) and (
+                len(tags) + len(self._arriving) > self._ACTIONABLE_KEPT
+            ):
+                await self._withdraw_actionable(tags[0])
+            await self._show_actionable(
+                tag,
+                title,
+                body,
+                self._actions_for(target),
+                lambda action: self._on_notification_action(action, target),
+            )
+        finally:
+            self._arriving.remove(tag)
 
     def _reminder_tags(self) -> list[str]:
         """The tasks with a notification on screen, oldest first. A device
@@ -5118,9 +5147,7 @@ class MainWindow(QMainWindow):
             counts = self._merge_sync_data_internal(data, fingerprint, peer_name)
             self._record_unseen_changes(counts.changed_lists)
             self._reconcile_board_columns()
-            from ..core.models import advance_all_overdue_recurring
-
-            advance_all_overdue_recurring(self._database)
+            self._move_repeating_on()
             self._save_database()
             self._refresh_ui(background=True)
             self.status_bar_widget.set_sync_status("success")

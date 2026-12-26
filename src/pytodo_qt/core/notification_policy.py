@@ -51,7 +51,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from enum import Enum
 from typing import NamedTuple
@@ -376,6 +376,28 @@ def _eligible_items(lists: Iterable[TodoList]) -> Iterable[TodoItem]:
                 yield item
 
 
+def _leaves_its_day(item: TodoItem, now: datetime) -> bool:
+    """Whether a repeating item is still at an earlier day's occurrence,
+    which it leaves for a later one when the items are moved on. One
+    repeating by the minute stays at each until the next has come, which
+    has an alert of its own."""
+    return (
+        item.is_recurring
+        and item.recurrence_type != "minutely"
+        and item.due_date is not None
+        and item.due_date < now.date()
+    )
+
+
+def _next_by_the_minute(item: TodoItem, anchor: datetime) -> datetime | None:
+    """When an item repeating by the minute comes up after ``anchor``."""
+    if item.recurrence_type != "minutely":
+        return None
+    following = anchor + timedelta(minutes=max(1, item.recurrence_interval))
+    end = item.recurrence_end_date
+    return None if end is not None and following.date() > end else following
+
+
 def evaluate(
     lists: Iterable[TodoList],
     settings: PolicySettings,
@@ -385,8 +407,14 @@ def evaluate(
     *,
     focus_active: bool = False,
     snoozed: Mapping[tuple[str, str, str], datetime] | None = None,
+    leaving: bool = False,
 ) -> Evaluation:
     """Work out which notifications are due at ``now``.
+
+    With ``leaving``, only those of the repeating items about to move on
+    from an earlier day's occurrence: asked before they are moved, so that
+    an alert from just before midnight is not lost. The summary, the
+    preview and the snoozes are left to the evaluation after it.
 
     ``fired`` is the set of keys already recorded. The returned
     ``Evaluation.fired`` lists the keys this evaluation consumed; they
@@ -405,6 +433,9 @@ def evaluate(
     """
     if not settings.enabled:
         return Evaluation()
+    if leaving:
+        settings = replace(settings, summary_enabled=False, preview_enabled=False)
+        snoozed = None
 
     quiet = in_quiet_hours(now.time(), settings)
     # The summary and the report of missed items wait.
@@ -434,6 +465,8 @@ def evaluate(
 
     for item in _eligible_items(lists):
         assert item.due_date is not None  # narrowed by _eligible_items
+        if leaving and not _leaves_its_day(item, now):
+            continue
         if item.due_date == day:
             due_today += 1
         elif item.due_date < day:
@@ -502,6 +535,13 @@ def evaluate(
             continue
 
         # The anchor has passed.
+        following = _next_by_the_minute(item, anchor)
+        if (
+            following is not None
+            and now < following < day_end
+            and (next_up is None or following < next_up.at)
+        ):
+            next_up = replace(timed, at=following)
         age = now - anchor
         if age > STALE_AFTER and anchor < day_start:
             # An earlier day's item: it is simply overdue, and the

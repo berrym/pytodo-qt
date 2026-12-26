@@ -19,10 +19,10 @@ from pytodo_qt.gui.widgets.stopwatch import StopwatchState
 
 
 class TestMinuteTick:
-    def test_notifications_are_evaluated_before_recurring_items_advance(self):
-        """An overdue recurring item moves to its next occurrence in
-        _check_timed_overdue. Evaluating notifications after that would
-        miss the alert for the occurrence that just came due."""
+    def test_notifications_are_evaluated_once_repeating_tasks_have_moved_on(self):
+        """A task repeating by the minute moves to an occurrence when it
+        comes, in _check_timed_overdue. Evaluated before that, its alert
+        would be a minute late (#193)."""
         window = MagicMock()
         calls: list[str] = []
         window._evaluate_task_notifications.side_effect = lambda: calls.append("notify")
@@ -31,7 +31,7 @@ class TestMinuteTick:
 
         MainWindow._on_minute_tick(window)
 
-        assert calls == ["notify", "advance", "lan"]
+        assert calls == ["advance", "notify", "lan"]
 
     def test_tick_re_arms_the_timer(self):
         window = MagicMock()
@@ -85,7 +85,7 @@ class TestEvaluateTaskNotifications:
         window = MagicMock()
         window._task_notifier.evaluate.side_effect = RuntimeError("storage unavailable")
         MainWindow._evaluate_task_notifications(window)
-        window._task_notifier.evaluate.assert_called_once_with()
+        window._task_notifier.evaluate.assert_called_once_with(leaving=False)
 
 
 class TestNotificationPolicySettings:
