@@ -1,5 +1,7 @@
 """Tests for pytodo_qt.core.nlp_parser.
 
+Modified 2026-12-25 to cover Unicode integer-token validation.
+
 Pure Python tests — no Qt dependency required.
 All date-dependent tests use the ``today`` parameter for deterministic results.
 """
@@ -4456,3 +4458,78 @@ class TestRepeatsUntilAMonthAndDay:
         r = parse(f"water plants daily until {written}", today=WINTER)
         assert (r.recurrence_end_date, r.due_date) == (None, WINTER)
         assert r.reminder == f"water plants until {written}"
+
+
+class TestUnicodeNumericTokens:
+    """Digit-like characters outside decimal numbers stay in task names."""
+
+    @pytest.mark.parametrize("symbol", ["²", "①", "₃", "⁴", "⑨", "𝟚²"])
+    def test_non_decimal_digit_tokens_are_kept(self, symbol: str) -> None:
+        text = f"chapter {symbol}"
+        result = parse(text, today=TODAY)
+        assert result.reminder == text
+        assert result.due_date is None
+        assert result.due_time is None
+        assert result.spans == []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "① call bob",
+            "water at ² pm",
+            "read chapter 1²",
+            "work ~²pom",
+            "work ~①p",
+            "work ~3²pom",
+            "work ~𝟚²pom",
+            "work 1²h",
+            "meeting at ²:30",
+            "meeting at 3:³⁰",
+            "meeting ①pm",
+            "call in ① days",
+            "water every ² days",
+        ],
+    )
+    def test_non_decimal_digits_do_not_interrupt_parsing(self, text: str) -> None:
+        result = parse(text, today=TODAY)
+        assert result.reminder == text
+        assert result.due_date is None
+        assert result.due_time is None
+        assert result.pomodoro_estimate is None
+        assert result.estimated_minutes is None
+        assert result.recurrence_type is None
+
+    def test_decimal_pomodoro_prefix_keeps_its_numeric_meaning(self) -> None:
+        result = parse("work ~٣pom", today=TODAY)
+        assert result.reminder == "work"
+        assert result.pomodoro_estimate == 3
+
+    @pytest.mark.parametrize("symbol", ["²", "①", "₃"])
+    def test_an_unrelated_schedule_and_tag_are_still_read(self, symbol: str) -> None:
+        result = parse(f"chapter {symbol} tomorrow #home", today=TODAY)
+        assert result.reminder == f"chapter {symbol}"
+        assert result.due_date == TODAY + timedelta(days=1)
+        assert result.tags == ["@home"]
+
+    @pytest.mark.parametrize("written", ["3", "٣", "３", "𝟛"])
+    def test_decimal_digits_keep_their_numeric_meaning(self, written: str) -> None:
+        result = parse(f"call bob in {written} days", today=TODAY)
+        assert result.reminder == "call bob"
+        assert result.due_date == TODAY + timedelta(days=3)
+
+    @pytest.mark.parametrize("written", ["²pm", "①:30"])
+    def test_non_decimal_clock_text_beside_a_valid_date_stays_a_name(self, written: str) -> None:
+        result = parse(f"task {written} tomorrow", today=TODAY)
+        assert result.reminder == f"task {written}"
+        assert result.due_date == TODAY + timedelta(days=1)
+        assert result.due_time is None
+
+    @pytest.mark.parametrize(("written", "ascii_clock"), [("٣pm", "3pm"), ("２:３０", "2:30")])
+    def test_decimal_clock_digits_match_ascii(self, written: str, ascii_clock: str) -> None:
+        result = parse(f"meeting at {written}", today=TODAY)
+        control = parse(f"meeting at {ascii_clock}", today=TODAY)
+        assert (result.reminder, result.due_date, result.due_time) == (
+            control.reminder,
+            control.due_date,
+            control.due_time,
+        )
