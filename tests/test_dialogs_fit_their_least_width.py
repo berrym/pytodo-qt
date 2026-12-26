@@ -35,20 +35,20 @@ class TestSettings:
     def _nothing_is_saved(self, monkeypatch):
         monkeypatch.setattr("pytodo_qt.core.config.ConfigManager.save", lambda self: None)
 
-    def test_every_tab_fits_the_least_width(self, qtbot):
+    def test_every_page_fits_the_least_width(self, qtbot):
         from pytodo_qt.gui.dialogs.settings import SettingsDialog
 
         dialog = _shown_at_least_width(qtbot, SettingsDialog())
         assert dialog.width() == dialog.minimumWidth()
-        for index in range(dialog.tabs.count()):
-            dialog.tabs.setCurrentIndex(index)
+        for index in range(dialog.sections.count()):
+            dialog.sections.set_current(index)
             _settle()
-            area = dialog.tabs.currentWidget()
+            area = dialog.sections.page(index)
             assert isinstance(area, QScrollArea)
             page = area.widget()
             assert page is not None
             needed = max(page.minimumSizeHint().width(), page.minimumWidth())
-            assert needed <= area.viewport().width(), dialog.tabs.tabText(index)
+            assert needed <= area.viewport().width(), dialog.sections.name(index)
 
 
 class TestMobileAccess:

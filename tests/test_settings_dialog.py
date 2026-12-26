@@ -354,8 +354,7 @@ class TestNotificationsTab:
         assert order[summary + 2] is dialog._notif_timed_group
 
     def _notifications_page(self, dialog):
-        names = [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())]
-        return dialog.tabs.widget(names.index("Notifications"))
+        return dialog.sections.page(_SECTIONS.index("Notifications"))
 
     def test_tab_scrolls_rather_than_squeezing_its_rows(self, dialog):
         page = self._notifications_page(dialog)
@@ -505,7 +504,7 @@ class TestNotificationsTab:
         assert dialog._notification_settings_shown() == self.CHANGED
 
 
-_TABS = [
+_SECTIONS = [
     "General",
     "Network",
     "Security",
@@ -535,27 +534,27 @@ class TestNoTabSqueezesItsRows:
 
     @staticmethod
     def _page(dialog, name: str):
-        names = [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())]
-        index = names.index(name)
-        dialog.tabs.setCurrentIndex(index)
+        index = _SECTIONS.index(name)
+        dialog.sections.set_current(index)
         for _ in range(6):
             QApplication.processEvents()
-        return dialog.tabs.widget(index)
+        return dialog.sections.page(index)
 
     @staticmethod
     def _inputs(page):
         kinds = (QAbstractSpinBox, QCheckBox, QComboBox, QLineEdit, QSlider, QAbstractButton)
         return [widget for widget in page.findChildren(kinds) if widget.isVisible()]
 
-    def test_the_tabs_are_the_ones_checked(self, dialog):
-        assert [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())] == _TABS
+    def test_the_sections_are_the_ones_checked(self, dialog):
+        sections = dialog.sections
+        assert [sections.name(i) for i in range(sections.count())] == _SECTIONS
 
     def test_the_dialog_can_be_shorter_than_its_tallest_page(self, shown):
         """What the scroll areas are there for."""
-        tallest = max(shown.tabs.widget(i).widget().sizeHint().height() for i in range(len(_TABS)))
-        assert shown.height() < tallest
+        pages = [shown.sections.page(i).widget() for i in range(len(_SECTIONS))]
+        assert shown.height() < max(page.sizeHint().height() for page in pages)
 
-    @pytest.mark.parametrize("name", _TABS)
+    @pytest.mark.parametrize("name", _SECTIONS)
     def test_the_page_sits_in_a_scroll_area(self, dialog, name):
         page = self._page(dialog, name)
         assert isinstance(page, QScrollArea)
@@ -563,7 +562,7 @@ class TestNoTabSqueezesItsRows:
         assert page.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         assert page.accessibleName()
 
-    @pytest.mark.parametrize("name", _TABS)
+    @pytest.mark.parametrize("name", _SECTIONS)
     def test_no_two_controls_overlap(self, shown, name):
         page = self._page(shown, name).widget()
         placed = [
@@ -580,7 +579,7 @@ class TestNoTabSqueezesItsRows:
         ]
         assert overlapping == []
 
-    @pytest.mark.parametrize("name", _TABS)
+    @pytest.mark.parametrize("name", _SECTIONS)
     def test_a_field_has_the_height_it_asks_for(self, shown, name):
         """Before a scroll area scrolls, the layout inside it shrinks its
         rows to the least each can have. The page is kept at its full
@@ -590,7 +589,7 @@ class TestNoTabSqueezesItsRows:
             if box.isVisible():
                 assert box.height() >= box.sizeHint().height()
 
-    @pytest.mark.parametrize("name", _TABS)
+    @pytest.mark.parametrize("name", _SECTIONS)
     def test_the_page_has_its_full_height(self, shown, name):
         page = self._page(shown, name).widget()
         assert page.height() >= page.sizeHint().height()
@@ -622,12 +621,12 @@ class TestNotesHaveOneStyle:
             if "palette(placeholder-text)" in label.styleSheet()
         ]
 
-    def test_the_notes_are_found_on_six_tabs(self, dialog):
+    def test_the_notes_are_found_on_six_pages(self, dialog):
         pages = set()
         for label in self._muted_labels(dialog):
-            for index in range(dialog.tabs.count()):
-                if dialog.tabs.widget(index).isAncestorOf(label):
-                    pages.add(dialog.tabs.tabText(index))
+            for index, name in enumerate(_SECTIONS):
+                if dialog.sections.page(index).isAncestorOf(label):
+                    pages.add(name)
         assert pages == {"Security", "Sync", "Appearance", "Time Blocks", "Notifications", "Web UI"}
 
     def test_every_note_has_the_one_style(self, dialog):

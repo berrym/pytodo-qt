@@ -255,9 +255,9 @@ class TestNoWidgetShowsSmallerText:
         from pytodo_qt.gui.dialogs.settings import SettingsDialog
 
         dialog = self._shown(qtbot, SettingsDialog(), (760, 700))
-        for index in range(dialog.tabs.count()):
-            dialog.tabs.setCurrentIndex(index)
-            assert _too_small(dialog) == [], dialog.tabs.tabText(index)
+        for index in range(dialog.sections.count()):
+            dialog.sections.set_current(index)
+            assert _too_small(dialog) == [], dialog.sections.name(index)
 
 
 class TestDailyGoalRing:
