@@ -1034,7 +1034,7 @@ class MainWindow(QMainWindow):
         active_list = self._database.active_list
         if active_list is None:
             return
-        item = active_list.items.get(item_id)
+        item = active_list.get_item(item_id)
         if item is None:
             return
         if not self._detail_panel.isVisible():
@@ -1407,7 +1407,7 @@ class MainWindow(QMainWindow):
         if active_list is None:
             self._detail_panel.set_item(None)
             return
-        item = active_list.items.get(item_ids[0])
+        item = active_list.get_item(item_ids[0])
         self._detail_panel.set_item(item, active_list)
 
     def _toggle_view_mode(self) -> None:
@@ -3146,7 +3146,7 @@ class MainWindow(QMainWindow):
         """Where the tasks are before a tick changes them: their rows in
         the list view and their columns on the board."""
         columns: dict[UUID, str] = {}
-        todo_list = self._database.lists.get(list_id)
+        todo_list = self._database.get_list(list_id)
         if todo_list is not None:
             for item_id in item_ids:
                 item = todo_list.get_item(item_id)
@@ -3164,7 +3164,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Say in the status bar which tasks a tick changed and where
         they went; after a tick or a redo, also how to undo it."""
-        todo_list = self._database.lists.get(list_id)
+        todo_list = self._database.get_list(list_id)
         if todo_list is None:
             return
         items = [todo_list.get_item(item_id) for item_id in item_ids]

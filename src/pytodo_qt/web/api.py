@@ -1016,7 +1016,7 @@ async def handle_create_item(request: web.Request) -> web.Response:
     # known, it is added at the top level: that is where the subtasks of
     # a deleted item go (DeleteItemsCommand).
     if item.parent_id is not None:
-        parent = lst.items.get(item.parent_id)
+        parent = lst.get_item(item.parent_id)
         if parent is None or parent.deleted:
             item.parent_id = None
 
@@ -1456,7 +1456,7 @@ async def handle_restore_item(request: web.Request) -> web.Response:
     for lst in db.lists.values():
         if lst.deleted or lst.private:
             continue
-        item = lst.items.get(item_id)
+        item = lst.get_item(item_id)
         if item and item.deleted:
             client_updated_at = body.get("updated_at")
             if (
@@ -1920,7 +1920,7 @@ def _find_item(db: Database, item_id: UUID) -> TodoItem | None:
     for lst in db.lists.values():
         if lst.deleted or lst.private:
             continue
-        item = lst.items.get(item_id)
+        item = lst.get_item(item_id)
         if item and not item.deleted:
             return item
     return None
@@ -1931,7 +1931,7 @@ def _find_item_and_list(db: Database, item_id: UUID) -> tuple[TodoItem | None, T
     for lst in db.lists.values():
         if lst.deleted or lst.private:
             continue
-        item = lst.items.get(item_id)
+        item = lst.get_item(item_id)
         if item and not item.deleted:
             return item, lst
     return None, None
@@ -2235,7 +2235,7 @@ async def handle_calendar_segments(request: web.Request) -> web.Response:
     list_param = request.query.get("list_id")
     if list_param:
         try:
-            only_list = database.lists.get(UUID(list_param))
+            only_list = database.get_list(UUID(list_param))
         except ValueError:
             return _error(400, "Invalid list ID")
         if only_list is None or only_list.deleted or only_list.private:

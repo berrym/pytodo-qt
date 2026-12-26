@@ -367,7 +367,7 @@ class Database:
         """Get the currently active list."""
         if self.active_list_id is None:
             return None
-        return self.lists.get(self.active_list_id)
+        return self.get_list(self.active_list_id)
 
     def set_active_list(self, list_id: UUID) -> bool:
         """Set the active list by ID."""

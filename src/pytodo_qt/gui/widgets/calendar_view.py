@@ -7789,7 +7789,7 @@ class CalendarViewWidget(QWidget):
         self._selected_item_id = item_id
         if self._todo_list is None:
             return
-        item = self._todo_list.items.get(item_id)
+        item = self._todo_list.get_item(item_id)
         if item is None:
             return
         text, ok = QInputDialog.getText(
@@ -7813,7 +7813,7 @@ class CalendarViewWidget(QWidget):
 
         item = None
         if self._todo_list:
-            item = self._todo_list.items.get(item_id)
+            item = self._todo_list.get_item(item_id)
 
         menu = QMenu(self)
 

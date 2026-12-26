@@ -61,10 +61,10 @@ def lists_changed_by(command: QUndoCommand, database: Database) -> list[TodoList
     """
     if isinstance(command, AddListCommand):
         new_list = command._new_list
-        return [database.lists.get(new_list.id, new_list)]
+        return [database.get_list(new_list.id) or new_list]
     list_id = getattr(command, "_list_id", None)
     if list_id is not None:
-        todo_list = database.lists.get(list_id)
+        todo_list = database.get_list(list_id)
         return None if todo_list is None else [todo_list]
     changed: list[TodoList] = []
     for index in range(command.childCount()):
@@ -100,7 +100,7 @@ class AddItemCommand(QUndoCommand):
         self._children = list(children or [])
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         for added in (self._item, *self._children):
@@ -112,7 +112,7 @@ class AddItemCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         for added in (*self._children, self._item):
@@ -148,7 +148,7 @@ class DeleteItemsCommand(QUndoCommand):
         ]
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         deleted_ids = set(self._item_ids)
@@ -169,18 +169,18 @@ class DeleteItemsCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         # Restore orphaned children's parent_id and board_column
         for child_id, old_parent_id, old_board_column in self._orphaned_children:
-            child = todo_list.items.get(child_id)
+            child = todo_list.get_item(child_id)
             if child:
                 child.parent_id = old_parent_id
                 child.board_column = old_board_column
                 child.mark_updated()
         for item_id in self._item_ids:
-            item = todo_list.items.get(item_id)
+            item = todo_list.get_item(item_id)
             if item:
                 item.deleted = False
                 item.mark_updated()
@@ -207,7 +207,7 @@ class ToggleCompleteCommand(QUndoCommand):
         self._old_counts: dict[UUID, int] = {}
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         cols = todo_list.board_columns
@@ -228,7 +228,7 @@ class ToggleCompleteCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         for item_id, old_complete in self._item_states:
@@ -270,7 +270,7 @@ class EditPriorityCommand(QUndoCommand):
         self._new_priority = new_priority
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -281,7 +281,7 @@ class EditPriorityCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -311,7 +311,7 @@ class EditReminderCommand(QUndoCommand):
         self._new_reminder = new_reminder
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -322,7 +322,7 @@ class EditReminderCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -354,7 +354,7 @@ class EditDueDateCommand(QUndoCommand):
         self._old_due_time = old_due_time
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -367,7 +367,7 @@ class EditDueDateCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -399,7 +399,7 @@ class EditDueTimeCommand(QUndoCommand):
         self._new_due_time = new_due_time
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -410,7 +410,7 @@ class EditDueTimeCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -440,7 +440,7 @@ class EditDueTimeEndCommand(QUndoCommand):
         self._new_due_time_end = new_due_time_end
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -451,7 +451,7 @@ class EditDueTimeEndCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -487,7 +487,7 @@ class EditEstimatedMinutesCommand(QUndoCommand):
         self._new_estimated_minutes = new_estimated_minutes
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -498,7 +498,7 @@ class EditEstimatedMinutesCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -528,7 +528,7 @@ class EditTagsCommand(QUndoCommand):
         self._new_tags = list(new_tags)
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -539,7 +539,7 @@ class EditTagsCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -581,7 +581,7 @@ class ToggleCompleteRecurringCommand(QUndoCommand):
         self._old_completed_at: int | None = None
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -603,7 +603,7 @@ class ToggleCompleteRecurringCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -721,7 +721,7 @@ class TakeBackTickCommand(QUndoCommand):
             self._put(self._ticked, item)
 
     def _item(self) -> TodoItem | None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         return None if todo_list is None else todo_list.get_item(self._item_id)
 
     def _put(self, state: CompletionState, item: TodoItem) -> None:
@@ -749,7 +749,7 @@ class EditRecurrenceCommand(QUndoCommand):
         self._new = new_recurrence
 
     def _apply(self, values: tuple[str | None, int, date | None, int | None]) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -830,7 +830,7 @@ class DeleteListCommand(QUndoCommand):
         self._new_active_list_id = new_active_list_id
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         todo_list.mark_deleted()
@@ -842,7 +842,7 @@ class DeleteListCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         todo_list.deleted = False
@@ -871,7 +871,7 @@ class RenameListCommand(QUndoCommand):
         self._new_name = new_name
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         todo_list.name = self._new_name
@@ -880,7 +880,7 @@ class RenameListCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         todo_list.name = self._old_name
@@ -908,7 +908,7 @@ class ReparentCommand(QUndoCommand):
         self._new_parent_id = new_parent_id
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -919,7 +919,7 @@ class ReparentCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -954,7 +954,7 @@ class EditTimeSpentCommand(QUndoCommand):
         self._new_pomodoro_count = old_pomodoro_count + (1 if increment_pomodoro else 0)
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -966,7 +966,7 @@ class EditTimeSpentCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -988,7 +988,7 @@ class TogglePrivateCommand(QUndoCommand):
         self._was_private = was_private
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         todo_list.private = not self._was_private
@@ -1001,7 +1001,7 @@ class TogglePrivateCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         todo_list.private = self._was_private
@@ -1038,7 +1038,7 @@ class MoveToColumnCommand(QUndoCommand):
         self._old_count = 0
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -1056,7 +1056,7 @@ class MoveToColumnCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -1083,7 +1083,7 @@ class AddColumnCommand(QUndoCommand):
         self._column_name = column_name
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         if self._column_name not in todo_list.board_columns:
@@ -1097,7 +1097,7 @@ class AddColumnCommand(QUndoCommand):
             self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         if self._column_name in todo_list.board_columns:
@@ -1120,7 +1120,7 @@ class ApplyLayoutPresetCommand(QUndoCommand):
         self._old_wip_limits: dict[str, int] = {}
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
 
@@ -1174,7 +1174,7 @@ class ApplyLayoutPresetCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
 
@@ -1208,7 +1208,7 @@ class RemoveColumnCommand(QUndoCommand):
         self._displaced_items: list[UUID] = []
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         if self._column_name in todo_list.board_columns:
@@ -1226,7 +1226,7 @@ class RemoveColumnCommand(QUndoCommand):
             self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         todo_list.board_columns.insert(self._index, self._column_name)
@@ -1258,7 +1258,7 @@ class RenameColumnCommand(QUndoCommand):
         self._rename(self._new_name, self._old_name)
 
     def _rename(self, from_name: str, to_name: str) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         try:
@@ -1293,7 +1293,7 @@ class SetWipLimitCommand(QUndoCommand):
         self._new_limit = new_limit
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         todo_list.set_wip_limit(self._column_name, self._new_limit)
@@ -1302,7 +1302,7 @@ class SetWipLimitCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         todo_list.set_wip_limit(self._column_name, self._old_limit)
@@ -1322,7 +1322,7 @@ class ReorderColumnsCommand(QUndoCommand):
         self._old_columns: list[str] = []
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         self._old_columns = list(todo_list.board_columns)
@@ -1332,7 +1332,7 @@ class ReorderColumnsCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         todo_list.board_columns = list(self._old_columns)
@@ -1365,10 +1365,10 @@ class RestoreItemCommand(QUndoCommand):
         self._put_back: list[UUID] = []
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
-        item = todo_list.items.get(self._item_id)
+        item = todo_list.get_item(self._item_id)
         if not item:
             return
         item.deleted = False
@@ -1380,7 +1380,7 @@ class RestoreItemCommand(QUndoCommand):
         }
         self._put_back.clear()
         for child_id in self._subtasks:
-            child = todo_list.items.get(child_id)
+            child = todo_list.get_item(child_id)
             if child is None or child.deleted or child.parent_id is not None:
                 continue
             if child_id in parents:
@@ -1393,15 +1393,15 @@ class RestoreItemCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
-        item = todo_list.items.get(self._item_id)
+        item = todo_list.get_item(self._item_id)
         if not item:
             return
         # As the delete left them: at the top level.
         for child_id in self._put_back:
-            child = todo_list.items.get(child_id)
+            child = todo_list.get_item(child_id)
             if child is not None and child.parent_id == self._item_id:
                 child.parent_id = None
                 child.mark_updated()
@@ -1474,10 +1474,10 @@ class WebUpdateItemCommand(QUndoCommand):
             setattr(item, name, deepcopy(value))
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
-        item = todo_list.items.get(self._item_id)
+        item = todo_list.get_item(self._item_id)
         if not item:
             return
         self._old_snapshot = self._snapshot(item)
@@ -1490,10 +1490,10 @@ class WebUpdateItemCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
-        item = todo_list.items.get(self._item_id)
+        item = todo_list.get_item(self._item_id)
         if not item:
             return
         self._restore(item, self._old_snapshot)
@@ -1522,7 +1522,7 @@ class SetFieldCommand(QUndoCommand):
         self._old_value: object = None
 
     def redo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
@@ -1534,7 +1534,7 @@ class SetFieldCommand(QUndoCommand):
         self._window._refresh_ui()
 
     def undo(self) -> None:
-        todo_list = self._window._database.lists.get(self._list_id)
+        todo_list = self._window._database.get_list(self._list_id)
         if not todo_list:
             return
         item = todo_list.get_item(self._item_id)
