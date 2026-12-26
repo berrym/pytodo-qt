@@ -271,7 +271,14 @@ Appearance Options:
   -t, --theme {light,dark,system}
   --scale {100,110,125,150,175,200}
                            size of the whole interface in percent, for this start
+
+Log Options:
+  --debug-log              write every line of detail to the log file, for this start
 ```
+
+### Log
+
+The log is `~/.local/state/pytodo-qt/pytodo-qt.log` on every platform, with up to four older files beside it (`pytodo-qt.log.1` is the newest of them). Each holds 2 MB, so the log never takes more than 10 MB. Routine detail is left out of the file, except for the lines that led up to an error; `--debug-log` writes all of it. A terminal shows every line.
 
 ## Configuration
 

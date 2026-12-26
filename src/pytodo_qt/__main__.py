@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import QApplication
 from qasync import QEventLoop
 
 from .core import interface_scale, settings
-from .core.logger import Logger
+from .core.logger import Logger, log_file
 
 logger = Logger(__name__)
 
@@ -376,6 +376,12 @@ def main():
     )
 
     arg_parser.add_argument(
+        "--debug-log",
+        action="store_true",
+        help="write every line of detail to the log file, for this start",
+    )
+
+    arg_parser.add_argument(
         "--self-test",
         action="store_true",
         help=argparse.SUPPRESS,
@@ -401,6 +407,9 @@ def main():
             sys.exit(1)
         print("self-test OK")
         sys.exit(0)
+
+    if args.debug_log:
+        log_file().write_everything()
 
     # Apply command-line overrides to config
     if args.server is not None:
@@ -470,6 +479,10 @@ def main():
         if _result == "quit":
             sys.exit(0)
 
+    # Full log files are moved by the holder of the lock alone, and no
+    # longer once it is let go: a new copy may have it by then.
+    log_file().start_moving()
+    app.aboutToQuit.connect(log_file().stop_moving)
     app.aboutToQuit.connect(instance_lock.release)
 
     # Set up async event loop with qasync

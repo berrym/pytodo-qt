@@ -14,6 +14,8 @@ from rich.console import Console
 from rich.logging import RichHandler
 from rich.theme import Theme
 
+from .log_file import LogFileHandler
+
 if TYPE_CHECKING:
     pass
 
@@ -57,16 +59,17 @@ def _xdg_state_log_file() -> Path:
 
 # Configure root logger once
 _configured = False
+_log_file: LogFileHandler | None = None
 
 
 def _configure_logging() -> None:
     """Configure the logging system."""
-    global _configured
+    global _configured, _log_file
     if _configured:
         return
 
-    log_file = _xdg_state_log_file()
-    log_file.parent.mkdir(parents=True, exist_ok=True)
+    path = _xdg_state_log_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
 
     # Rich handler for console
     rich_handler = RichHandler(
@@ -80,8 +83,7 @@ def _configure_logging() -> None:
     rich_handler.setLevel(logging.DEBUG)
 
     # File handler for persistent logs
-    file_handler = logging.FileHandler(log_file, mode="a", encoding="utf-8")
-    file_handler.setLevel(logging.DEBUG)
+    file_handler = LogFileHandler(path)
     file_handler.setFormatter(
         logging.Formatter(
             "%(asctime)s [%(name)s] %(levelname)s: %(message)s",
@@ -95,7 +97,15 @@ def _configure_logging() -> None:
     root.addHandler(rich_handler)
     root.addHandler(file_handler)
 
+    _log_file = file_handler
     _configured = True
+
+
+def log_file() -> LogFileHandler:
+    """The handler that writes the log on disk."""
+    _configure_logging()
+    assert _log_file is not None
+    return _log_file
 
 
 def get_logger(name: str) -> logging.Logger:
