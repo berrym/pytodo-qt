@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -338,10 +338,10 @@ class DatabaseStorage:
         """Get the database connection, opening if necessary."""
         if self._connection is None:
             self.open()
-        return self._connection  # type: ignore[return-value]
+        return self._connection  # ty: ignore[invalid-explicit-return]
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self) -> Generator[sqlite3.Connection]:
         """Context manager for transactions.
 
         Usage:

@@ -430,7 +430,7 @@ def render_gantt(
     # Expose full labels on the figure so interactive embedders (like the
     # Export Charts dialog's preview canvas) can show tooltips with the
     # untruncated text when the user hovers over a y-row.
-    fig._gantt_full_labels = list(full_labels)  # type: ignore[attr-defined]
+    fig._gantt_full_labels = list(full_labels)
 
     # ------------------------------------------------------------------
     # Draw bars — Q5 lifecycle visualization with two-zone deviation

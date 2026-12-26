@@ -1156,14 +1156,10 @@ class AnalyticsService:
             )
 
         # Cycle time in minutes: (completed_at − created_at) / 60_000
-        cycle_minutes = cast(
-            pd.Series,
-            (
-                cast(pd.Series, with_ts["completed_at"]).astype("int64")
-                - cast(pd.Series, with_ts["created_at"]).astype("int64")
-            )
-            / 60_000,
-        )
+        cycle_minutes = (
+            cast(pd.Series, with_ts["completed_at"]).astype("int64")
+            - cast(pd.Series, with_ts["created_at"]).astype("int64")
+        ) / 60_000
         # Negative cycle times (clock skew, manual edits) are excluded
         # rather than reported as misleading negative durations.
         cycle_minutes = cast(pd.Series, cycle_minutes[cycle_minutes >= 0])
@@ -1181,7 +1177,7 @@ class AnalyticsService:
             unknown_count=unknown_count,
             mean_minutes=float(cast(float, cycle_minutes.mean())),
             median_minutes=float(cast(float, cycle_minutes.median())),
-            p90_minutes=float(cast(float, cycle_minutes.quantile(0.9))),
+            p90_minutes=float(cycle_minutes.quantile(0.9)),
         )
 
     def reminder_outcomes(self, now: datetime | None = None) -> ReminderOutcomes:

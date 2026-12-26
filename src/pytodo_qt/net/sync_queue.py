@@ -264,7 +264,7 @@ class SyncQueue(QObject):
     async def execute(self, operation: SyncOperation) -> SyncResult:
         """Enqueue operation and await its result."""
         future: asyncio.Future[SyncResult] = asyncio.get_running_loop().create_future()
-        operation._future = future  # type: ignore[attr-defined]
+        operation._future = future  # ty: ignore[missing-attribute]
         await self._queue.put(operation)
         return await future
 

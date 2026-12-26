@@ -99,7 +99,10 @@ from .widgets import (
 )
 
 if TYPE_CHECKING:
+    from socket import socket
+
     from desktop_notifier import DesktopNotifier
+    from PyQt6.QtCore import QSocketNotifier
 
 
 logger = Logger(__name__)
@@ -169,6 +172,10 @@ class MainWindow(QMainWindow):
     # What the first look at the tasks found due while the window was still
     # being made, until it can be shown; None once it has been.
     _kept_for_start: list[tuple[str, str, ReminderTarget | None]] | None = None
+    # What brings the window to the front when the application is started
+    # a second time, held here for as long as the window is there.
+    _activation_notifier: QSocketNotifier | None = None
+    _activation_sockets: tuple[socket, socket] | None = None
 
     def __init__(self):
         super().__init__()
@@ -2777,7 +2784,7 @@ class MainWindow(QMainWindow):
         if isinstance(w, KanbanBoardWidget):
             return w
         if isinstance(w, CalendarViewWidget):
-            return w  # type: ignore[return-value]
+            return w  # ty: ignore[invalid-explicit-return]
         return self.todo_table
 
     def _resolve_active_list_if_unset(self) -> None:

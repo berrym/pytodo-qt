@@ -1234,7 +1234,7 @@ class _CalendarTableView(QTableView):
         mime = event.mimeData()
         if mime is None or not mime.hasFormat("application/x-pytodo-item-id"):
             return
-        item_id_str = bytes(mime.data("application/x-pytodo-item-id")).decode()  # type: ignore[arg-type]
+        item_id_str = bytes(mime.data("application/x-pytodo-item-id")).decode()
         index = self.indexAt(event.position().toPoint())
         if not index.isValid():
             return
@@ -1355,9 +1355,9 @@ class _TimelineTasksWidget(QWidget):
 
         scene = self._plot.scene()
         assert scene is not None
-        scene.sigMouseClicked.connect(self._on_plot_clicked)  # type: ignore[attr-defined]
+        scene.sigMouseClicked.connect(self._on_plot_clicked)  # ty: ignore[missing-attribute]
         self._hover_proxy = pg.SignalProxy(
-            scene.sigMouseMoved,  # type: ignore[attr-defined]
+            scene.sigMouseMoved,  # ty: ignore[missing-attribute]
             rateLimit=30,
             slot=self._on_mouse_moved,
         )
@@ -1828,8 +1828,8 @@ class _TimelineTasksWidget(QWidget):
                 date_ticks.append((float(i), label))
         bottom_axis.setTicks([date_ticks])
 
-        plot.setXRange(-0.5, total_days + 0.5, padding=0)  # type: ignore[call-arg]
-        plot.setYRange(-0.8, n - 0.2, padding=0.02)  # type: ignore[call-arg]
+        plot.setXRange(-0.5, total_days + 0.5, padding=0)  # ty: ignore[parameter-already-assigned]
+        plot.setYRange(-0.8, n - 0.2, padding=0.02)  # ty: ignore[parameter-already-assigned]
 
         self._build_legend()
 
@@ -2063,7 +2063,7 @@ class _TimelineDailyWidget(QWidget):
         scene = self._plot.scene()
         assert scene is not None
         self._hover_proxy = pg.SignalProxy(
-            scene.sigMouseMoved,  # type: ignore[attr-defined]
+            scene.sigMouseMoved,  # ty: ignore[missing-attribute]
             rateLimit=30,
             slot=self._on_mouse_moved,
         )
@@ -2372,9 +2372,9 @@ class _TimelineDailyWidget(QWidget):
         bottom_axis.setTextPen(self._col_text)
         bottom_axis.setPen(pg.mkPen(self._col_border))
 
-        plot.setXRange(-0.5, 6.5, padding=0)  # type: ignore[call-arg]
+        plot.setXRange(-0.5, 6.5, padding=0)  # ty: ignore[parameter-already-assigned]
         max_y = max(float((pom_mins + sw_mins).max()), 1)
-        plot.setYRange(0, max_y * 1.15, padding=0)  # type: ignore[call-arg]
+        plot.setYRange(0, max_y * 1.15, padding=0)  # ty: ignore[parameter-already-assigned]
 
     def _build_legend(self) -> None:
         c = self._colors
@@ -2480,7 +2480,7 @@ class _TimelineProductivityWidget(QWidget):
         scene = self._plot.scene()
         assert scene is not None
         self._hover_proxy = pg.SignalProxy(
-            scene.sigMouseMoved,  # type: ignore[attr-defined]
+            scene.sigMouseMoved,  # ty: ignore[missing-attribute]
             rateLimit=30,
             slot=self._on_mouse_moved,
         )
@@ -2669,7 +2669,7 @@ class _TimelineProductivityWidget(QWidget):
 
         # _block_pom_bars is non-empty only after rebuild() ran _ensure_plot.
         assert self._plot is not None
-        self._plot.setXRange(0, max_minutes * 1.75, padding=0)  # type: ignore[call-arg]
+        self._plot.setXRange(0, max_minutes * 1.75, padding=0)  # ty: ignore[parameter-already-assigned]
 
     def rebuild(self) -> None:
         import pyqtgraph as pg
@@ -2757,8 +2757,8 @@ class _TimelineProductivityWidget(QWidget):
         bottom_axis.setPen(pg.mkPen(self._col_border))
         bottom_axis.setLabel(QCoreApplication.translate("CalendarViewWidget", "Minutes"))
 
-        plot.setXRange(0, max_minutes * 1.75, padding=0)  # type: ignore[call-arg]
-        plot.setYRange(-0.7, n - 0.3, padding=0.02)  # type: ignore[call-arg]
+        plot.setXRange(0, max_minutes * 1.75, padding=0)  # ty: ignore[parameter-already-assigned]
+        plot.setYRange(-0.7, n - 0.3, padding=0.02)  # ty: ignore[parameter-already-assigned]
 
         self._build_legend()
 
@@ -2876,7 +2876,7 @@ class _TimelineAccuracyWidget(QWidget):
         scene = self._plot.scene()
         assert scene is not None
         self._hover_proxy = pg.SignalProxy(
-            scene.sigMouseMoved,  # type: ignore[attr-defined]
+            scene.sigMouseMoved,  # ty: ignore[missing-attribute]
             rateLimit=30,
             slot=self._on_mouse_moved,
         )
@@ -3129,8 +3129,8 @@ class _TimelineAccuracyWidget(QWidget):
         plot.addItem(self._ref_line)
 
         max_val = max(float(estimated.max()), float(actual.max()), 10)
-        plot.setXRange(0, max_val * 1.1, padding=0)  # type: ignore[call-arg]
-        plot.setYRange(0, max_val * 1.1, padding=0)  # type: ignore[call-arg]
+        plot.setXRange(0, max_val * 1.1, padding=0)  # ty: ignore[parameter-already-assigned]
+        plot.setYRange(0, max_val * 1.1, padding=0)  # ty: ignore[parameter-already-assigned]
 
     def _build_legend(self) -> None:
         c = self._colors
@@ -3346,8 +3346,8 @@ class _TimelineTimingWidget(QWidget):
         bottom_axis.setPen(pg.mkPen(self._col_border))
         bottom_axis.setLabel(_tr("CalendarViewWidget", "Tasks"))
 
-        plot.setXRange(0, max_count * 1.2, padding=0)  # type: ignore[call-arg]
-        plot.setYRange(-0.7, len(rows) - 0.3, padding=0.02)  # type: ignore[call-arg]
+        plot.setXRange(0, max_count * 1.2, padding=0)  # ty: ignore[parameter-already-assigned]
+        plot.setYRange(-0.7, len(rows) - 0.3, padding=0.02)  # ty: ignore[parameter-already-assigned]
 
         if timing.unknown_count > 0:
             self._note_label.setStyleSheet(
@@ -3370,8 +3370,8 @@ class _TimelineTimingWidget(QWidget):
         text = pg.TextItem(message, color=self._col_muted, anchor=(0.5, 0.5))
         text.setPos(0.5, 0.5)
         self._plot.addItem(text)
-        self._plot.setXRange(0, 1, padding=0)  # type: ignore[call-arg]
-        self._plot.setYRange(0, 1, padding=0)  # type: ignore[call-arg]
+        self._plot.setXRange(0, 1, padding=0)  # ty: ignore[parameter-already-assigned]
+        self._plot.setYRange(0, 1, padding=0)  # ty: ignore[parameter-already-assigned]
 
     def _set_title(self, text: str) -> None:
         """Update the title while preserving the trailing ⓘ link."""
@@ -4829,7 +4829,7 @@ class _WeekTableView(QTableView):
             if _bar is not None:
                 _bar.valueChanged.connect(
                     self._hover_add_btn.hide_smoothly,
-                    Qt.ConnectionType.QueuedConnection,  # type: ignore[call-arg]
+                    Qt.ConnectionType.QueuedConnection,
                 )
 
     def _on_hover_add_clicked(self) -> None:
@@ -5580,7 +5580,7 @@ class _WeekTableView(QTableView):
         mime = event.mimeData()
         if mime is None or not mime.hasFormat("application/x-pytodo-item-id"):
             return
-        item_id_str = bytes(mime.data("application/x-pytodo-item-id")).decode()  # type: ignore[arg-type]
+        item_id_str = bytes(mime.data("application/x-pytodo-item-id")).decode()
         index = self.indexAt(event.position().toPoint())
         if not index.isValid():
             return
@@ -5811,7 +5811,7 @@ class _UnscheduledPanel(QFrame):
         mime = a0.mimeData()
         if mime is None or not mime.hasFormat("application/x-pytodo-item-id"):
             return
-        item_id_str = bytes(mime.data("application/x-pytodo-item-id")).decode()  # type: ignore[arg-type]
+        item_id_str = bytes(mime.data("application/x-pytodo-item-id")).decode()
         try:
             item_id = UUID(item_id_str)
         except ValueError:
@@ -6785,7 +6785,7 @@ class _AgendaView(QWidget):
             a0.ignore()
             return
         try:
-            item_id_str = bytes(mime.data("application/x-pytodo-item-id")).decode()  # type: ignore[arg-type]
+            item_id_str = bytes(mime.data("application/x-pytodo-item-id")).decode()
             item_id = UUID(item_id_str)
         except ValueError, UnicodeDecodeError:
             a0.ignore()
@@ -7773,7 +7773,7 @@ class CalendarViewWidget(QWidget):
         self._week_delegate.set_selected(item_id)
         self._day_delegate.set_selected(item_id)
         self._timeline_tasks_widget.set_selected(item_id)
-        self._cal_table.viewport().update()  # type: ignore[union-attr]
+        self._cal_table.viewport().update()  # ty: ignore[missing-union-attribute]
         # Both inner tables of each pinned container must repaint so
         # the selection highlight appears regardless of whether the
         # selected task is an all-day bar or an hour-grid bar.

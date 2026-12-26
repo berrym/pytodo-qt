@@ -49,8 +49,16 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
-      - name: Type check with basedpyright
-        run: uv run --no-sync basedpyright src/
+      - name: Type check for Linux
+        run: uv run --no-sync ty check --python-platform linux
+
+      - name: Type check for macOS
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync ty check --python-platform darwin
+
+      - name: Type check for Windows
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync ty check --python-platform win32
 
   test:
     runs-on: ${{ matrix.os }}

@@ -14,11 +14,17 @@ pytodo_qt = ["*.png", "*.qss"]
 "pytodo_qt.web.static" = ["*.html", "*.css", "*.js", "*.json", "*.png"]
 "pytodo_qt.core.intents" = ["*.yaml"]
 
-[tool.basedpyright]
-typeCheckingMode = "standard"
-pythonVersion = "3.14"
-reportMissingImports = "warning"
-reportMissingTypeStubs = false
+# The Python version is read from requires-python. A warning fails the
+# check, as an error does.
+[tool.ty.src]
+include = ["src"]
+
+[tool.ty.analysis]
+# Only "ty: ignore[rule]" silences a report, and only while it is needed.
+respect-type-ignore-comments = false
+
+[tool.ty.rules]
+unused-ignore-comment = "error"
 
 [tool.ruff]
 target-version = "py314"
@@ -96,7 +102,7 @@ dev = [
     "pytest-asyncio>=0.21",
     "pytest-cov>=4.0",
     "ruff>=0.17.4",
-    "basedpyright>=1.39.8",
+    "ty>=1.5.0",
 ]
 
 [project.urls]
@@ -112,7 +118,7 @@ dev = [
     "pytest-asyncio>=0.21",
     "pytest-cov>=4.0",
     "ruff>=0.17.4",
-    "basedpyright>=1.39.8",
+    "ty>=1.5.0",
 ]
 # Tools the release workflow uses to freeze and package the app. Kept in
 # a group so they are pinned in uv.lock alongside the runtime
