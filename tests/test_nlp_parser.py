@@ -1,7 +1,5 @@
 """Tests for pytodo_qt.core.nlp_parser.
 
-Modified 2026-12-25 to cover Unicode integer-token validation.
-
 Pure Python tests — no Qt dependency required.
 All date-dependent tests use the ``today`` parameter for deterministic results.
 """
@@ -4533,3 +4531,35 @@ class TestUnicodeNumericTokens:
             control.due_date,
             control.due_time,
         )
+
+
+class TestUnicodeNumericDateFallback:
+    """Numeric name characters do not hide or invent a fallback date."""
+
+    @pytest.mark.parametrize(
+        ("text", "reminder", "due", "date_text"),
+        [
+            ("² 2026-04-02", "²", date(2026, 4, 2), "2026-04-02"),
+            ("m² 2026-04-02", "m²", date(2026, 4, 2), "2026-04-02"),
+            ("① 5.4.2027", "①", date(2027, 5, 4), "5.4.2027"),
+            ("chapter ⑫ 2027", "chapter ⑫ 2027", None, None),
+            ("read page ½", "read page ½", None, None),
+        ],
+    )
+    def test_numeric_name_beside_a_date(
+        self, text: str, reminder: str, due: date | None, date_text: str | None
+    ) -> None:
+        result = parse(text, today=date(2026, 3, 18))
+        assert (result.reminder, result.due_date, result.due_time) == (reminder, due, None)
+        if date_text is None:
+            assert result.spans == []
+        else:
+            assert len(result.spans) == 1
+            span = result.spans[0]
+            start = text.index(date_text)
+            assert (span.kind, span.start, span.end) == (
+                EntityKind.DATE,
+                start,
+                start + len(date_text),
+            )
+            assert span.text == text[span.start : span.end] == date_text

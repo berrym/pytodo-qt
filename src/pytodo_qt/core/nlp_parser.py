@@ -2,8 +2,6 @@
 
 Intent-based natural language task input parser.
 
-Modified 2026-12-25 to accept only decimal digits in integer-token guards.
-
 Extracts dates, times, priority, tags, recurrence, pomodoro estimates,
 estimated minutes, work duration, and advance reminders from free-form
 text using:
@@ -3336,7 +3334,12 @@ def _extract_dates_and_times(
                 "PREFER_DATES_FROM": "future",
                 "STRICT_PARSING": False,
             }
-            results = search_dates(text, languages=["en"], settings=settings)
+            # Keep offsets in the original text while preventing numeric name
+            # characters from being normalized into a date or time.
+            readable = "".join(
+                "x" if char.isnumeric() and not char.isdecimal() else char for char in text
+            )
+            results = search_dates(readable, languages=["en"], settings=settings)
             # Two numbers with a colon were for the steps above to read
             # as a clock time. One they left is not a time ("ratio 3:1",
             # "verse 3:16"), and is not to be read as one here.
@@ -3350,13 +3353,9 @@ def _extract_dates_and_times(
             if results:
                 for hit in results:
                     matched_text, dt = hit[0], hit[1]
-                    # The fallback normalizes superscripts to decimal digits. They
-                    # belong to the task name, not a numeric date/time component.
-                    if any(char.isdigit() and not char.isdecimal() for char in matched_text):
-                        continue
                     search_start = 0
                     while True:
-                        pos = text.lower().find(matched_text.lower(), search_start)
+                        pos = readable.lower().find(matched_text.lower(), search_start)
                         if pos == -1:
                             break
                         end_pos = pos + len(matched_text)
