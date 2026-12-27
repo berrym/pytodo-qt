@@ -10,8 +10,7 @@ the window, as the command tests do (tests/test_pomodoro.py).
 from __future__ import annotations
 
 import asyncio
-import time
-from datetime import date
+from datetime import date, datetime, time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -170,14 +169,15 @@ def test_a_task_in_another_list_is_found(tmp_path, qtbot):
 
 def test_snooze_puts_the_reminder_off_for_the_set_minutes(tmp_path, qtbot):
     item = create_todo_item("Call the bank")
+    item.due_date, item.due_time = date(2026, 11, 23), time(14, 30)
     window = _window(tmp_path, item)
-    before = time.time()
-    window._on_notification_action("snooze", _target(item))
+    window._task_notifier._clock = lambda: datetime(2026, 11, 23, 14, 15, 40)
+    window._on_notification_action("snooze", _target(item, "due_now"))
     ((key, (until, _missed)),) = window._storage.get_snoozed_reminders().items()
-    assert key == (str(item.id), "lead", KEY_TIME)
-    # An absolute moment: the press, and the setting's 15 minutes.
-    assert before + 15 * 60 <= until <= time.time() + 15 * 60
-    assert _said(window) == ["Reminder snoozed for 15 min"]
+    assert key == (str(item.id), "due_now", KEY_TIME)
+    # An absolute moment: the minute of the press, and the setting's 15.
+    assert until == datetime(2026, 11, 23, 14, 30).timestamp()
+    assert _said(window) == ["Reminder snoozed until 14:30"]
     # No change to the task, and no undo step.
     assert window._undo_stack.count() == 0
     assert item.complete is False

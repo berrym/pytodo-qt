@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -2739,10 +2738,8 @@ class MainWindow(QMainWindow):
                 self._undo_stack.push(command)
         elif action == "snooze":
             minutes = self._config.notifications.snooze_minutes
-            missed = target.missed if standing is Standing.UNDONE else item.missed_recurrences
-            self._storage.snooze_reminder(target.key, time.time() + minutes * 60, missed)
             self.status_bar_widget.show_message(
-                self.tr("Reminder snoozed for {minutes} min").format(minutes=minutes)
+                self._task_notifier.snooze(target, todo_list, item, minutes)
             )
 
     def _find_item_anywhere(self, item_id: UUID) -> tuple[TodoList, TodoItem] | None:

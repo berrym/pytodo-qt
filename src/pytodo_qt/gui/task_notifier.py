@@ -39,6 +39,7 @@ from ..core.notification_policy import (
     Summary,
     TimedItem,
     evaluate,
+    forecast_snooze,
     standing_of,
 )
 from ..core.reminder_outcomes import OUTCOME_WINDOW, to_ms
@@ -192,6 +193,43 @@ class TaskNotifier(QObject):
         return standing_of(
             item, target.occurrence, target.completions, target.missed, self._time_blocks()
         )
+
+    def snooze(
+        self, target: ReminderTarget, todo_list: TodoList, item: TodoItem, minutes: int
+    ) -> str:
+        """Put the reminder of a notification off, and return what to say:
+        when the task is really reminded of next (#196).
+
+        It comes back with a full minute, as every reminder does.
+        """
+        now = self._clock()
+        undone = self.standing_of(target, item) is Standing.UNDONE
+        snooze = Snooze(
+            now.replace(second=0, microsecond=0) + timedelta(minutes=minutes),
+            target.missed if undone else item.missed_recurrences,
+        )
+        forecast = None
+        if not todo_list.private:
+            forecast = forecast_snooze(
+                item, target.key, snooze, self._settings(), now, self._time_blocks()
+            )
+        if forecast is None:
+            return self.tr("Not snoozed: that reminder no longer applies to the task")
+        if forecast.returns is None and forecast.sooner is None:
+            return self.tr("Not snoozed: quiet hours last longer than the task repeats")
+        self._storage.snooze_reminder(target.key, snooze.until.timestamp(), snooze.missed or 0)
+
+        sooner = "" if forecast.sooner is None else self._time(forecast.sooner)
+        if forecast.returns is None:
+            return self.tr("The task's next alert comes first, at {time}").format(time=sooner)
+        if forecast.quiet:
+            line = self.tr("Reminder snoozed until {time}, when quiet hours end")
+        else:
+            line = self.tr("Reminder snoozed until {time}")
+        line = line.format(time=self._time(forecast.returns))
+        if sooner:
+            line += self.tr(" — the alert at {time} comes first").format(time=sooner)
+        return line
 
     def time_phrase(self, occurrence: datetime) -> str:
         """An earlier occurrence as the status bar names it: "for

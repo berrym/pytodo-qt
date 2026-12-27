@@ -154,7 +154,7 @@ class TestSnooze:
         computer.every(25, at(9, 10))
         computer.run_until(at(9, 10), pressed="snooze")
         computer.run_until(at(9, 34))
-        assert computer.alerts == ["09:10", "09:21"]
+        assert computer.alerts == ["09:10", "09:20"]
         assert computer.given[-1][2] == "Snoozed · was due at 09:10"
 
     def test_not_once_it_is_done(self, computer, clock):

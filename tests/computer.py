@@ -19,7 +19,6 @@ from pytodo_qt.core.config import NotificationConfig, TimeBlockConfig
 from pytodo_qt.core.database import DatabaseStorage
 from pytodo_qt.core.models import Database, TodoItem, create_todo_list
 from pytodo_qt.core.notification_policy import PolicySettings
-from pytodo_qt.gui import main_window as main_window_module
 from pytodo_qt.gui.completion_report import CompletionBefore
 from pytodo_qt.gui.main_window import MainWindow
 from pytodo_qt.gui.task_notifier import ReminderTarget, TaskNotifier
@@ -32,7 +31,7 @@ def at(hour: int, minute: int = 0, second: int = 0, day: int = 0) -> datetime:
 
 
 def set_clock(monkeypatch):
-    """Have the models and the window read ``now`` of what is returned."""
+    """Have the models read ``now`` of what is returned."""
 
     class World:
         now = at(9)
@@ -50,9 +49,6 @@ def set_clock(monkeypatch):
     monkeypatch.setattr(models, "datetime", Clock)
     monkeypatch.setattr(models, "date", Today)
     monkeypatch.setattr(models, "_now_timestamp", lambda: int(World.now.timestamp() * 1000))
-    monkeypatch.setattr(
-        main_window_module, "time", SimpleNamespace(time=lambda: World.now.timestamp())
-    )
     return World
 
 

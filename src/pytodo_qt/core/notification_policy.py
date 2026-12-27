@@ -63,7 +63,9 @@ from .models import (
     TodoItem,
     TodoList,
     has_just_moved_on,
+    occurrence_date,
     occurrences_since,
+    recurrence_day_of,
     went_by_undone,
 )
 
@@ -172,6 +174,19 @@ class Snooze(NamedTuple):
     """The moment it comes back, in the same time as ``now``."""
     missed: int | None
     """``Reminder.missed`` of it; None where that is not known."""
+
+
+class SnoozeForecast(NamedTuple):
+    """What comes of a reminder put off now, if nothing is changed."""
+
+    returns: datetime | None
+    """When it comes back; None where the item's next occurrence is
+    reminded of by then, in its place."""
+    sooner: datetime | None
+    """The item's next reminder, where that comes first. None as well as
+    ``returns`` where quiet hours hold all that is left of the item."""
+    quiet: bool
+    """Whether it comes back later than asked, as quiet hours end."""
 
 
 class Standing(Enum):
@@ -499,6 +514,89 @@ def _snoozed_about(
     if left > 1 or (left == 1 and (item.complete or now >= first)):
         return None
     return replace(timed, at=occurrence)
+
+
+def _after_quiet(moment: datetime, settings: PolicySettings) -> datetime:
+    """When a timed reminder of ``moment`` is given: then, or as the quiet
+    hours that hold it end."""
+    if settings.quiet_allow_timed or not in_quiet_hours(moment.time(), settings):
+        return moment
+    end = datetime.combine(moment.date(), settings.quiet_end)
+    return end if end > moment else end + timedelta(days=1)
+
+
+def _following_reminder(
+    item: TodoItem, anchor: datetime, settings: PolicySettings, lead: bool, due_now: bool
+) -> datetime | None:
+    """When an open item is first reminded of the occurrence after the one
+    of ``anchor``, or None where there is none."""
+    if item.due_date is None or item.recurrence_type is None:
+        return None
+    times, end = item.recurrence_end_count, item.recurrence_end_date
+    if times is not None and item.recurrence_count >= times:
+        return None
+    if item.recurrence_type == "minutely":
+        return _next_by_the_minute(item, anchor) if due_now else None
+    day = occurrence_date(
+        item.due_date, item.recurrence_type, item.recurrence_interval, 1, recurrence_day_of(item)
+    )
+    if end is not None and day > end:
+        return None
+    following = datetime.combine(day, anchor.time())
+    if lead:
+        # The item is not at it before that day begins.
+        return max(
+            datetime.combine(day, time.min), following - timedelta(minutes=settings.lead_minutes)
+        )
+    return following if due_now else None
+
+
+def _ends_by_the_minute(item: TodoItem, start: datetime, moment: datetime) -> bool:
+    """Whether an item repeating by the minute, with an occurrence at
+    ``start``, is closed by its end date at ``moment``: the first
+    occurrence after that date has come."""
+    if item.recurrence_type != "minutely" or item.recurrence_end_date is None:
+        return False
+    step = timedelta(minutes=max(1, item.recurrence_interval))
+    latest = start + step * ((moment - start) // step)
+    return latest.date() > item.recurrence_end_date
+
+
+def forecast_snooze(
+    item: TodoItem,
+    key: FiredKey,
+    snooze: Snooze,
+    settings: PolicySettings,
+    now: datetime,
+    time_blocks: TimeBlockConfig,
+) -> SnoozeForecast | None:
+    """What comes of putting the reminder ``key`` off now, by the rules of
+    ``evaluate``; None where it would not come back: reminders are off, or
+    it is no longer about the item as it is."""
+    timed = _snoozed_about(item, key, snooze.missed, settings, now, time_blocks)
+    anchored = anchor_for(item, time_blocks)
+    if not settings.enabled or timed is None or anchored is None:
+        return None
+    anchor, block = anchored
+    lead, due_now = _kinds_for(item, block, settings)
+    own = following = None
+    if item.complete:
+        pass  # Closed by its end date: nothing more comes.
+    elif timed.at == anchor:
+        own = anchor if due_now and now < anchor else None
+        following = _following_reminder(item, anchor, settings, lead, due_now)
+    else:
+        following = anchor - timedelta(minutes=settings.lead_minutes) if lead else anchor
+    returns = _after_quiet(snooze.until, settings)
+    quiet = returns != snooze.until
+    sooner = None
+    if own is not None and (own := _after_quiet(own, settings)) < returns:
+        sooner = own
+    if following is not None and (given := _after_quiet(following, settings)) <= returns:
+        if given > following and _ends_by_the_minute(item, following, given):
+            given = None
+        return SnoozeForecast(None, sooner or given, False)
+    return SnoozeForecast(returns, sooner, quiet)
 
 
 def evaluate(
