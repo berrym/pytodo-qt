@@ -471,7 +471,7 @@ Right-click card context menu includes "Start Focus Session" (same as table view
 | `Enter` | Select focused card (emit `item_selected`) |
 | `Space` | Toggle completion of focused card |
 | `M` then `Left`/`Right` | Move selected card to adjacent column |
-| `Ctrl+Left` / `Ctrl+Right` | Move selected card to previous/next column |
+| `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | Move focused card to previous/next column (`Ctrl+Left` / `Ctrl+Right` switch the list) |
 | `Delete` / `Backspace` | Delete selected card |
 | `E` | Edit tags on selected card |
 | `F` | Start focus session on selected card |
@@ -479,7 +479,7 @@ Right-click card context menu includes "Start Focus Session" (same as table view
 
 ### Focus Model
 
-The board maintains a focus position as `(column_index, card_index)`. The focused card gets a dotted outline (distinct from selection highlight). Navigation wraps: pressing Down on the last card in a column wraps to the first card, Left on the first column wraps to the last column.
+The board maintains a focus position as `(column_index, card_index)`. The focused card gets a dashed border (the selected card has a solid one), and keeps it when the board is redrawn or the card moves. Navigation wraps: pressing Down on the last card in a column wraps to the first card, Left on the first column wraps to the last column.
 
 ### Keyboard Card Movement
 
@@ -706,7 +706,7 @@ The existing unseen-changes indicator on `ListSelectorWidget` is view-independen
 
 1. Focus model `(column_index, card_index)` on `KanbanBoardWidget`
 2. Arrow key navigation between columns and cards
-3. `Ctrl+Left/Right` to move cards between columns
+3. `Ctrl+Shift+Left/Right` to move cards between columns
 4. `Space` to toggle, `Delete` to delete, `+` to add
 5. Tests: keyboard navigation, card movement
 

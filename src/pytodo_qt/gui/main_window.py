@@ -433,7 +433,8 @@ class MainWindow(QMainWindow):
         self.settings_action.triggered.connect(self._on_settings)
 
         self.exit_action = QAction(self._get_icon("exit.svg"), self.tr("&Quit"), self)
-        self.exit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        # Not StandardKey.Quit: Qt has no key for it on Windows.
+        self.exit_action.setShortcut("Ctrl+Q")
         self.exit_action.setToolTip(self._tip(self.tr("Quit application"), "Ctrl+Q"))
         self.exit_action.triggered.connect(self._quit_application)
 
@@ -573,9 +574,11 @@ class MainWindow(QMainWindow):
         self.pause_focus_action = QAction(
             self._get_icon("pause.svg"), self.tr("&Pause/Resume Focus"), self
         )
-        self.pause_focus_action.setShortcut("Ctrl+Space")
+        # Not Ctrl+Space: that is Spotlight's key on a Mac, and switches the
+        # input method on other systems.
+        self.pause_focus_action.setShortcut("Ctrl+Shift+F")
         self.pause_focus_action.setToolTip(
-            self._tip(self.tr("Pause or resume focus timer"), "Ctrl+Space")
+            self._tip(self.tr("Pause or resume focus timer"), "Ctrl+Shift+F")
         )
         self.pause_focus_action.triggered.connect(self._on_pause_focus)
 

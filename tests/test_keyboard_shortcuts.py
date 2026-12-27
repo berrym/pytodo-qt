@@ -9,6 +9,8 @@ Covers:
 
 from __future__ import annotations
 
+import sys
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import QTableWidget
@@ -65,9 +67,9 @@ class TestShortcutsHelpDialog:
         assert len(_SHORTCUTS) > 0
 
     def test_shortcuts_have_all_fields(self):
-        for category, shortcut, description in _SHORTCUTS:
+        for category, keys, description in _SHORTCUTS:
             assert category, "Category must not be empty"
-            assert shortcut, "Shortcut must not be empty"
+            assert keys, "Shortcut must not be empty"
             assert description, "Description must not be empty"
 
     def test_categories_exist(self):
@@ -78,12 +80,34 @@ class TestShortcutsHelpDialog:
         assert "Edit" in categories
 
     def test_ctrl_f_in_shortcuts(self):
-        shortcuts = {s[1] for s in _SHORTCUTS}
+        shortcuts = {key for s in _SHORTCUTS for key in s.keys}
         assert "Ctrl+F" in shortcuts
 
     def test_f1_in_shortcuts(self):
-        shortcuts = {s[1] for s in _SHORTCUTS}
+        shortcuts = {key for s in _SHORTCUTS for key in s.keys}
         assert "F1" in shortcuts
+
+    def test_keys_are_written_as_the_system_writes_them(self, qtbot):
+        """The help of a Mac said "Ctrl" where the tooltips say "⌘"."""
+        dialog = ShortcutsHelpDialog()
+        qtbot.addWidget(dialog)
+        table = dialog.findChild(QTableWidget)
+        assert table is not None
+        shown: dict[str, str] = {}
+        for row in range(table.rowCount()):
+            keys, action = table.item(row, 1), table.item(row, 2)
+            assert keys is not None and action is not None
+            shown[action.text()] = keys.text()
+
+        def native(key: str | QKeySequence.StandardKey) -> str:
+            return QKeySequence(key).toString(QKeySequence.SequenceFormat.NativeText)
+
+        assert shown["Quit"] == native("Ctrl+Q")
+        assert shown["Quit"] == ("⌘Q" if sys.platform == "darwin" else "Ctrl+Q")
+        assert shown["Undo"] == native(QKeySequence.StandardKey.Undo)
+        assert shown["Redo"] == native(QKeySequence.StandardKey.Redo)
+        assert shown["Cycle through lists"] == f"{native('Ctrl+Left')} or {native('Ctrl+Right')}"
+        assert shown["Switch to list by position"] == f"{native('Ctrl+1')} to {native('Ctrl+9')}"
 
 
 # ===========================================================================
@@ -94,21 +118,10 @@ class TestShortcutsHelpDialog:
 class TestMainWindowKeys:
     """The keys set in the real main window, as launched for the session."""
 
-    # Their keys are the system's own, and differ from one to another.
-    SYSTEM_KEYS = {"undo_action": "Ctrl+Z", "redo_action": "Ctrl+Shift+Z", "exit_action": "Ctrl+Q"}
-
     @staticmethod
     def _help_keys() -> list[str]:
         """The help's keys one by one, spelled as Qt spells them."""
-        keys: list[str] = []
-        for _category, shortcut, _description in _SHORTCUTS:
-            if shortcut == "Ctrl+1..9":
-                keys += [f"Ctrl+{number}" for number in range(1, 10)]
-            elif shortcut == "Ctrl+Left/Right":
-                keys += ["Ctrl+Left", "Ctrl+Right"]
-            else:
-                keys.append(QKeySequence(shortcut).toString())
-        return keys
+        return [QKeySequence(key).toString() for s in _SHORTCUTS for key in s.keys]
 
     def test_no_key_is_set_twice(self, exit_report):
         """Qt runs neither of two that have the same key (#141)."""
@@ -124,16 +137,23 @@ class TestMainWindowKeys:
         assert owners["Ctrl+Shift+W"] == "start_stopwatch_action"
         assert owners["Ctrl+Shift+D"] == "_detail_panel_action"
 
+    def test_quit_has_its_key_where_qt_knows_none(self, exit_report):
+        """The launch has Qt's table for Windows, without a key for Quit
+        (#181)."""
+        owners = {entry["key"]: entry["owner"] for entry in exit_report[1]["keys"]}
+        assert owners["Ctrl+Q"] == "exit_action"
+
+    def test_pausing_a_focus_session_keeps_clear_of_spotlight(self, exit_report):
+        """Cmd+Space is Spotlight's on a Mac (#182)."""
+        owners = {entry["key"]: entry["owner"] for entry in exit_report[1]["keys"]}
+        assert owners["Ctrl+Shift+F"] == "pause_focus_action"
+        assert "Ctrl+Space" not in owners
+
     def test_the_help_lists_every_key_and_no_other(self, exit_report):
-        in_window = {
-            entry["key"]
-            for entry in exit_report[1]["keys"]
-            if entry["owner"] not in self.SYSTEM_KEYS
-        }
+        in_window = {entry["key"] for entry in exit_report[1]["keys"]}
         in_help = self._help_keys()
         assert len(in_help) == len(set(in_help))
-        assert set(self.SYSTEM_KEYS.values()) <= set(in_help)
-        assert set(in_help) - set(self.SYSTEM_KEYS.values()) == in_window
+        assert set(in_help) == in_window
 
     def test_a_tooltip_that_names_a_key_names_the_action_s_own(self, exit_report):
         named = [

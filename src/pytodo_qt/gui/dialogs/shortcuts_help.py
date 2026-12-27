@@ -5,7 +5,10 @@ Dialog displaying all available keyboard shortcuts.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -15,44 +18,58 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
-# Shortcut definitions: (category, shortcut_key, description)
-_SHORTCUTS: list[tuple[str, str, str]] = [
+
+class Shortcut(NamedTuple):
+    """A row of the help.
+
+    A key is written as the main window writes it when setting it, or is
+    one of Qt's standard keys where the system decides which it is.
+    """
+
+    category: str
+    keys: tuple[str | QKeySequence.StandardKey, ...]
+    description: str
+
+
+_SHORTCUTS: list[Shortcut] = [
     # Items
-    ("Items", "+", "Add new todo"),
-    ("Items", "-", "Delete selected todo(s)"),
-    ("Items", "%", "Toggle completion"),
-    ("Items", "Ctrl+Shift+N", "Add subtask"),
-    ("Items", "Ctrl+Shift+T", "Edit tags"),
-    ("Items", "Ctrl+D", "Edit due date"),
-    ("Items", "Ctrl+Shift+R", "Edit recurrence"),
-    ("Items", "Ctrl+T", "Start focus session"),
-    ("Items", "Ctrl+Space", "Pause/resume focus session"),
-    ("Items", "Ctrl+.", "Stop focus session"),
-    ("Items", "Ctrl+Shift+W", "Start stopwatch"),
+    Shortcut("Items", ("+",), "Add new todo"),
+    Shortcut("Items", ("-",), "Delete selected todo(s)"),
+    Shortcut("Items", ("%",), "Toggle completion"),
+    Shortcut("Items", ("Ctrl+Shift+N",), "Add subtask"),
+    Shortcut("Items", ("Ctrl+Shift+T",), "Edit tags"),
+    Shortcut("Items", ("Ctrl+D",), "Edit due date"),
+    Shortcut("Items", ("Ctrl+Shift+R",), "Edit recurrence"),
+    Shortcut("Items", ("Ctrl+T",), "Start focus session"),
+    Shortcut("Items", ("Ctrl+Shift+F",), "Pause/resume focus session"),
+    Shortcut("Items", ("Ctrl+.",), "Stop focus session"),
+    Shortcut("Items", ("Ctrl+Shift+W",), "Start stopwatch"),
     # Lists
-    ("Lists", "Ctrl++", "Add new list"),
-    ("Lists", "Ctrl+-", "Delete current list"),
-    ("Lists", "Ctrl+R", "Rename current list"),
-    ("Lists", "Ctrl+Shift+P", "Toggle list private/shared"),
-    ("Lists", "Ctrl+1..9", "Switch to list by position"),
-    ("Lists", "Ctrl+Left/Right", "Cycle through lists"),
+    Shortcut("Lists", ("Ctrl++",), "Add new list"),
+    Shortcut("Lists", ("Ctrl+-",), "Delete current list"),
+    Shortcut("Lists", ("Ctrl+R",), "Rename current list"),
+    Shortcut("Lists", ("Ctrl+Shift+P",), "Toggle list private/shared"),
+    Shortcut("Lists", tuple(f"Ctrl+{i}" for i in range(1, 10)), "Switch to list by position"),
+    Shortcut("Lists", ("Ctrl+Left", "Ctrl+Right"), "Cycle through lists"),
     # Views
-    ("Views", "Ctrl+Shift+B", "Cycle views (list/board/calendar)"),
-    ("Views", "Ctrl+Shift+D", "Toggle task detail panel"),
+    Shortcut("Views", ("Ctrl+Shift+B",), "Cycle views (list/board/calendar)"),
+    Shortcut("Views", ("Ctrl+Shift+D",), "Toggle task detail panel"),
+    # Board
+    Shortcut("Board", ("Ctrl+Shift+Left", "Ctrl+Shift+Right"), "Move card one column over"),
     # Navigation
-    ("Navigation", "Ctrl+F", "Focus search bar"),
-    ("Navigation", "Escape", "Clear search / unfocus"),
+    Shortcut("Navigation", ("Ctrl+F",), "Focus search bar"),
+    Shortcut("Navigation", ("Escape",), "Clear search / unfocus"),
     # Edit
-    ("Edit", "Ctrl+Z", "Undo"),
-    ("Edit", "Ctrl+Shift+Z", "Redo"),
+    Shortcut("Edit", (QKeySequence.StandardKey.Undo,), "Undo"),
+    Shortcut("Edit", (QKeySequence.StandardKey.Redo,), "Redo"),
     # Sync
-    ("Sync", "F6", "Pull from remote"),
-    ("Sync", "F7", "Push to remote"),
-    ("Sync", "Ctrl+Shift+S", "Sync all trusted devices"),
+    Shortcut("Sync", ("F6",), "Pull from remote"),
+    Shortcut("Sync", ("F7",), "Push to remote"),
+    Shortcut("Sync", ("Ctrl+Shift+S",), "Sync all trusted devices"),
     # Application
-    ("Application", "Ctrl+P", "Print"),
-    ("Application", "Ctrl+Q", "Quit"),
-    ("Application", "F1", "Show this help"),
+    Shortcut("Application", ("Ctrl+P",), "Print"),
+    Shortcut("Application", ("Ctrl+Q",), "Quit"),
+    Shortcut("Application", ("F1",), "Show this help"),
 ]
 
 
@@ -79,16 +96,16 @@ class ShortcutsHelpDialog(QDialog):
         table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
         table.setAlternatingRowColors(True)
 
-        for row, (category, shortcut, description) in enumerate(_SHORTCUTS):
-            cat_item = QTableWidgetItem(self.tr(category))
+        for row, shortcut in enumerate(_SHORTCUTS):
+            cat_item = QTableWidgetItem(self.tr(shortcut.category))
             cat_item.setFlags(cat_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             table.setItem(row, 0, cat_item)
 
-            key_item = QTableWidgetItem(shortcut)
+            key_item = QTableWidgetItem(self._key_text(shortcut))
             key_item.setFlags(key_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             table.setItem(row, 1, key_item)
 
-            desc_item = QTableWidgetItem(self.tr(description))
+            desc_item = QTableWidgetItem(self.tr(shortcut.description))
             desc_item.setFlags(desc_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             table.setItem(row, 2, desc_item)
 
@@ -103,3 +120,13 @@ class ShortcutsHelpDialog(QDialog):
         button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         button_box.rejected.connect(self.reject)
         layout.addWidget(button_box)
+
+    def _key_text(self, shortcut: Shortcut) -> str:
+        """The keys as this system writes them, as in the tooltips."""
+        native = [
+            QKeySequence(key).toString(QKeySequence.SequenceFormat.NativeText)
+            for key in shortcut.keys
+        ]
+        if len(native) > 2:
+            return self.tr("{} to {}").format(native[0], native[-1])
+        return self.tr("{} or {}").format(*native) if len(native) == 2 else native[0]
