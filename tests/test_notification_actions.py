@@ -19,14 +19,14 @@ from unittest.mock import MagicMock
 import pytest
 from PyQt6.QtGui import QUndoStack
 
-from pytodo_qt.core.config import NotificationConfig
+from pytodo_qt.core.config import NotificationConfig, TimeBlockConfig
 from pytodo_qt.core.database import DatabaseStorage
 from pytodo_qt.core.models import Database, create_todo_item, create_todo_list
-from pytodo_qt.core.notification_policy import FiredKey
+from pytodo_qt.core.notification_policy import FiredKey, PolicySettings
 from pytodo_qt.gui import main_window as main_window_module
 from pytodo_qt.gui.completion_report import CompletionBefore
 from pytodo_qt.gui.main_window import MainWindow
-from pytodo_qt.gui.task_notifier import ReminderTarget
+from pytodo_qt.gui.task_notifier import ReminderTarget, TaskNotifier
 from pytodo_qt.gui.widgets.notification_overlay import NotificationManager
 
 KEY_TIME = "2026-11-23T14:30"
@@ -66,6 +66,14 @@ def _window(tmp_path: Path, *items) -> SimpleNamespace:
         _report_completion=MagicMock(),
         tr=lambda text: text,
         list=todo_list,
+    )
+    window._task_notifier = TaskNotifier(
+        storage=storage,
+        lists=lambda: db.lists.values(),
+        settings=PolicySettings,
+        time_blocks=TimeBlockConfig,
+        time_format=lambda: "24h",
+        deliver=MagicMock(),
     )
     for name in ("_find_item_anywhere", "_completion_command", "_on_notification_action"):
         setattr(window, name, getattr(MainWindow, name).__get__(window))
@@ -165,7 +173,7 @@ def test_snooze_puts_the_reminder_off_for_the_set_minutes(tmp_path, qtbot):
     window = _window(tmp_path, item)
     before = time.time()
     window._on_notification_action("snooze", _target(item))
-    ((key, until),) = window._storage.get_snoozed_reminders().items()
+    ((key, (until, _missed)),) = window._storage.get_snoozed_reminders().items()
     assert key == (str(item.id), "lead", KEY_TIME)
     # An absolute moment: the press, and the setting's 15 minutes.
     assert before + 15 * 60 <= until <= time.time() + 15 * 60

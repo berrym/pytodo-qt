@@ -1,8 +1,4 @@
-"""A task that repeats by the minute gives every alert it should (#193).
-
-The models, the policy, the notifier, the storage and the window's own
-methods are the real ones; the clock and the screen are the test's.
-"""
+"""A task that repeats by the minute gives every alert it should (#193)."""
 
 from __future__ import annotations
 
@@ -10,156 +6,23 @@ import ast
 import asyncio
 import inspect
 import textwrap
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from PyQt6.QtGui import QUndoStack
 
-from pytodo_qt.core import models
-from pytodo_qt.core.config import NotificationConfig, TimeBlockConfig
-from pytodo_qt.core.database import DatabaseStorage
 from pytodo_qt.core.models import (
-    Database,
     TodoItem,
     advance_all_overdue_recurring,
-    create_todo_list,
     format_next_occurrence,
 )
 from pytodo_qt.core.notification_policy import FiredKey, PolicySettings
 from pytodo_qt.gui import main_window as main_window_module
-from pytodo_qt.gui.completion_report import CompletionBefore
 from pytodo_qt.gui.main_window import MainWindow
-from pytodo_qt.gui.task_notifier import ReminderTarget, TaskNotifier
+from pytodo_qt.gui.task_notifier import ReminderTarget
 
-DAY = date(2026, 11, 12)
-
-
-def at(hour: int, minute: int = 0, second: int = 0, day: int = 0) -> datetime:
-    return datetime.combine(DAY + timedelta(days=day), time(hour, minute, second))
-
-
-@pytest.fixture
-def clock(monkeypatch):
-    class World:
-        now = at(9)
-
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return World.now
-
-    class Today(date):
-        @classmethod
-        def today(cls):
-            return World.now.date()
-
-    monkeypatch.setattr(models, "datetime", Clock)
-    monkeypatch.setattr(models, "date", Today)
-    monkeypatch.setattr(models, "_now_timestamp", lambda: int(World.now.timestamp() * 1000))
-    monkeypatch.setattr(
-        main_window_module, "time", SimpleNamespace(time=lambda: World.now.timestamp())
-    )
-    return World
-
-
-class Computer:
-    """One computer's application, as far as repeating tasks and their
-    notifications go: a stand-in window with the window's own methods."""
-
-    def __init__(self, clock, path) -> None:
-        self.clock = clock
-        self.list = create_todo_list("Home")
-        database = Database()
-        database.add_list(self.list)
-        database.set_active_list(self.list.id)
-        storage = DatabaseStorage(path)
-        storage.open()
-        self.given: list[tuple[str, str, str, ReminderTarget | None]] = []
-        self.settings = PolicySettings(summary_enabled=False)
-        self.window = SimpleNamespace(
-            _database=database,
-            _storage=storage,
-            _undo_stack=QUndoStack(),
-            _save_database=MagicMock(),
-            _refresh_ui=MagicMock(),
-            _config=SimpleNamespace(notifications=NotificationConfig(snooze_minutes=10)),
-            _shutting_down=False,
-            _kept_for_start=None,
-            status_bar_widget=MagicMock(),
-            _completion_snapshot=MagicMock(return_value=CompletionBefore(rows={}, columns={})),
-            _report_completion=MagicMock(),
-            tr=lambda text: text,
-        )
-        for name in (
-            "_find_item_anywhere",
-            "_completion_command",
-            "_on_notification_action",
-            "_move_repeating_on",
-            "_evaluate_task_notifications",
-            "_look_after_start",
-        ):
-            setattr(self.window, name, getattr(MainWindow, name).__get__(self.window))
-        self.window._task_notifier = TaskNotifier(
-            storage=storage,
-            lists=lambda: database.lists.values(),
-            settings=lambda: self.settings,
-            time_blocks=TimeBlockConfig,
-            time_format=lambda: "24h",
-            deliver=self._give,
-            clock=lambda: clock.now,
-        )
-
-    def _give(self, title: str, body: str, target: ReminderTarget | None) -> None:
-        self.given.append((f"{self.clock.now:%H:%M}", title, body, target))
-
-    def every(self, minutes: int, due: datetime, title: str = "Stretch", **fields) -> TodoItem:
-        long_ago = int(at(0, day=-1).timestamp() * 1000)
-        item = TodoItem(
-            reminder=title,
-            due_date=due.date(),
-            due_time=due.time(),
-            recurrence_type="minutely",
-            recurrence_interval=minutes,
-            created_at=long_ago,
-            updated_at=long_ago,
-            **fields,
-        )
-        self.list.add_item(item)
-        item.updated_at = long_ago
-        return item
-
-    def tick(self) -> list[ReminderTarget]:
-        """What the minute tick does with tasks; the new alerts' targets."""
-        before = len(self.given)
-        self.window._move_repeating_on()
-        self.window._evaluate_task_notifications()
-        return [target for *_, target in self.given[before:] if target is not None]
-
-    def run_until(self, end: datetime, pressed: str = "", after: int = 33) -> None:
-        """Run a minute at a time, and press a button ``after`` seconds
-        after each new alert."""
-        minute = self.clock.now.replace(second=0)
-        while minute <= end:
-            self.clock.now = minute + timedelta(milliseconds=50)
-            targets = self.tick()
-            self.clock.now = minute + timedelta(seconds=after)
-            for target in targets if pressed else []:
-                self.window._on_notification_action(pressed, target)
-            minute += timedelta(minutes=1)
-
-    @property
-    def alerts(self) -> list[str]:
-        return [when for when, *_ in self.given]
-
-
-@pytest.fixture
-def computer(clock, qtbot, tmp_path):
-    made = Computer(clock, tmp_path / "one.db")
-    yield made
-    made.window._storage.close()
-
+from .computer import DAY, Computer, at
 
 EVERY_25 = ["09:10", "09:35", "10:00", "10:25", "10:50"]
 
@@ -360,7 +223,7 @@ class TestStartedLate:
         clock.now = at(0, 3, day=1)
         storage = computer.window._storage
         key = FiredKey(str(other.id), "due_now", at(0, 2, day=1).isoformat(timespec="minutes"))
-        storage.snooze_reminder(key, at(0, 30, day=1).timestamp())
+        storage.snooze_reminder(key, at(0, 30, day=1).timestamp(), 0)
         computer.window._evaluate_task_notifications(leaving=True)
         assert computer.given == []
         assert storage.get_fired_notifications() == set()

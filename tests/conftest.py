@@ -192,6 +192,24 @@ def run(qapp):
     asyncio.set_event_loop(None)
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """The time of day ``computer`` lives in: set its ``now``."""
+    from .computer import set_clock
+
+    return set_clock(monkeypatch)
+
+
+@pytest.fixture
+def computer(clock, qtbot, tmp_path):
+    """One computer's repeating tasks and notifications."""
+    from .computer import Computer
+
+    made = Computer(clock, tmp_path / "one.db")
+    yield made
+    made.window._storage.close()
+
+
 @pytest.fixture(scope="session")
 def exit_report(tmp_path_factory: pytest.TempPathFactory) -> tuple[int, dict, str]:
     """Launch and quit the real application once per test session.

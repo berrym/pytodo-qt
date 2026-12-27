@@ -352,7 +352,7 @@ class TestRecording:
         item = world.add(task())
         world.tick(at(14, 45))
         world.storage.snooze_reminder(
-            (str(item.id), "lead", "2026-11-12T15:00"), at(14, 50).timestamp()
+            (str(item.id), "lead", "2026-11-12T15:00"), at(14, 50).timestamp(), 0
         )
         world.tick(at(14, 50))
         assert len(world.delivered) == 2
@@ -363,7 +363,7 @@ class TestRecording:
         item = world.add(task())
         key = (str(item.id), "lead", "2026-11-12T15:00")
         world.storage.record_notifications([key])
-        world.storage.snooze_reminder(key, at(14, 50).timestamp())
+        world.storage.snooze_reminder(key, at(14, 50).timestamp(), 0)
         world.tick(at(14, 50))
         assert len(world.delivered) == 1
         assert world.rows() == []

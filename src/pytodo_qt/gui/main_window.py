@@ -50,7 +50,7 @@ from ..core.list_sharing import MergeCounts, data_for_device, merge_from_device
 from ..core.logger import Logger
 from ..core.meeting_link import detect_meeting_link
 from ..core.models import Database, Device, PendingSync, TodoItem, TodoList
-from ..core.notification_policy import PolicySettings, settings_from_config
+from ..core.notification_policy import PolicySettings, Standing, settings_from_config
 from ..core.offline_queue import OfflineQueue
 from ..crypto.keyring_storage import get_or_create_identity
 from ..net.client import AsyncClient
@@ -99,6 +99,7 @@ from .widgets import (
 )
 
 if TYPE_CHECKING:
+    from datetime import datetime
     from socket import socket
 
     from desktop_notifier import DesktopNotifier
@@ -2699,6 +2700,10 @@ class MainWindow(QMainWindow):
         ``action`` is "done", "snooze", "join", "open" or "dismiss". A
         task that is gone, done, or no longer the one the notification
         was about is left alone, with a line in the status bar.
+
+        Done and Snooze act on the occurrence the notification is about:
+        a daily task moves on at midnight, with that of the evening before
+        still on the screen (#194, #198).
         """
         if self._shutting_down:
             return
@@ -2718,15 +2723,24 @@ class MainWindow(QMainWindow):
                 self.status_bar_widget.show_message(self.tr("That task has no meeting link now"))
                 return
             QDesktopServices.openUrl(QUrl(link.url))
-        elif item.complete:
+        elif (standing := self._task_notifier.standing_of(target, item)) is Standing.DONE:
             self.status_bar_widget.show_message(self.tr("That task is already done"))
         elif action == "done":
-            command = self._completion_command(todo_list, [item.id])
+            command: QUndoCommand | None
+            if standing is Standing.UNDONE:
+                from .commands import CompletePastOccurrenceCommand
+
+                command = CompletePastOccurrenceCommand(
+                    self, todo_list.id, item.id, target.occurrence
+                )
+            else:
+                command = self._completion_command(todo_list, [item.id])
             if command is not None:
                 self._undo_stack.push(command)
         elif action == "snooze":
             minutes = self._config.notifications.snooze_minutes
-            self._storage.snooze_reminder(target.key, time.time() + minutes * 60)
+            missed = target.missed if standing is Standing.UNDONE else item.missed_recurrences
+            self._storage.snooze_reminder(target.key, time.time() + minutes * 60, missed)
             self.status_bar_widget.show_message(
                 self.tr("Reminder snoozed for {minutes} min").format(minutes=minutes)
             )
@@ -3181,6 +3195,23 @@ class MainWindow(QMainWindow):
         line = fitted_line(
             [Ticked(item.reminder, item.complete) for item in changed],
             self._completion_place(todo_list, changed, before),
+            "" if undone else undo_hint(self._undo_native),
+            self.status_bar_widget.message_fits,
+        )
+        self.status_bar_widget.show_message(line, COMPLETION_MESSAGE_MS)
+
+    def _report_past_completion(
+        self, list_id: UUID, item_id: UUID, occurrence: datetime, *, undone: bool
+    ) -> None:
+        """Say in the status bar that an earlier time of a repeating task
+        was completed, and which; when that is undone, that it is not."""
+        todo_list = self._database.get_list(list_id)
+        item = None if todo_list is None else todo_list.get_item(item_id)
+        if item is None:
+            return
+        line = fitted_line(
+            [Ticked(item.reminder, not undone)],
+            self._task_notifier.time_phrase(occurrence),
             "" if undone else undo_hint(self._undo_native),
             self.status_bar_widget.message_fits,
         )

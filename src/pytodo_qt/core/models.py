@@ -1151,6 +1151,75 @@ def has_just_moved_on(item: TodoItem) -> bool:
     return item.updated_at == int(datetime.combine(item.due_date, time(0, 0)).timestamp() * 1000)
 
 
+def occurrences_since(item: TodoItem, earlier: datetime, at: datetime) -> int:
+    """How many occurrences a recurring item, now at the one of ``at``, is
+    past the one of ``earlier``; 0 where that is not an earlier one of its.
+
+    ``at`` is the item's due time, or the start of its time block.
+    """
+    if item.due_date is None or item.recurrence_type is None or earlier >= at:
+        return 0
+    if item.recurrence_type == "minutely":
+        steps, rest = divmod(at - earlier, timedelta(minutes=max(1, item.recurrence_interval)))
+        return 0 if rest else steps
+    if earlier.time() != at.time():
+        return 0
+    rule = (earlier.date(), item.recurrence_type, item.recurrence_interval)
+    day = recurrence_day_of(item) or item.due_date.day
+    steps = _steps_to(*rule, item.due_date, day)
+    return steps if occurrence_date(*rule, steps, day) == item.due_date else 0
+
+
+def went_by_undone(item: TodoItem, occurrence: datetime, at: datetime, missed: int) -> bool:
+    """Whether a recurring item has left ``occurrence`` without anybody
+    completing it or moving the item by hand.
+
+    ``missed`` is the item's count of missed occurrences while it was at
+    that one, and ``at`` as for ``occurrences_since``. Leaving an
+    occurrence undone adds it to the count, and nothing else does.
+    """
+    left = occurrences_since(item, occurrence, at)
+    since = item.missed_recurrences - missed
+    if not item.complete:
+        return 0 < left == since
+    # Closed by its end date, which leaves it at its last occurrence
+    return (left > 0 or occurrence == at) and since > left and _was_closed_undone(item)
+
+
+def complete_past_occurrence(item: TodoItem, occurrence: datetime) -> None:
+    """Count an occurrence that went by undone as completed, not missed.
+
+    The item stays as it is for the occurrence it is at. Where the
+    completed one was the last, of a number of times or before the end
+    date, the item is complete at that one.
+    """
+    assert item.due_date is not None and item.recurrence_type is not None
+    item.recurrence_count += 1
+    item.missed_recurrences = max(0, item.missed_recurrences - 1)
+    times = item.recurrence_end_count
+    closed_at_it = item.complete and occurrence.date() == item.due_date
+    if item.recurrence_type == "minutely":
+        closed_at_it = closed_at_it and occurrence == _minutely_rule(item)[0]
+    if closed_at_it or (times is not None and item.recurrence_count >= times):
+        interval = max(1, item.recurrence_interval)
+        if item.recurrence_type == "minutely":
+            item.due_time = occurrence.time()
+            until = occurrence + timedelta(minutes=interval)
+        else:
+            day = recurrence_day_of(item) or item.due_date.day
+            monthly = item.recurrence_type in ("monthly", "yearly")
+            item.recurrence_day = day if monthly and occurrence.day < day else None
+            until = _start_of(
+                occurrence_date(occurrence.date(), item.recurrence_type, interval, 1, day)
+            )
+        item.due_date = occurrence.date()
+        item.complete = True
+        # Within the occurrence's own time: later is how an item closed
+        # undone is told (_was_closed_undone).
+        item.completed_at = min(_now_timestamp(), int(until.timestamp() * 1000) - 1)
+    item.mark_updated()
+
+
 def advance_overdue_recurring(item: TodoItem) -> bool:
     """Move a recurring item left open to the occurrence it should be at.
 

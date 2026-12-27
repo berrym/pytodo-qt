@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 from PyQt6.QtCore import QCoreApplication
@@ -86,6 +87,17 @@ def to_finished_tasks() -> str:
 
 def to_open_tasks() -> str:
     return _tr(_CONTEXT, "moved back to the open tasks")
+
+
+def for_time(occurrence: datetime, today: date, clock_time: str) -> str:
+    """Which time of a repeating task was completed, where that is not the
+    one the task is at now; ``clock_time`` is its time of day as shown."""
+    if occurrence.date() == today:
+        return _tr(_CONTEXT, "for {time}").format(time=clock_time)
+    if occurrence.date() == today - timedelta(days=1):
+        return _tr(_CONTEXT, "for yesterday, {time}").format(time=clock_time)
+    day = occurrence.strftime("%b %d")
+    return _tr(_CONTEXT, "for {day}, {time}").format(day=day, time=clock_time)
 
 
 def undo_hint(shortcut: str) -> str:

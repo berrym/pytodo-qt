@@ -25,7 +25,7 @@ from ..core.config import TimeBlockConfig
 from ..core.database import DatabaseStorage
 from ..core.logger import Logger
 from ..core.meeting_link import detect_meeting_link
-from ..core.models import TodoList, _format_time
+from ..core.models import TodoItem, TodoList, _format_time
 from ..core.notification_policy import (
     ComingUp,
     Evaluation,
@@ -34,11 +34,15 @@ from ..core.notification_policy import (
     PolicySettings,
     Preview,
     Reminder,
+    Snooze,
+    Standing,
     Summary,
     TimedItem,
     evaluate,
+    standing_of,
 )
 from ..core.reminder_outcomes import OUTCOME_WINDOW, to_ms
+from .completion_report import for_time
 
 logger = Logger(__name__)
 
@@ -65,11 +69,22 @@ class ReminderTarget:
     Snooze puts it off. ``join`` is whether the task's text held a
     meeting link when the notification was made; Join reads the link
     again when it is pressed.
+
+    ``completions`` and ``missed`` are the counts of a repeating task
+    when it was given. By them the buttons tell whether the occurrence
+    it was about has gone by undone since (#194, #198).
     """
 
     item_id: UUID
     key: FiredKey
     join: bool
+    completions: int = 0
+    missed: int = 0
+
+    @property
+    def occurrence(self) -> datetime:
+        """When the task was due, or its time block began."""
+        return datetime.fromisoformat(self.key.occurrence)
 
 
 class TaskNotifier(QObject):
@@ -122,8 +137,8 @@ class TaskNotifier(QObject):
         # A snooze is kept as an absolute moment; the policy works in
         # the local time of now.
         snoozed = {
-            key: datetime.fromtimestamp(until)
-            for key, until in self._storage.get_snoozed_reminders().items()
+            key: Snooze(datetime.fromtimestamp(until), missed)
+            for key, (until, missed) in self._storage.get_snoozed_reminders().items()
         }
         result = evaluate(
             self._lists(),
@@ -168,7 +183,20 @@ class TaskNotifier(QObject):
             reminder.item_id,
             reminder.key,
             detect_meeting_link(reminder.title) is not None,
+            reminder.completions,
+            reminder.missed,
         )
+
+    def standing_of(self, target: ReminderTarget, item: TodoItem) -> Standing:
+        """What has become of the occurrence a notification is about."""
+        return standing_of(
+            item, target.occurrence, target.completions, target.missed, self._time_blocks()
+        )
+
+    def time_phrase(self, occurrence: datetime) -> str:
+        """An earlier occurrence as the status bar names it: "for
+        yesterday, 23:55"."""
+        return for_time(occurrence, self._clock().date(), self._time(occurrence))
 
     def _record_shown(self, reminders: Iterable[Reminder], now: datetime) -> None:
         """Record the lead reminders just shown, to count what follows them.

@@ -22,6 +22,7 @@ from pytodo_qt.core.notification_policy import (
     Kind,
     PolicySettings,
     Preview,
+    Snooze,
     advance_reminder_for,
     anchor_for,
     effective_preview_time,
@@ -1607,7 +1608,7 @@ class TestSnoozedReminders:
 
     def _snooze(self, item: TodoItem, kind: Kind, until: datetime, due: datetime):
         key = (str(item.id), kind.value, due.isoformat(timespec="minutes"))
-        return {key: until}, FiredKey(*key)
+        return {key: Snooze(until, item.missed_recurrences)}, FiredKey(*key)
 
     def _evaluate(self, items, now, snoozed, settings=None, fired=()):
         return evaluate(
@@ -1753,7 +1754,7 @@ class TestSnoozedReminders:
         result = self._evaluate(
             [item],
             at(14, 40),
-            {lead: at(14, 40), due: at(14, 40)},
+            {lead: Snooze(at(14, 40), 0), due: Snooze(at(14, 40), 0)},
             fired=[FiredKey(*lead), FiredKey(*due)],
         )
         assert len(result.reminders) == 1

@@ -9,14 +9,14 @@ sync LWW resolution works correctly after undo/redo.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
-from datetime import date, time
+from dataclasses import dataclass, replace
+from datetime import date, datetime, time
 from typing import TYPE_CHECKING
 from uuid import UUID
 
 from PyQt6.QtGui import QUndoCommand
 
-from ..core.models import TodoItem, TodoList
+from ..core.models import TodoItem, TodoList, complete_past_occurrence
 
 if TYPE_CHECKING:
     from ..core.models import Database
@@ -618,6 +618,68 @@ class ToggleCompleteRecurringCommand(QUndoCommand):
         item.mark_updated()
         self._window._save_database()
         self._window._refresh_ui()
+
+
+class CompletePastOccurrenceCommand(QUndoCommand):
+    """Complete an occurrence of a repeating item that went by undone.
+
+    For Done on a notification about it (#198): the item has moved on
+    since, and stays open for the occurrence it is at. An undo takes the
+    completion off the counts and puts back what it closed, if anything.
+    The window's status bar says which time was completed.
+    """
+
+    def __init__(
+        self, window: MainWindow, list_id: UUID, item_id: UUID, occurrence: datetime
+    ) -> None:
+        super().__init__("Complete earlier occurrence")
+        self._window = window
+        self._list_id = list_id
+        self._item_id = item_id
+        self._occurrence = occurrence
+        self._before: CompletionState | None = None
+        self._old_due_time: time | None = None
+
+    def _item(self) -> tuple[TodoList, TodoItem] | None:
+        todo_list = self._window._database.get_list(self._list_id)
+        item = None if todo_list is None else todo_list.get_item(self._item_id)
+        return None if todo_list is None or item is None else (todo_list, item)
+
+    def redo(self) -> None:
+        found = self._item()
+        if found is None:
+            return
+        todo_list, item = found
+        before, self._old_due_time = CompletionState.of(item), item.due_time
+        complete_past_occurrence(item, self._occurrence)
+        # What it changed beyond the counts, if it was the last one
+        after = CompletionState.of(item)
+        closed = replace(after, recurrence_count=before.recurrence_count) != before
+        self._before = before if closed else None
+        if closed and todo_list.board_columns:
+            item.board_column = todo_list.board_columns[-1]
+        self._save(undone=False)
+
+    def undo(self) -> None:
+        found = self._item()
+        if found is None:
+            return
+        _, item = found
+        count = max(0, item.recurrence_count - 1)
+        if self._before is not None:
+            self._before.put_back(item)
+            item.due_time = self._old_due_time
+        item.recurrence_count = count
+        item.missed_recurrences += 1
+        item.mark_updated()
+        self._save(undone=True)
+
+    def _save(self, *, undone: bool) -> None:
+        self._window._save_database()
+        self._window._refresh_ui()
+        self._window._report_past_completion(
+            self._list_id, self._item_id, self._occurrence, undone=undone
+        )
 
 
 class CompletionCommand(QUndoCommand):

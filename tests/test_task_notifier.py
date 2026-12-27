@@ -689,7 +689,7 @@ class TestSnoozeAndTargets:
         item = harness.add(make_item("Call the bank", due_date=DAY, due_time=time(15)))
         assert harness.tick(at(14, 45)) == [("Call the bank", "Due at 15:00 · in 15 min")]
         key = (str(item.id), "lead", "2026-11-12T15:00")
-        harness.storage.snooze_reminder(key, at(14, 55).timestamp())
+        harness.storage.snooze_reminder(key, at(14, 55).timestamp(), 0)
         assert harness.tick(at(14, 50)) == []
         assert harness.tick(at(14, 55)) == [("Call the bank", "Snoozed · due at 15:00 · in 5 min")]
         assert harness.storage.get_snoozed_reminders() == {}
@@ -699,14 +699,14 @@ class TestSnoozeAndTargets:
         item = harness.add(make_item("Call the bank", due_date=DAY, due_time=time(15)))
         harness.tick(at(15, 0))
         key = (str(item.id), "due_now", "2026-11-12T15:00")
-        harness.storage.snooze_reminder(key, at(15, 10).timestamp())
+        harness.storage.snooze_reminder(key, at(15, 10).timestamp(), 0)
         assert harness.tick(at(15, 10)) == [("Call the bank", "Snoozed · was due at 15:00")]
 
     def test_the_snooze_of_a_task_done_meanwhile_is_dropped_without_a_word(self, harness):
         item = harness.add(make_item("Call the bank", due_date=DAY, due_time=time(15)))
         harness.tick(at(14, 45))
         key = (str(item.id), "lead", "2026-11-12T15:00")
-        harness.storage.snooze_reminder(key, at(14, 55).timestamp())
+        harness.storage.snooze_reminder(key, at(14, 55).timestamp(), 0)
         item.complete = True
         assert harness.tick(at(14, 55)) == []
         assert harness.storage.get_snoozed_reminders() == {}
