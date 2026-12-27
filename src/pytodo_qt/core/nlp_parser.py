@@ -311,7 +311,7 @@ def _fuzzy_match_phrase(
 
 def _token_to_number(token_text: str) -> int | None:
     """Convert a token to a number (digit string or number word)."""
-    if token_text.isdigit():
+    if token_text.isdecimal():
         return int(token_text)
     intents = _get_intents()
     return intents["number_words"].get(token_text)
@@ -361,10 +361,10 @@ def _tokens_to_number(tokens: list[_Token], start: int) -> tuple[int | float | N
     # Two-word composition: tens + ones ("forty five" → 45, "twenty one" → 21).
     # Words only: digits side by side are two numbers, as in "nov 20 3 days",
     # a date and a duration.
-    if idx + 1 < n and first >= 20 and not tokens[idx].text.isdigit():
+    if idx + 1 < n and first >= 20 and not tokens[idx].text.isdecimal():
         following = tokens[idx + 1].text
         second = _token_to_number(following)
-        if second is not None and 1 <= second <= 9 and not following.isdigit():
+        if second is not None and 1 <= second <= 9 and not following.isdecimal():
             return first + second, idx + 1
 
     return first, idx
@@ -1393,6 +1393,10 @@ def _extract_pomodoro(tokens: list[_Token], tracker: _SpanTracker) -> int | None
                 unit_part = rest[len(num_str) :]
                 break
         if num_str:
+            # Validate the whole numeric prefix before fuzzy-matching the unit;
+            # a non-decimal digit must not become part of a misspelled unit.
+            if not num_str.isdecimal():
+                continue
             num = int(num_str)
         else:
             num = _token_to_number(rest)
@@ -1536,7 +1540,7 @@ def _extract_estimated_minutes(tokens: list[_Token], tracker: _SpanTracker) -> i
         found = False
         while pos < len(text):
             num_str = ""
-            while pos < len(text) and text[pos].isdigit():
+            while pos < len(text) and text[pos].isdecimal():
                 num_str += text[pos]
                 pos += 1
             if not num_str:
@@ -1941,7 +1945,7 @@ def _read_month_day(tokens: list[_Token], i: int, *, spoken: bool = True) -> _Mo
         if month is None:
             return None
         # "the second may be wrong", "two may be enough"
-        if at(last) == "may" and not has_of and not at(first)[0].isdigit():
+        if at(last) == "may" and not has_of and not at(first)[0].isdecimal():
             return None
 
     year = None
@@ -2557,7 +2561,7 @@ def _extract_dates_and_times(
             return True
         first, dash, last = following.text.replace("\u2013", "-").partition("-")
         if dash and all(
-            word.isdigit() or _parse_time_token(word) is not None for word in (first, last)
+            word.isdecimal() or _parse_time_token(word) is not None for word in (first, last)
         ):
             return True
         if stop + 1 < len(tokens) and following.text in part_of_day_time_links:
@@ -2843,14 +2847,14 @@ def _extract_dates_and_times(
             _now = _datetime.now()
             return _now.hour, _now.minute, idx
         h: int | None = None
-        if t.text.isdigit():
+        if t.text.isdecimal():
             h = int(t.text)
         else:
             h = number_words.get(t.text)
         # Colon form: "3:30", "10:15"
         if h is None and ":" in t.text:
             parts = t.text.split(":")
-            if len(parts) == 2 and parts[0].isdigit() and _is_minutes(parts[1]):
+            if len(parts) == 2 and parts[0].isdecimal() and _is_minutes(parts[1]):
                 hh, mm = int(parts[0]), int(parts[1])
                 if 0 <= hh <= 23 and 0 <= mm <= 59:
                     return hh, mm, idx
@@ -2925,7 +2929,7 @@ def _extract_dates_and_times(
                 text = text[: -len(suffix)]
                 break
         hour_text, colon, minute_text = text.partition(":")
-        if not hour_text.isdigit() or (colon and not _is_minutes(minute_text)):
+        if not hour_text.isdecimal() or (colon and not _is_minutes(minute_text)):
             return None
         hour, minute = int(hour_text), int(minute_text) if colon else 0
         if minute > 59:
@@ -3237,7 +3241,7 @@ def _extract_dates_and_times(
                 _set_time(t, tok.start, time_tok.end)
                 continue
             # "at 10 am" — three tokens with prefix
-            if j + 2 < len(tokens) and time_tok.text.isdigit():
+            if j + 2 < len(tokens) and time_tok.text.isdecimal():
                 combined = time_tok.text + tokens[j + 2].text
                 t = _parse_time_token(combined)
                 if t is not None:
@@ -3274,7 +3278,7 @@ def _extract_dates_and_times(
                         continue
 
         # Two-token time: "10 am", "3 pm", "5:30 pm" (no prefix)
-        if j + 1 < len(tokens) and (tok.text.isdigit() or ":" in tok.text):
+        if j + 1 < len(tokens) and (tok.text.isdecimal() or ":" in tok.text):
             next_tok = tokens[j + 1]
             if next_tok.text in ("am", "pm", "a.m.", "p.m."):
                 suffix = "am" if "a" in next_tok.text else "pm"
@@ -3330,14 +3334,19 @@ def _extract_dates_and_times(
                 "PREFER_DATES_FROM": "future",
                 "STRICT_PARSING": False,
             }
-            results = search_dates(text, languages=["en"], settings=settings)
+            # Keep offsets in the original text while preventing numeric name
+            # characters from being normalized into a date or time.
+            readable = "".join(
+                "x" if char.isnumeric() and not char.isdecimal() else char for char in text
+            )
+            results = search_dates(readable, languages=["en"], settings=settings)
             # Two numbers with a colon were for the steps above to read
             # as a clock time. One they left is not a time ("ratio 3:1",
             # "verse 3:16"), and is not to be read as one here.
             unread_colon_pairs = {
                 tok.text
                 for tok in tokens
-                if tok.text.replace(":", "", 1).isdigit()
+                if tok.text.replace(":", "", 1).isdecimal()
                 and ":" in tok.text
                 and tracker.is_free(tok.start, tok.end)
             }
@@ -3346,7 +3355,7 @@ def _extract_dates_and_times(
                     matched_text, dt = hit[0], hit[1]
                     search_start = 0
                     while True:
-                        pos = text.lower().find(matched_text.lower(), search_start)
+                        pos = readable.lower().find(matched_text.lower(), search_start)
                         if pos == -1:
                             break
                         end_pos = pos + len(matched_text)
@@ -3376,8 +3385,8 @@ def _extract_dates_and_times(
                         month_text, hyphen, day_text = matched_text.strip().partition("-")
                         if (
                             hyphen
-                            and month_text.isdigit()
-                            and day_text.isdigit()
+                            and month_text.isdecimal()
+                            and day_text.isdecimal()
                             and prefix_start == pos
                         ):
                             break
@@ -3389,7 +3398,7 @@ def _extract_dates_and_times(
                             matched_words
                             and prefix_start == pos
                             and all(
-                                word.isdigit() or word in number_words for word in matched_words
+                                word.isdecimal() or word in number_words for word in matched_words
                             )
                         ):
                             break
@@ -3492,7 +3501,7 @@ def _parse_spoken_time(
         if idx >= n:
             return None
         t = tokens[idx].text
-        if t.isdigit():
+        if t.isdecimal():
             return int(t)
         if t in quantity_words:
             return None
@@ -3596,7 +3605,7 @@ def _parse_spoken_time(
             # below) or written with two digits ("9 05"). A bare small
             # number after the hour is another number: "read one two
             # three" names no time.
-            two_digits = tokens[i + 1].text.isdigit() and len(tokens[i + 1].text) == 2
+            two_digits = tokens[i + 1].text.isdecimal() and len(tokens[i + 1].text) == 2
             if minute is not None and int(minute) < 10 and not two_digits:
                 minute = None
 
@@ -3635,7 +3644,7 @@ def _parse_time_token(text: str) -> time | None:
             core = text[: -len(suffix)]
             if ":" in core:
                 parts = core.split(":")
-                if len(parts) == 2 and parts[0].isdigit() and _is_minutes(parts[1]):
+                if len(parts) == 2 and parts[0].isdecimal() and _is_minutes(parts[1]):
                     h, m = int(parts[0]), int(parts[1])
                     if suffix == "pm" and h != 12:
                         h += 12
@@ -3643,7 +3652,7 @@ def _parse_time_token(text: str) -> time | None:
                         h = 0
                     if 0 <= h <= 23 and 0 <= m <= 59:
                         return time(h, m)
-            elif core.isdigit():
+            elif core.isdecimal():
                 h = int(core)
                 if suffix == "pm" and h != 12:
                     h += 12
@@ -3655,7 +3664,7 @@ def _parse_time_token(text: str) -> time | None:
     # 24-hour HH:MM
     if ":" in text:
         parts = text.split(":")
-        if len(parts) == 2 and parts[0].isdigit() and _is_minutes(parts[1]):
+        if len(parts) == 2 and parts[0].isdecimal() and _is_minutes(parts[1]):
             h, m = int(parts[0]), int(parts[1])
             if 0 <= h <= 23 and 0 <= m <= 59:
                 return time(h, m)
@@ -3666,7 +3675,7 @@ def _parse_time_token(text: str) -> time | None:
 def _is_minutes(text: str) -> bool:
     """Whether *text* is the minutes of a clock time: two digits. "3:1"
     is a ratio or a score, not a minute past three."""
-    return len(text) == 2 and text.isdigit()
+    return len(text) == 2 and text.isdecimal()
 
 
 # ---------------------------------------------------------------------------
