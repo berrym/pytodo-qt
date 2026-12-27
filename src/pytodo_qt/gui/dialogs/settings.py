@@ -1,6 +1,6 @@
 """settings.py
 
-Unified settings dialog with tabbed interface.
+Unified settings dialog, with a page for each section.
 """
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import time
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import Qt, QTime, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QTime, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -21,10 +21,9 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSlider,
     QSpinBox,
-    QTabWidget,
+    QStyle,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
@@ -57,7 +56,7 @@ from ..styles.themes import (
     get_colors,
     set_least_width,
 )
-from ..widgets.full_height_scroll_area import FullHeightScrollArea
+from ..widgets.section_pages import PageArea, SectionPages
 
 if TYPE_CHECKING:
     pass
@@ -77,7 +76,7 @@ _LEAST_WIDTH = 620
 
 
 class SettingsDialog(QDialog):
-    """Unified settings dialog with tabbed interface."""
+    """Unified settings dialog, with a page for each section."""
 
     # Emitted whenever the active theme is (re)applied from this dialog —
     # live combo preview, Apply/OK save, or cancel-revert. The main window
@@ -142,15 +141,16 @@ class SettingsDialog(QDialog):
         """Set up the dialog UI."""
         layout = QVBoxLayout(self)
 
-        # Tab widget
-        self.tabs = QTabWidget()
-        layout.addWidget(self.tabs)
+        # The names of all sections stand in a list at the left. As tabs in
+        # a row they were wider than the dialog, and the last three were
+        # out of sight (#195).
+        self.sections = SectionPages(self.tr("Settings sections"))
+        layout.addWidget(self.sections)
 
-        # Create tabs
-        # Every page sits in a scroll area. A page that sits in the tab as
-        # it is has its rows squeezed into each other where the dialog is
-        # shorter than the page: the dialog's minimum height is set by
-        # hand, below what the taller pages ask for.
+        # Every page sits in a scroll area. A page put in as it is has its
+        # rows squeezed into each other where the dialog is shorter than
+        # the page: the dialog's minimum height is set by hand, below what
+        # the taller pages ask for.
         for page, title, described in (
             (self._create_general_tab(), self.tr("General"), self.tr("General settings")),
             (self._create_network_tab(), self.tr("Network"), self.tr("Network settings")),
@@ -170,7 +170,7 @@ class SettingsDialog(QDialog):
             ),
             (self._create_web_tab(), self.tr("Web UI"), self.tr("Web UI settings")),
         ):
-            self.tabs.addTab(self._scrollable(page, described), title)
+            self.sections.add_page(self._scrollable(page, described), title)
 
         # Button box
         button_box = QDialogButtonBox(
@@ -860,7 +860,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(self._notif_quiet_group)
 
         note = QLabel(
-            self.tr("Focus-session and milestone notifications are set on the Focus Timer tab.")
+            self.tr("Focus-session and milestone notifications are set under Focus Timer.")
         )
         note.setWordWrap(True)
         note.setStyleSheet(_NOTE_STYLE)
@@ -893,19 +893,37 @@ class SettingsDialog(QDialog):
         layout = self.layout()
         if layout is not None:
             self.setMinimumWidth(max(_LEAST_WIDTH, layout.minimumSize().width()))
+            if not self.testAttribute(Qt.WidgetAttribute.WA_Resized):
+                self._open_at_full_height(layout.totalSizeHint())
         super().showEvent(a0)
 
-    def _scrollable(self, page: QWidget, described: str) -> QScrollArea:
-        """A tab's page in a scroll area.
+    def _open_at_full_height(self, asked: QSize) -> None:
+        """Open as high as the longest page asks for, if the screen has it.
+
+        Qt opens a window at two thirds of the screen's height at most,
+        which cut off the longer pages on screens with room for them.
+        """
+        width = max(asked.width(), _LEAST_WIDTH + self.sections.names.sizeHint().width())
+        height = asked.height()
+        screen = self.screen()
+        style = self.style()
+        if screen is not None and style is not None:
+            room = screen.availableSize()
+            # The title bar is not there to be measured yet, and the
+            # window is not to touch both ends of the screen.
+            title_bar = style.pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight)
+            width = min(width, room.width())
+            height = min(height, room.height() - 2 * title_bar)
+        self.resize(width, height)
+
+    def _scrollable(self, page: QWidget, described: str) -> PageArea:
+        """A section's page in a scroll area.
 
         The area asks for the page's full height where the screen has
         it, and scrolls where it has not, or when the page grows
         afterward, as the Notifications page does when its hints show.
         """
-        scroll = FullHeightScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll = PageArea()
         scroll.setAccessibleName(described)
         scroll.setWidget(page)
         return scroll

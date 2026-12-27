@@ -41,7 +41,6 @@ MANIFEST
 .pytype/
 .pyre/
 .hypothesis/
-.basedpyright/
 .dmypy.json
 htmlcov/
 coverage.xml

@@ -666,7 +666,7 @@ class TaskDetailPanel(QDockWidget):
         delete_btn.setVisible(self._edit_mode)
         # Stash on the row so _set_edit_mode can flip visibility when
         # the user toggles edit mode without a full re-populate.
-        row._delete_btn = delete_btn  # type: ignore[attr-defined]
+        row._delete_btn = delete_btn  # ty: ignore[missing-attribute]
         row_layout.addWidget(delete_btn)
 
         return row

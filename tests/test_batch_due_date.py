@@ -215,24 +215,24 @@ class TestShortcutsHelpEntries:
     def test_edit_tags_shortcut_listed(self):
         from pytodo_qt.gui.dialogs.shortcuts_help import _SHORTCUTS
 
-        shortcuts = {s[1]: s[2] for s in _SHORTCUTS}
+        shortcuts = {key: s.description for s in _SHORTCUTS for key in s.keys}
         assert "Ctrl+Shift+T" in shortcuts
         assert shortcuts["Ctrl+Shift+T"] == "Edit tags"
 
     def test_edit_due_date_shortcut_listed(self):
         from pytodo_qt.gui.dialogs.shortcuts_help import _SHORTCUTS
 
-        shortcuts = {s[1]: s[2] for s in _SHORTCUTS}
+        shortcuts = {key: s.description for s in _SHORTCUTS for key in s.keys}
         assert "Ctrl+D" in shortcuts
         assert shortcuts["Ctrl+D"] == "Edit due date"
 
     def test_focus_shortcuts_listed(self):
         from pytodo_qt.gui.dialogs.shortcuts_help import _SHORTCUTS
 
-        shortcuts = {s[1]: s[2] for s in _SHORTCUTS}
+        shortcuts = {key: s.description for s in _SHORTCUTS for key in s.keys}
         assert "Ctrl+T" in shortcuts
         assert shortcuts["Ctrl+T"] == "Start focus session"
-        assert "Ctrl+Space" in shortcuts
-        assert shortcuts["Ctrl+Space"] == "Pause/resume focus session"
+        assert "Ctrl+Shift+F" in shortcuts
+        assert shortcuts["Ctrl+Shift+F"] == "Pause/resume focus session"
         assert "Ctrl+." in shortcuts
         assert shortcuts["Ctrl+."] == "Stop focus session"

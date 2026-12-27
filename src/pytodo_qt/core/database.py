@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 logger = Logger(__name__)
 
 # Schema version for SQLite database (continues from JSON schema_version=2)
-SCHEMA_VERSION = 31
+SCHEMA_VERSION = 32
 
 # SQL statements for schema creation
 _CREATE_METADATA_TABLE = """
@@ -208,14 +208,18 @@ CREATE TABLE IF NOT EXISTS notified_items (
 # Reminders put off with Snooze on their notification (#60), keyed as
 # the notification log is, by item, kind and occurrence. ``until`` is an
 # absolute moment, seconds since the epoch: a change of clock or time
-# zone does not move it. Local to this device, as the log is: a snooze
-# is when this device reminds, not a change to the item.
+# zone does not move it. ``missed`` is how many occurrences the item had
+# missed by then: one more once it leaves this one undone, which its
+# reminder outlives (#194). NULL where an earlier version wrote the row.
+# Local to this device, as the log is: a snooze is when this device
+# reminds, not a change to the item.
 _CREATE_SNOOZED_REMINDERS_TABLE = """
 CREATE TABLE IF NOT EXISTS snoozed_reminders (
     item_id TEXT NOT NULL,
     kind TEXT NOT NULL,
     occurrence TEXT NOT NULL,
     until REAL NOT NULL,
+    missed INTEGER,
     PRIMARY KEY (item_id, kind, occurrence)
 )
 """
@@ -338,10 +342,10 @@ class DatabaseStorage:
         """Get the database connection, opening if necessary."""
         if self._connection is None:
             self.open()
-        return self._connection  # type: ignore[return-value]
+        return self._connection  # ty: ignore[invalid-explicit-return]
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self) -> Generator[sqlite3.Connection]:
         """Context manager for transactions.
 
         Usage:
@@ -422,6 +426,7 @@ class DatabaseStorage:
         self._migrate_schema_to_29()
         self._migrate_schema_to_30()
         self._migrate_schema_to_31()
+        self._migrate_schema_to_32()
 
         # Each time, not once: an earlier version that had the file open in
         # between adds rules without the mark.
@@ -955,6 +960,22 @@ class DatabaseStorage:
             )
         self.set_schema_version(31)
         logger.log.info("Migrated schema -> 31: devices.approved")
+
+    def _migrate_schema_to_32(self) -> None:
+        """Migrate schema to version 32 (snoozes know the missed count).
+
+        A reminder snoozed before this version has none, and is dropped
+        once its item moves on, as it was then.
+        """
+        if self.get_schema_version() >= 32:
+            return
+        columns = [
+            row[1] for row in self.connection.execute("PRAGMA table_info(snoozed_reminders)")
+        ]
+        if "missed" not in columns:
+            self.connection.execute("ALTER TABLE snoozed_reminders ADD COLUMN missed INTEGER")
+        self.set_schema_version(32)
+        logger.log.info("Migrated schema -> 32: snoozed_reminders.missed")
 
     def get_schema_version(self) -> int:
         """Get current schema version."""
@@ -2031,24 +2052,29 @@ class DatabaseStorage:
         cursor = self.connection.execute("SELECT item_id, kind, occurrence FROM notification_log")
         return {(row["item_id"], row["kind"], row["occurrence"]) for row in cursor}
 
-    def snooze_reminder(self, key: tuple[str, str, str], until: float) -> None:
+    def snooze_reminder(self, key: tuple[str, str, str], until: float, missed: int) -> None:
         """Put off the reminder ``key`` (item_id, kind, occurrence) until
-        the moment ``until``, seconds since the epoch. A second snooze of
-        the same reminder replaces the first."""
+        the moment ``until``, seconds since the epoch. ``missed`` is how
+        many occurrences the item had missed while it was at this one. A
+        second snooze of the same reminder replaces the first."""
         item_id, kind, occurrence = key
         with self.transaction() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO snoozed_reminders (item_id, kind, occurrence, until) "
-                "VALUES (?, ?, ?, ?)",
-                (item_id, kind, occurrence, until),
+                "INSERT OR REPLACE INTO snoozed_reminders "
+                "(item_id, kind, occurrence, until, missed) VALUES (?, ?, ?, ?, ?)",
+                (item_id, kind, occurrence, until, missed),
             )
 
-    def get_snoozed_reminders(self) -> dict[tuple[str, str, str], float]:
-        """Every snoozed reminder, by key, with the moment it comes back."""
+    def get_snoozed_reminders(self) -> dict[tuple[str, str, str], tuple[float, int | None]]:
+        """Every snoozed reminder, by key, with the moment it comes back
+        and the occurrences missed by then, None where not known."""
         cursor = self.connection.execute(
-            "SELECT item_id, kind, occurrence, until FROM snoozed_reminders"
+            "SELECT item_id, kind, occurrence, until, missed FROM snoozed_reminders"
         )
-        return {(row["item_id"], row["kind"], row["occurrence"]): row["until"] for row in cursor}
+        return {
+            (row["item_id"], row["kind"], row["occurrence"]): (row["until"], row["missed"])
+            for row in cursor
+        }
 
     def forget_snoozed_reminders(self, keys: Iterable[tuple[str, str, str]]) -> None:
         """Remove the given snoozes: delivered, or no longer about the

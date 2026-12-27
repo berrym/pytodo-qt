@@ -1164,6 +1164,7 @@ class TestTheMainWindow:
             _unseen_changes=set(),
             _save_database=MagicMock(),
             _refresh_ui=MagicMock(),
+            _move_repeating_on=MagicMock(),
         )
         for name in ("_merge_sync_data_internal", "_record_unseen_changes"):
             setattr(window, name, getattr(MainWindow, name).__get__(window))
@@ -1219,6 +1220,7 @@ class TestTheMainWindow:
             _unseen_changes=set(),
             _save_database=MagicMock(),
             _refresh_ui=MagicMock(),
+            _move_repeating_on=MagicMock(),
         )
         for name in (
             "_auto_sync_with_device",

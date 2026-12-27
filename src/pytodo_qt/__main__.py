@@ -40,11 +40,13 @@ from PyQt6.QtWidgets import QApplication
 from qasync import QEventLoop
 
 from .core import interface_scale, settings
-from .core.logger import Logger
+from .core.logger import Logger, log_file
 
 logger = Logger(__name__)
 
 _APP_DISPLAY_NAME = "PyTodo-Qt"
+# Where macOS has the Objective-C runtime, should the search not find it.
+_LIBOBJC = "/usr/lib/libobjc.A.dylib"
 
 
 def _set_macos_app_name() -> None:
@@ -57,7 +59,7 @@ def _set_macos_app_name() -> None:
         return
 
     try:
-        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))  # type: ignore[arg-type]
+        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc") or _LIBOBJC)
 
         objc.objc_getClass.restype = ctypes.c_void_p
         objc.sel_registerName.restype = ctypes.c_void_p
@@ -93,7 +95,7 @@ def _activate_macos_app() -> None:
     if sys.platform != "darwin":
         return
     try:
-        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc"))  # type: ignore[arg-type]
+        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc") or _LIBOBJC)
         objc.objc_getClass.restype = ctypes.c_void_p
         objc.sel_registerName.restype = ctypes.c_void_p
         objc.objc_msgSend.restype = ctypes.c_void_p
@@ -109,12 +111,16 @@ def _activate_macos_app() -> None:
         pass
 
 
-def _setup_activation_handler(window: object) -> None:
+def _setup_activation_handler(window: MainWindow) -> None:
     """Register SIGUSR1 handler to raise the window when signaled.
 
     Uses a socketpair to safely bridge the Unix signal into the Qt
     event loop (signal handlers cannot call Qt methods directly).
+    Windows has no such signal, and nothing is set up there.
     """
+    if sys.platform == "win32":
+        return
+
     import signal
     import socket as _socket
 
@@ -149,8 +155,8 @@ def _setup_activation_handler(window: object) -> None:
     notifier.activated.connect(_on_activated)
 
     # Store references to prevent GC
-    window._activation_notifier = notifier  # type: ignore[union-attr]
-    window._activation_sockets = (sig_read, sig_write)  # type: ignore[union-attr]
+    window._activation_notifier = notifier
+    window._activation_sockets = (sig_read, sig_write)
 
 
 def _dispose_before_exit(window: MainWindow) -> None:
@@ -376,6 +382,12 @@ def main():
     )
 
     arg_parser.add_argument(
+        "--debug-log",
+        action="store_true",
+        help="write every line of detail to the log file, for this start",
+    )
+
+    arg_parser.add_argument(
         "--self-test",
         action="store_true",
         help=argparse.SUPPRESS,
@@ -401,6 +413,9 @@ def main():
             sys.exit(1)
         print("self-test OK")
         sys.exit(0)
+
+    if args.debug_log:
+        log_file().write_everything()
 
     # Apply command-line overrides to config
     if args.server is not None:
@@ -470,6 +485,10 @@ def main():
         if _result == "quit":
             sys.exit(0)
 
+    # Full log files are moved by the holder of the lock alone, and no
+    # longer once it is let go: a new copy may have it by then.
+    log_file().start_moving()
+    app.aboutToQuit.connect(log_file().stop_moving)
     app.aboutToQuit.connect(instance_lock.release)
 
     # Set up async event loop with qasync

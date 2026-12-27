@@ -2,6 +2,9 @@
 
 from datetime import date, timedelta
 
+import pytest
+
+from pytodo_qt.core import models
 from pytodo_qt.core.models import (
     TodoItem,
     create_todo_item,
@@ -11,6 +14,26 @@ from pytodo_qt.core.models import (
     is_overdue,
 )
 from pytodo_qt.gui.widgets.search_filter import FilterState
+
+
+@pytest.fixture
+def on_day(monkeypatch):
+    """Sets the day that is today for the functions under test.
+
+    A date some days from the real today is in the next year for part of
+    each December, and is then shown with its year.
+    """
+
+    def _on(today: date) -> date:
+        class _Date(date):
+            @classmethod
+            def today(cls) -> date:
+                return today
+
+        monkeypatch.setattr(models, "date", _Date)
+        return today
+
+    return _on
 
 
 class TestDueDateHelpers:
@@ -45,13 +68,10 @@ class TestDueDateHelpers:
         result = format_due_date(three_days)
         assert result == three_days.strftime("%A")
 
-    def test_format_due_date_same_year(self):
+    def test_format_due_date_same_year(self, on_day):
         """Test formatting date in same year but beyond this week."""
-        # 15 days from now
-        future = date.today() + timedelta(days=15)
-        if future.year == date.today().year:
-            result = format_due_date(future)
-            assert result == future.strftime("%b %d")
+        on_day(date(2026, 6, 10))
+        assert format_due_date(date(2026, 6, 25)) == "Jun 25"
 
     def test_format_due_date_different_year(self):
         """Test formatting date in different year."""
@@ -59,19 +79,13 @@ class TestDueDateHelpers:
         result = format_due_date(next_year)
         assert result == next_year.strftime("%b %d, %Y")
 
-    def test_format_due_date_overdue_completed(self):
+    def test_format_due_date_overdue_completed(self, on_day):
         """Test that completed items don't show 'Overdue'."""
-        yesterday = date.today() - timedelta(days=1)
+        yesterday = on_day(date(2026, 6, 10)) - timedelta(days=1)
         # Incomplete item shows "Overdue"
         assert format_due_date(yesterday, complete=False) == "Overdue (1d)"
         # Complete item shows the date instead
-        result = format_due_date(yesterday, complete=True)
-        assert "Overdue" not in result
-        # Should show the date
-        if yesterday.year == date.today().year:
-            assert result == yesterday.strftime("%b %d")
-        else:
-            assert result == yesterday.strftime("%b %d, %Y")
+        assert format_due_date(yesterday, complete=True) == "Jun 09"
 
     def test_format_due_date_today_completed(self):
         """Completed item due today should show date, not 'Today'."""
@@ -80,41 +94,46 @@ class TestDueDateHelpers:
         assert result != "Today"
         assert result == today.strftime("%b %d")
 
-    def test_format_due_date_tomorrow_completed(self):
+    def test_format_due_date_tomorrow_completed(self, on_day):
         """Completed item due tomorrow should show date, not 'Tomorrow'."""
-        tomorrow = date.today() + timedelta(days=1)
-        result = format_due_date(tomorrow, complete=True)
-        assert result != "Tomorrow"
-        assert result == tomorrow.strftime("%b %d")
+        on_day(date(2026, 6, 10))
+        assert format_due_date(date(2026, 6, 11), complete=True) == "Jun 11"
 
-    def test_format_due_date_this_week_completed(self):
+    def test_format_due_date_this_week_completed(self, on_day):
         """Completed item due this week should show date, not day name."""
-        three_days = date.today() + timedelta(days=3)
-        result = format_due_date(three_days, complete=True)
-        assert result != three_days.strftime("%A")
-        if three_days.year == date.today().year:
-            assert result == three_days.strftime("%b %d")
+        on_day(date(2026, 6, 10))
+        assert format_due_date(date(2026, 6, 13), complete=True) == "Jun 13"
 
-    def test_format_due_date_future_completed(self):
+    def test_format_due_date_future_completed(self, on_day):
         """Completed item with future date should show absolute date."""
-        future = date.today() + timedelta(days=15)
-        result = format_due_date(future, complete=True)
-        if future.year == date.today().year:
-            assert result == future.strftime("%b %d")
-        else:
-            assert result == future.strftime("%b %d, %Y")
+        on_day(date(2026, 6, 10))
+        assert format_due_date(date(2026, 6, 25), complete=True) == "Jun 25"
+
+    @pytest.mark.parametrize(
+        ("today", "due", "complete", "shown"),
+        [
+            (date(2026, 12, 24), date(2026, 12, 31), False, "Dec 31"),
+            (date(2026, 12, 25), date(2027, 1, 1), False, "Jan 01, 2027"),
+            (date(2026, 12, 31), date(2027, 1, 1), False, "Tomorrow"),
+            (date(2026, 12, 31), date(2027, 1, 6), False, "Wednesday"),
+            (date(2026, 12, 31), date(2027, 1, 1), True, "Jan 01, 2027"),
+            (date(2027, 1, 1), date(2026, 12, 31), True, "Dec 31, 2026"),
+        ],
+    )
+    def test_format_due_date_around_new_year(self, on_day, today, due, complete, shown):
+        """A date of another year has its year, unless it is named by its day."""
+        on_day(today)
+        assert format_due_date(due, complete=complete) == shown
 
     def test_format_due_date_none_completed(self):
         """Completed item with no due date should return empty string."""
         assert format_due_date(None, complete=True) == ""
 
-    def test_format_due_date_exactly_7_days(self):
+    def test_format_due_date_exactly_7_days(self, on_day):
         """Test that exactly 7 days out shows date, not day name."""
-        in_7_days = date.today() + timedelta(days=7)
-        result = format_due_date(in_7_days)
+        on_day(date(2026, 6, 10))
         # Should NOT be just a day name (which would be ambiguous)
-        # Should be "Jan 15" or similar
-        assert result == in_7_days.strftime("%b %d")
+        assert format_due_date(date(2026, 6, 17)) == "Jun 17"
 
     def test_format_due_date_6_days_shows_day_name(self):
         """Test that 6 days out shows day name (unambiguous)."""

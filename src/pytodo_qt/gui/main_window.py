@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,7 +49,7 @@ from ..core.list_sharing import MergeCounts, data_for_device, merge_from_device
 from ..core.logger import Logger
 from ..core.meeting_link import detect_meeting_link
 from ..core.models import Database, Device, PendingSync, TodoItem, TodoList
-from ..core.notification_policy import PolicySettings, settings_from_config
+from ..core.notification_policy import PolicySettings, Standing, settings_from_config
 from ..core.offline_queue import OfflineQueue
 from ..crypto.keyring_storage import get_or_create_identity
 from ..net.client import AsyncClient
@@ -99,7 +98,11 @@ from .widgets import (
 )
 
 if TYPE_CHECKING:
+    from datetime import datetime
+    from socket import socket
+
     from desktop_notifier import DesktopNotifier
+    from PyQt6.QtCore import QSocketNotifier
 
 
 logger = Logger(__name__)
@@ -166,6 +169,13 @@ class MainWindow(QMainWindow):
     _ACTIONABLE_KEPT = 3
     # At most this many buttons on an operating system's notification.
     _OS_BUTTONS = 3
+    # What the first look at the tasks found due while the window was still
+    # being made, until it can be shown; None once it has been.
+    _kept_for_start: list[tuple[str, str, ReminderTarget | None]] | None = None
+    # What brings the window to the front when the application is started
+    # a second time, held here for as long as the window is there.
+    _activation_notifier: QSocketNotifier | None = None
+    _activation_sockets: tuple[socket, socket] | None = None
 
     def __init__(self):
         super().__init__()
@@ -269,6 +279,21 @@ class MainWindow(QMainWindow):
             if style_hints is not None and hasattr(style_hints, "colorSchemeChanged"):
                 style_hints.colorSchemeChanged.connect(self._on_system_theme_changed)
 
+        # Before the data: loading it moves repeating tasks on, and what is
+        # due of those is looked for first. It is shown a little later, by
+        # _look_after_start.
+        self._kept_for_start = []
+        self._task_notifier = TaskNotifier(
+            storage=self._storage,
+            lists=lambda: self._database.lists.values(),
+            settings=self._notification_policy_settings,
+            time_blocks=lambda: self._config_manager.config.time_blocks,
+            time_format=lambda: self._config_manager.config.appearance.time_format,
+            deliver=self._deliver_task_notification,
+            focus_active=self._focus_session_running,
+            parent=self,
+        )
+
         # Load data
         self._load_database()
 
@@ -296,17 +321,6 @@ class MainWindow(QMainWindow):
 
         self._last_known_today = _date_init.today()
 
-        self._task_notifier = TaskNotifier(
-            storage=self._storage,
-            lists=lambda: self._database.lists.values(),
-            settings=self._notification_policy_settings,
-            time_blocks=lambda: self._config_manager.config.time_blocks,
-            time_format=lambda: self._config_manager.config.appearance.time_format,
-            deliver=self._deliver_task_notification,
-            focus_active=self._focus_session_running,
-            parent=self,
-        )
-
         # Once-a-minute housekeeping: task notifications, overdue refresh,
         # recurring-item advance. Single-shot and re-armed on every tick
         # so each one lands just after the wall-clock minute — a reminder
@@ -327,7 +341,7 @@ class MainWindow(QMainWindow):
         # First notification evaluation shortly after launch rather than at
         # the next minute boundary: it delivers the daily summary and any
         # reminders that came due while the app was not running.
-        QTimer.singleShot(2000, self._evaluate_task_notifications)
+        QTimer.singleShot(2000, self._look_after_start)
 
     def _setup_window(self) -> None:
         """Configure the main window."""
@@ -419,7 +433,8 @@ class MainWindow(QMainWindow):
         self.settings_action.triggered.connect(self._on_settings)
 
         self.exit_action = QAction(self._get_icon("exit.svg"), self.tr("&Quit"), self)
-        self.exit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        # Not StandardKey.Quit: Qt has no key for it on Windows.
+        self.exit_action.setShortcut("Ctrl+Q")
         self.exit_action.setToolTip(self._tip(self.tr("Quit application"), "Ctrl+Q"))
         self.exit_action.triggered.connect(self._quit_application)
 
@@ -559,9 +574,11 @@ class MainWindow(QMainWindow):
         self.pause_focus_action = QAction(
             self._get_icon("pause.svg"), self.tr("&Pause/Resume Focus"), self
         )
-        self.pause_focus_action.setShortcut("Ctrl+Space")
+        # Not Ctrl+Space: that is Spotlight's key on a Mac, and switches the
+        # input method on other systems.
+        self.pause_focus_action.setShortcut("Ctrl+Shift+F")
         self.pause_focus_action.setToolTip(
-            self._tip(self.tr("Pause or resume focus timer"), "Ctrl+Space")
+            self._tip(self.tr("Pause or resume focus timer"), "Ctrl+Shift+F")
         )
         self.pause_focus_action.triggered.connect(self._on_pause_focus)
 
@@ -1027,7 +1044,7 @@ class MainWindow(QMainWindow):
         active_list = self._database.active_list
         if active_list is None:
             return
-        item = active_list.items.get(item_id)
+        item = active_list.get_item(item_id)
         if item is None:
             return
         if not self._detail_panel.isVisible():
@@ -1400,7 +1417,7 @@ class MainWindow(QMainWindow):
         if active_list is None:
             self._detail_panel.set_item(None)
             return
-        item = active_list.items.get(item_ids[0])
+        item = active_list.get_item(item_ids[0])
         self._detail_panel.set_item(item, active_list)
 
     def _toggle_view_mode(self) -> None:
@@ -1473,9 +1490,7 @@ class MainWindow(QMainWindow):
 
     def _advance_overdue_recurring(self) -> None:
         """Auto-advance overdue recurring items across all lists."""
-        from ..core.models import advance_all_overdue_recurring
-
-        count = advance_all_overdue_recurring(self._database)
+        count = self._move_repeating_on()
         if count > 0:
             logger.log.info("Auto-advanced %d overdue recurring item(s)", count)
             self._reconcile_board_columns()
@@ -1750,6 +1765,8 @@ class MainWindow(QMainWindow):
         # task's id, and the OS notification's identifier (None for a
         # banner of the overlay).
         self._actionable: list[tuple[str, str | None]] = []
+        # Those being sent at this moment, by the task's id.
+        self._arriving: list[str] = []
 
     def _start_discovery(self) -> None:
         """Start the mDNS discovery service for peer discovery."""
@@ -1957,9 +1974,7 @@ class MainWindow(QMainWindow):
 
             if pull_ok and push_ok:
                 self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
-                from ..core.models import advance_all_overdue_recurring
-
-                advance_all_overdue_recurring(self._database)
+                self._move_repeating_on()
                 self._save_database()
                 self._refresh_ui(background=True)
                 self.status_bar_widget.set_sync_status("success", auto=True)
@@ -2255,9 +2270,7 @@ class MainWindow(QMainWindow):
             self._record_unseen_changes(counts.changed_lists)
             # A new list without items is a change, though no item was merged.
             if counts.anything:
-                from ..core.models import advance_all_overdue_recurring
-
-                advance_all_overdue_recurring(self._database)
+                self._move_repeating_on()
                 self._save_database()
                 self._refresh_ui(background=True)
                 if self._web_server is not None:
@@ -2369,14 +2382,25 @@ class MainWindow(QMainWindow):
         else:
             self.status_bar_widget.show_message(text)
 
+    def _move_repeating_on(self) -> int:
+        """Move every repeating task to the occurrence it should be at, and
+        return how many moved.
+
+        The one way to do it here: what is due of a task that leaves its
+        day is given first. Moved without a look, a task due at 23:58 in
+        an application started at 00:03 would never say so.
+        """
+        from ..core.models import advance_all_overdue_recurring
+
+        self._evaluate_task_notifications(leaving=True)
+        return advance_all_overdue_recurring(self._database)
+
     def _check_timed_overdue(self) -> None:
         """Auto-advance overdue recurring items and refresh UI for timed items."""
         from datetime import date
 
-        from ..core.models import advance_all_overdue_recurring
-
         # Auto-advance overdue recurring items (handles midnight rollover)
-        count = advance_all_overdue_recurring(self._database)
+        count = self._move_repeating_on()
         if count > 0:
             self._reconcile_board_columns()
             self._save_database()
@@ -2417,12 +2441,10 @@ class MainWindow(QMainWindow):
         """Run the once-a-minute housekeeping."""
         self._arm_minute_timer()
 
-        # Before recurring items are advanced: one repeating within the
-        # day moves to its next occurrence as soon as its due time passes,
-        # and evaluated afterward the alert for the occurrence that just
-        # came due would never be seen.
-        self._evaluate_task_notifications()
+        # After repeating tasks are moved on: one repeating by the minute
+        # moves to an occurrence when it comes, and is due from then on.
         self._check_timed_overdue()
+        self._evaluate_task_notifications()
 
         # Refresh status bar PIN (auto-regenerates when expired)
         if self._web_server is not None:
@@ -2432,10 +2454,18 @@ class MainWindow(QMainWindow):
 
         self._check_lan_address()
 
-    def _evaluate_task_notifications(self) -> None:
-        """Deliver any task notifications that are due now."""
+    def _look_after_start(self) -> None:
+        """Show what was found due while loading, then look at all tasks."""
+        kept, self._kept_for_start = self._kept_for_start or [], None
+        for notification in kept:
+            self._deliver_task_notification(*notification)
+        self._evaluate_task_notifications()
+
+    def _evaluate_task_notifications(self, *, leaving: bool = False) -> None:
+        """Deliver any task notifications that are due now; with
+        ``leaving``, only of repeating tasks about to leave their day."""
         try:
-            self._task_notifier.evaluate()
+            self._task_notifier.evaluate(leaving=leaving)
         except Exception:
             logger.log.exception("Task notification evaluation failed")
 
@@ -2463,7 +2493,9 @@ class MainWindow(QMainWindow):
     def _deliver_task_notification(
         self, title: str, body: str, target: ReminderTarget | None = None
     ) -> None:
-        if target is None:
+        if self._kept_for_start is not None:
+            self._kept_for_start.append((title, body, target))
+        elif target is None:
             asyncio.create_task(self._notify(title, body, timeout=10))
         else:
             asyncio.create_task(self._notify_actionable(title, body, target))
@@ -2487,19 +2519,26 @@ class MainWindow(QMainWindow):
         """Deliver a notification about one task, with its buttons.
 
         The notification about the same task given before is taken away,
-        and beyond _ACTIONABLE_KEPT the oldest is.
+        and beyond _ACTIONABLE_KEPT the oldest is. Those on their way to the
+        screen count: several due in one minute are sent at the same time.
         """
         tag = str(target.item_id)
-        await self._withdraw_actionable(tag)
-        while len(tags := self._reminder_tags()) >= self._ACTIONABLE_KEPT:
-            await self._withdraw_actionable(tags[0])
-        await self._show_actionable(
-            tag,
-            title,
-            body,
-            self._actions_for(target),
-            lambda action: self._on_notification_action(action, target),
-        )
+        self._arriving.append(tag)
+        try:
+            await self._withdraw_actionable(tag)
+            while (tags := self._reminder_tags()) and (
+                len(tags) + len(self._arriving) > self._ACTIONABLE_KEPT
+            ):
+                await self._withdraw_actionable(tags[0])
+            await self._show_actionable(
+                tag,
+                title,
+                body,
+                self._actions_for(target),
+                lambda action: self._on_notification_action(action, target),
+            )
+        finally:
+            self._arriving.remove(tag)
 
     def _reminder_tags(self) -> list[str]:
         """The tasks with a notification on screen, oldest first. A device
@@ -2663,6 +2702,10 @@ class MainWindow(QMainWindow):
         ``action`` is "done", "snooze", "join", "open" or "dismiss". A
         task that is gone, done, or no longer the one the notification
         was about is left alone, with a line in the status bar.
+
+        Done and Snooze act on the occurrence the notification is about:
+        a daily task moves on at midnight, with that of the evening before
+        still on the screen (#194, #198).
         """
         if self._shutting_down:
             return
@@ -2682,17 +2725,24 @@ class MainWindow(QMainWindow):
                 self.status_bar_widget.show_message(self.tr("That task has no meeting link now"))
                 return
             QDesktopServices.openUrl(QUrl(link.url))
-        elif item.complete:
+        elif (standing := self._task_notifier.standing_of(target, item)) is Standing.DONE:
             self.status_bar_widget.show_message(self.tr("That task is already done"))
         elif action == "done":
-            command = self._completion_command(todo_list, [item.id])
+            command: QUndoCommand | None
+            if standing is Standing.UNDONE:
+                from .commands import CompletePastOccurrenceCommand
+
+                command = CompletePastOccurrenceCommand(
+                    self, todo_list.id, item.id, target.occurrence
+                )
+            else:
+                command = self._completion_command(todo_list, [item.id])
             if command is not None:
                 self._undo_stack.push(command)
         elif action == "snooze":
             minutes = self._config.notifications.snooze_minutes
-            self._storage.snooze_reminder(target.key, time.time() + minutes * 60)
             self.status_bar_widget.show_message(
-                self.tr("Reminder snoozed for {minutes} min").format(minutes=minutes)
+                self._task_notifier.snooze(target, todo_list, item, minutes)
             )
 
     def _find_item_anywhere(self, item_id: UUID) -> tuple[TodoList, TodoItem] | None:
@@ -2748,7 +2798,7 @@ class MainWindow(QMainWindow):
         if isinstance(w, KanbanBoardWidget):
             return w
         if isinstance(w, CalendarViewWidget):
-            return w  # type: ignore[return-value]
+            return w  # ty: ignore[invalid-explicit-return]
         return self.todo_table
 
     def _resolve_active_list_if_unset(self) -> None:
@@ -3117,7 +3167,7 @@ class MainWindow(QMainWindow):
         """Where the tasks are before a tick changes them: their rows in
         the list view and their columns on the board."""
         columns: dict[UUID, str] = {}
-        todo_list = self._database.lists.get(list_id)
+        todo_list = self._database.get_list(list_id)
         if todo_list is not None:
             for item_id in item_ids:
                 item = todo_list.get_item(item_id)
@@ -3135,7 +3185,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Say in the status bar which tasks a tick changed and where
         they went; after a tick or a redo, also how to undo it."""
-        todo_list = self._database.lists.get(list_id)
+        todo_list = self._database.get_list(list_id)
         if todo_list is None:
             return
         items = [todo_list.get_item(item_id) for item_id in item_ids]
@@ -3145,6 +3195,23 @@ class MainWindow(QMainWindow):
         line = fitted_line(
             [Ticked(item.reminder, item.complete) for item in changed],
             self._completion_place(todo_list, changed, before),
+            "" if undone else undo_hint(self._undo_native),
+            self.status_bar_widget.message_fits,
+        )
+        self.status_bar_widget.show_message(line, COMPLETION_MESSAGE_MS)
+
+    def _report_past_completion(
+        self, list_id: UUID, item_id: UUID, occurrence: datetime, *, undone: bool
+    ) -> None:
+        """Say in the status bar that an earlier time of a repeating task
+        was completed, and which; when that is undone, that it is not."""
+        todo_list = self._database.get_list(list_id)
+        item = None if todo_list is None else todo_list.get_item(item_id)
+        if item is None:
+            return
+        line = fitted_line(
+            [Ticked(item.reminder, not undone)],
+            self._task_notifier.time_phrase(occurrence),
             "" if undone else undo_hint(self._undo_native),
             self.status_bar_widget.message_fits,
         )
@@ -5118,9 +5185,7 @@ class MainWindow(QMainWindow):
             counts = self._merge_sync_data_internal(data, fingerprint, peer_name)
             self._record_unseen_changes(counts.changed_lists)
             self._reconcile_board_columns()
-            from ..core.models import advance_all_overdue_recurring
-
-            advance_all_overdue_recurring(self._database)
+            self._move_repeating_on()
             self._save_database()
             self._refresh_ui(background=True)
             self.status_bar_widget.set_sync_status("success")

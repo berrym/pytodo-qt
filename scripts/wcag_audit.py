@@ -155,6 +155,8 @@ def _desktop_pairs() -> list[Pair]:
             ("border on window", c["border"], c["window"]),
             ("highlight on base", c["highlight"], c["base"]),  # focus ring
             ("highlight on window", c["highlight"], c["window"]),  # focus ring
+            # The line at the edge a page of the settings goes on past.
+            ("completed_text on window", c["completed_text"], c["window"]),
             # Persistent-selection indicator bar painted on the left edge
             # of selected list/tree/combo items, against the highlight
             # band that fills the rest of the row.

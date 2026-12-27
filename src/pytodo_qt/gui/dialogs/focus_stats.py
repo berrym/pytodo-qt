@@ -58,7 +58,7 @@ class WeeklyChartWidget(QWidget):
         self._plot_placeholder.setFixedHeight(len(day_counts) * 32 + 20)
         self._layout.addWidget(self._plot_placeholder)
 
-    def showEvent(self, a0):  # type: ignore[override]
+    def showEvent(self, a0):
         super().showEvent(a0)
         if not self._built:
             self._build_chart()
@@ -126,8 +126,8 @@ class WeeklyChartWidget(QWidget):
         bottom_axis.setPen(pg.mkPen(col_border))
 
         max_count = float(counts.max()) if n > 0 else 1.0
-        plot.setXRange(0, max(max_count * 1.2, 1), padding=0)  # type: ignore[call-arg]
-        plot.setYRange(-0.5, n - 0.5, padding=0.05)  # type: ignore[call-arg]
+        plot.setXRange(0, max(max_count * 1.2, 1), padding=0)  # ty: ignore[parameter-already-assigned]
+        plot.setYRange(-0.5, n - 0.5, padding=0.05)  # ty: ignore[parameter-already-assigned]
 
         self._layout.replaceWidget(self._plot_placeholder, plot)
         self._plot_placeholder.deleteLater()

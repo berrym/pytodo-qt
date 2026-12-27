@@ -204,10 +204,8 @@ class TestAdvanceOverdueRecurring:
         item.due_time = time(13, 0)  # 1 hour ago
 
         assert advance_overdue_recurring(item)
-        # Should jump to next future occurrence, not stay at 13:00
-        assert item.due_time is not None
-        assert item.due_time > time(14, 0)  # Must be after "now"
-        assert item.due_date == date(2026, 3, 23)
+        # The latest that has come: 13:25 and 13:50 have, 14:15 has not
+        assert (item.due_date, item.due_time) == (date(2026, 3, 23), time(13, 50))
 
     def test_minutely_missed_count_correct(self, monkeypatch):
         """Minutely advance counts all missed intervals, not just 1."""
@@ -272,17 +270,14 @@ class TestAdvanceOverdueRecurring:
 
         assert advance_overdue_recurring(item)
         assert item.missed_recurrences == 3
-        # Next due should be in the future, same day
-        assert item.due_date == date(2026, 3, 23)
-        assert item.due_time is not None
-        assert item.due_time > time(21, 42)
+        # The one at 21:42 has just come, and is not missed yet
+        assert (item.due_date, item.due_time) == (date(2026, 3, 23), time(21, 42))
 
 
-class TestMinutelyAdvanceGoesToTheNextOccurrence:
-    """A task repeating every N minutes that is missed moves on to the
-    first occurrence after the present time. A running application
-    advances it within moments of its due time; it then goes one
-    interval on, not two."""
+class TestMinutelyStaysUntilTheNextOccurrence:
+    """A task repeating every N minutes stays at an occurrence until the
+    next one comes, as one repeating by the day does (#193): Done and
+    Snooze are then about the occurrence that was just due."""
 
     @staticmethod
     def _at(monkeypatch, now):
@@ -306,68 +301,56 @@ class TestMinutelyAdvanceGoesToTheNextOccurrence:
         item.due_time = due_time
         return item
 
-    def test_advanced_a_moment_after_its_due_time(self, monkeypatch):
+    @pytest.mark.parametrize("now", [time(14, 10, 2), time(14, 30), time(14, 34, 59)])
+    def test_stays_while_the_next_one_is_ahead(self, monkeypatch, now):
         from datetime import datetime
 
-        self._at(monkeypatch, datetime(2026, 3, 23, 14, 10, 2))
+        self._at(monkeypatch, datetime.combine(date(2026, 3, 23), now))
+        item = self._every(25, date(2026, 3, 23), time(14, 10))
+        before = item.updated_at
+
+        assert not advance_overdue_recurring(item)
+        assert (item.due_time, item.missed_recurrences) == (time(14, 10), 0)
+        assert item.updated_at == before
+
+    @pytest.mark.parametrize(
+        ("now", "due", "missed"),
+        [
+            (time(14, 35), time(14, 35), 1),  # at the very moment
+            (time(14, 59, 59), time(14, 35), 1),
+            (time(15, 0), time(15, 0), 2),
+            (time(16, 0), time(15, 50), 4),
+        ],
+    )
+    def test_moves_to_the_latest_that_has_come(self, monkeypatch, now, due, missed):
+        from datetime import datetime
+
+        self._at(monkeypatch, datetime.combine(date(2026, 3, 23), now))
         item = self._every(25, date(2026, 3, 23), time(14, 10))
 
         assert advance_overdue_recurring(item)
-        assert (item.due_date, item.due_time) == (date(2026, 3, 23), time(14, 35))
-        assert item.missed_recurrences == 1
-
-    def test_advanced_within_its_first_interval(self, monkeypatch):
-        from datetime import datetime
-
-        self._at(monkeypatch, datetime(2026, 3, 23, 14, 30, 0))
-        item = self._every(25, date(2026, 3, 23), time(14, 10))
-
-        assert advance_overdue_recurring(item)
-        assert item.due_time == time(14, 35)
-        assert item.missed_recurrences == 1
-
-    def test_advanced_one_interval_late(self, monkeypatch):
-        """14:25 has gone by as well; the next one is 14:50."""
-        from datetime import datetime
-
-        self._at(monkeypatch, datetime(2026, 3, 23, 14, 30, 0))
-        item = self._every(25, date(2026, 3, 23), time(14, 0))
-
-        assert advance_overdue_recurring(item)
-        assert item.due_time == time(14, 50)
-        assert item.missed_recurrences == 1
-
-    def test_advanced_at_the_moment_of_a_later_occurrence(self, monkeypatch):
-        """An occurrence at the present time is not after it."""
-        from datetime import datetime
-
-        self._at(monkeypatch, datetime(2026, 3, 23, 14, 35, 0))
-        item = self._every(25, date(2026, 3, 23), time(14, 10))
-
-        assert advance_overdue_recurring(item)
-        assert item.due_time == time(15, 0)
+        assert (item.due_time, item.missed_recurrences) == (due, missed)
 
     def test_left_alone_it_comes_due_at_every_interval(self, monkeypatch):
-        """Advanced each time just after it comes due, as a running
-        application does: no occurrence is passed over."""
+        """Looked at once a minute, as a running application does: no
+        occurrence is passed over, and each is missed once."""
         from datetime import datetime
 
         item = self._every(25, date(2026, 3, 23), time(14, 10))
-        due_times = []
-        for _ in range(4):
-            assert item.due_date is not None and item.due_time is not None
-            due = datetime.combine(item.due_date, item.due_time)
-            self._at(monkeypatch, due + timedelta(seconds=1))
-            assert advance_overdue_recurring(item)
-            due_times.append(item.due_time)
+        due_times = [item.due_time]
+        for minute in range(101):
+            start = datetime(2026, 3, 23, 14, 10, 1)
+            self._at(monkeypatch, start + timedelta(minutes=minute))
+            if advance_overdue_recurring(item):
+                due_times.append(item.due_time)
 
-        assert due_times == [time(14, 35), time(15, 0), time(15, 25), time(15, 50)]
+        assert due_times == [time(14, 10), time(14, 35), time(15, 0), time(15, 25), time(15, 50)]
         assert item.missed_recurrences == 4
 
     def test_goes_over_midnight(self, monkeypatch):
         from datetime import datetime
 
-        self._at(monkeypatch, datetime(2026, 3, 23, 23, 50, 5))
+        self._at(monkeypatch, datetime(2026, 3, 24, 0, 15, 5))
         item = self._every(25, date(2026, 3, 23), time(23, 50))
 
         assert advance_overdue_recurring(item)
@@ -376,7 +359,7 @@ class TestMinutelyAdvanceGoesToTheNextOccurrence:
     def test_every_minute(self, monkeypatch):
         from datetime import datetime
 
-        self._at(monkeypatch, datetime(2026, 3, 23, 9, 0, 20))
+        self._at(monkeypatch, datetime(2026, 3, 23, 9, 1, 20))
         item = self._every(1, date(2026, 3, 23), time(9, 0))
 
         assert advance_overdue_recurring(item)
@@ -1004,7 +987,7 @@ class TestDoneANumberOfTimes:
         )
         days.now += timedelta(hours=5, minutes=30)
         assert advance_overdue_recurring(item)
-        assert (item.complete, item.due_time, item.missed_recurrences) == (False, time(6), 5)
+        assert (item.complete, item.due_time, item.missed_recurrences) == (False, time(5), 5)
 
     def test_the_end_date_still_ends_one_by_the_minute(self, days):
         item = days.task(
@@ -1014,12 +997,12 @@ class TestDoneANumberOfTimes:
             recurrence_end_count=9,
             recurrence_end_date=days.START,
         )
-        days.now += timedelta(hours=22, minutes=30)
+        days.now += timedelta(hours=23, minutes=30)
         assert advance_overdue_recurring(item)
         assert (item.complete, item.due_time) == (False, time(23))
         days.now += timedelta(hours=1)
         assert advance_overdue_recurring(item)
-        assert item.complete
+        assert (item.complete, item.missed_recurrences) == (True, 2)
 
     def test_the_end_date_still_ends_it(self, days):
         end = days.START + timedelta(days=2)

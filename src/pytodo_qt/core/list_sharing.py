@@ -106,7 +106,7 @@ def merge_from_device(
         left_out += len(strangers)
         list_of.update(dict.fromkeys(remote_list.items, list_id))
 
-        local_list = database.lists.get(list_id)
+        local_list = database.get_list(list_id)
         if local_list is None:
             remote_list.name = database.resolve_name_collision(remote_list.name, peer_name)
             database.lists[list_id] = remote_list
@@ -164,7 +164,7 @@ def _merge_list(
         took = True
 
     for item_id, remote_item in remote_list.items.items():
-        local_item = local_list.items.get(item_id)
+        local_item = local_list.get_item(item_id)
         if local_item is None:
             local_list.items[item_id] = remote_item
             took = True

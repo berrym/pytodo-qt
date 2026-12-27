@@ -1281,6 +1281,7 @@ class TestEveryReportIsMadeTheSameWay:
         )
         main._record_unseen_changes = MagicMock()
         main._reconcile_board_columns = MagicMock()
+        main._move_repeating_on = MagicMock()
         main._save_database = MagicMock()
         messages.information(main, "Sync Complete", "Successfully pulled 20 bytes from host:5364")
         MainWindow._merge_sync_data(main, b"{}", "Laptop")

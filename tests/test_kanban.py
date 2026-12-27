@@ -6,9 +6,13 @@ from datetime import date, timedelta
 from unittest.mock import MagicMock
 from uuid import uuid4
 
-from PyQt6.QtWidgets import QLabel, QPushButton
+from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtGui import QColor, QKeySequence, QShortcut
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QCheckBox, QLabel, QMainWindow, QPushButton
 
 from pytodo_qt.core.models import create_todo_item, create_todo_list
+from pytodo_qt.gui.styles.themes import get_colors
 from pytodo_qt.gui.widgets.kanban_board import (
     BOARD_PRESETS,
     KanbanBoardWidget,
@@ -1507,6 +1511,225 @@ class TestKeyboardNavigation:
         card = board._get_focused_card()
         assert card is not None
         assert card._item_id is not None
+
+
+class _BoardInWindow:
+    """A board in a window with the main window's shortcuts for its lists,
+    where a move is carried out as the main window does it."""
+
+    def __init__(self, qtbot, titles: tuple[str, ...] = ("a", "b", "c")) -> None:
+        self.window = QMainWindow()
+        self.board = KanbanBoardWidget()
+        self.window.setCentralWidget(self.board)
+        qtbot.addWidget(self.window)
+        self.list_switches: list[str] = []
+        for key in ("Ctrl+Left", "Ctrl+Right"):
+            shortcut = QShortcut(QKeySequence(key), self.window)
+            shortcut.activated.connect(lambda k=key: self.list_switches.append(k))
+        self.list = create_todo_list("Test")
+        for title in titles:
+            self.list.add_item(create_todo_item(title, board_column="To Do"))
+        self.board.set_list(self.list)
+        self.board.item_column_changed.connect(self._move)
+        self.window.resize(1100, 500)
+        self.window.show()
+        self.window.activateWindow()
+        self.board.setFocus()
+        qtbot.waitUntil(self.board.hasFocus)
+
+    def _move(self, item_id, column: str) -> None:
+        item = self.list.get_item(item_id)
+        assert item is not None
+        item.board_column = column
+        self.board.refresh()
+
+    def press(self, key: Qt.Key, *modifiers: Qt.KeyboardModifier) -> None:
+        """Press a key where the keyboard focus is."""
+        held = Qt.KeyboardModifier.NoModifier
+        for modifier in modifiers:
+            held |= modifier
+        holder = QApplication.focusWidget()
+        assert holder is not None
+        QTest.keyClick(holder, key, held)
+
+    def move(self, key: Qt.Key) -> None:
+        self.press(key, Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier)
+
+    def card(self, title: str) -> KanbanCardWidget:
+        for col in self.board._columns:
+            for card in col._cards:
+                if self.title(card) == title:
+                    return card
+        raise AssertionError(f"no card {title}")
+
+    def title(self, card: KanbanCardWidget) -> str:
+        item = self.list.get_item(card._item_id)
+        assert item is not None
+        return item.reminder
+
+    @property
+    def marked(self) -> dict[str, str]:
+        """The cards with a border of their own, by title."""
+        found = {}
+        for col in self.board._columns:
+            for card in col._cards:
+                if card.styleSheet() == card._style_selected:
+                    found[self.title(card)] = "selected"
+                elif card.styleSheet() == card._style_focused:
+                    found[self.title(card)] = "focused"
+        return found
+
+    @property
+    def columns(self) -> dict[str, str]:
+        return {item.reminder: item.board_column for item in self.list.items.values()}
+
+
+class TestMovingACardByKey:
+    """Ctrl+Shift+Left and Ctrl+Shift+Right (#180)."""
+
+    def test_the_keys_move_the_card_and_the_outline_goes_with_it(self, qtbot):
+        shown = _BoardInWindow(qtbot)
+        shown.press(Qt.Key.Key_Down)
+        assert shown.marked == {"a": "focused"}
+        shown.move(Qt.Key.Key_Right)
+        assert shown.columns == {"a": "In Progress", "b": "To Do", "c": "To Do"}
+        assert shown.marked == {"a": "focused"}
+        shown.move(Qt.Key.Key_Right)
+        assert shown.columns == {"a": "Done", "b": "To Do", "c": "To Do"}
+        shown.move(Qt.Key.Key_Left)
+        assert shown.columns == {"a": "In Progress", "b": "To Do", "c": "To Do"}
+        assert shown.marked == {"a": "focused"}
+        assert shown.list_switches == []
+
+    def test_the_keys_without_shift_still_switch_the_list(self, qtbot):
+        shown = _BoardInWindow(qtbot)
+        shown.press(Qt.Key.Key_Down)
+        shown.press(Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
+        shown.press(Qt.Key.Key_Left, Qt.KeyboardModifier.ControlModifier)
+        assert shown.list_switches == ["Ctrl+Right", "Ctrl+Left"]
+        assert set(shown.columns.values()) == {"To Do"}
+
+    def test_a_clicked_card_is_the_one_that_moves(self, qtbot):
+        shown = _BoardInWindow(qtbot)
+        shown.press(Qt.Key.Key_Down)
+        QTest.mouseClick(shown.card("c"), Qt.MouseButton.LeftButton, pos=QPoint(20, 8))
+        assert shown.marked == {"c": "selected"}
+        shown.move(Qt.Key.Key_Right)
+        shown.move(Qt.Key.Key_Right)
+        assert shown.columns == {"a": "To Do", "b": "To Do", "c": "Done"}
+        assert shown.marked == {"c": "selected"}
+
+    def test_space_after_a_click_ticks_the_clicked_card(self, qtbot):
+        shown = _BoardInWindow(qtbot)
+        ticked = []
+        shown.board.toggle_requested.connect(
+            lambda: ticked.extend(shown.board.get_selected_item_ids())
+        )
+        shown.press(Qt.Key.Key_Down)
+        QTest.mouseClick(shown.card("c"), Qt.MouseButton.LeftButton, pos=QPoint(20, 8))
+        shown.press(Qt.Key.Key_Space)
+        assert ticked == [shown.card("c")._item_id]
+
+    def test_the_arrows_go_on_from_a_clicked_card(self, qtbot):
+        shown = _BoardInWindow(qtbot)
+        QTest.mouseClick(shown.card("a"), Qt.MouseButton.LeftButton, pos=QPoint(20, 8))
+        assert shown.board.hasFocus()
+        shown.press(Qt.Key.Key_Down)
+        assert shown.marked == {"a": "selected", "b": "focused"}
+
+    def test_the_keys_work_from_a_control_of_the_board(self, qtbot):
+        """The control goes with the redraw, and the next press works too."""
+        shown = _BoardInWindow(qtbot)
+        shown.press(Qt.Key.Key_Down)
+        box = shown.card("a").findChild(QCheckBox)
+        assert box is not None
+        box.setFocus(Qt.FocusReason.TabFocusReason)
+        assert box.hasFocus()
+        shown.move(Qt.Key.Key_Right)
+        assert shown.board.hasFocus()
+        shown.move(Qt.Key.Key_Right)
+        assert shown.columns["a"] == "Done"
+
+    def test_a_card_that_is_gone_passes_the_keys_to_no_other(self, qtbot):
+        shown = _BoardInWindow(qtbot)
+        shown.press(Qt.Key.Key_Down)
+        shown.press(Qt.Key.Key_Down)
+        gone = shown.list.get_item(shown.card("b")._item_id)
+        assert gone is not None
+        gone.mark_deleted()
+        shown.board.refresh()
+        assert shown.marked == {}
+        shown.move(Qt.Key.Key_Right)
+        assert set(shown.columns.values()) == {"To Do"}
+        shown.press(Qt.Key.Key_Down)
+        assert shown.marked == {"c": "focused"}
+
+    def test_another_list_starts_without_a_chosen_card(self, qtbot):
+        """And at its first column, whichever was reached in the last."""
+        shown = _BoardInWindow(qtbot)
+        shown.press(Qt.Key.Key_Down)
+        shown.move(Qt.Key.Key_Right)
+        assert shown.board._focus_col == 1
+        shown.list = create_todo_list("Other")
+        shown.list.add_item(create_todo_item("x", board_column="To Do"))
+        shown.list.add_item(create_todo_item("y", board_column="In Progress"))
+        shown.board.set_list(shown.list)
+        assert shown.marked == {}
+        shown.press(Qt.Key.Key_Down)
+        assert shown.marked == {"x": "focused"}
+
+    def test_a_card_whose_box_was_ticked_is_the_one_that_moves(self, qtbot):
+        shown = _BoardInWindow(qtbot)
+        shown.press(Qt.Key.Key_Down)
+        box = shown.card("c").findChild(QCheckBox)
+        assert box is not None
+        box.click()
+        shown.move(Qt.Key.Key_Right)
+        assert shown.columns == {"a": "To Do", "b": "To Do", "c": "In Progress"}
+
+    def test_a_key_held_down_moves_the_card_once(self, qtbot):
+        """It would go on to the last column, which finishes the task."""
+        shown = _BoardInWindow(qtbot)
+        keys = shown.board.findChildren(QShortcut)
+        assert len(keys) == 2
+        assert not any(key.autoRepeat() for key in keys)
+
+    def test_a_card_moved_out_of_sight_is_scrolled_to(self, qtbot):
+        """In the middle of its new column, so not by going to an end."""
+        shown = _BoardInWindow(qtbot, tuple(f"t{n:02}" for n in range(40)))
+        for item in shown.list.items.values():
+            if item.reminder != "t20":
+                item.board_column = "In Progress"
+        shown.board.refresh()
+        shown.press(Qt.Key.Key_Down)
+        assert shown.marked == {"t20": "focused"}
+        shown.move(Qt.Key.Key_Right)
+
+        def in_sight(title: str) -> bool:
+            card = shown.card(title)
+            return card.visibleRegion().contains(card.rect())
+
+        qtbot.waitUntil(lambda: in_sight("t20"))
+        assert not in_sight("t00")
+        assert not in_sight("t39")
+
+    def test_the_marks_are_painted(self, qtbot):
+        """The outline was set, and Qt painted nothing of it."""
+        shown = _BoardInWindow(qtbot)
+        card = shown.card("a")
+        highlight = QColor(get_colors()["highlight"]).name()
+
+        def top_edge(selected: bool, focused: bool) -> set[bool]:
+            """Whether the points of the card's upper edge, clear of its
+            corners, are in the highlight color."""
+            card.set_marks(selected=selected, focused=focused)
+            image = card.grab().toImage()
+            points = range(image.width() // 4, image.width() * 3 // 4)
+            return {image.pixelColor(x, 0).name() == highlight for x in points}
+
+        assert top_edge(selected=False, focused=False) == {False}
+        assert top_edge(selected=False, focused=True) == {True, False}
+        assert top_edge(selected=True, focused=True) == {True}
 
 
 # ===========================================================================

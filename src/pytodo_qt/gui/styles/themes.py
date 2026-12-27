@@ -961,6 +961,27 @@ QListView#tagSuggestions::item:hover:!selected {{
     color: {colors["text"]};
 }}
 
+/* The sections of the settings: the row under the pointer is colored
+   as a tab under it is, so that the open section stands out. */
+QListView#sectionList {{
+    border: 2px solid {colors["border"]};
+}}
+
+QListView#sectionList:focus {{
+    border: 2px solid {colors["highlight"]};
+}}
+
+QListView#sectionList::item:hover:!selected {{
+    background-color: {colors["alternate_base"]};
+    color: {colors["text"]};
+}}
+
+/* Where a page goes on past the edge of its room. */
+QFrame#pageGoesOn {{
+    background-color: {colors["completed_text"]};
+    border: none;
+}}
+
 QTreeView {{
     background-color: {colors["base"]};
     color: {colors["text"]};

@@ -12,8 +12,9 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from PyQt6.QtCore import QCoreApplication, QMimeData, QPoint, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QDrag, QKeyEvent, QMouseEvent
+from PyQt6.QtGui import QDrag, QKeyEvent, QKeySequence, QMouseEvent, QShortcut
 from PyQt6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -232,6 +233,13 @@ class KanbanCardWidget(QFrame):
         self._style_selected = (
             f"KanbanCardWidget {{ background: {bg};"
             f" border: 2px solid {colors['highlight']};"
+            f" border-left: 4px solid {border_color};"
+            " border-radius: 8px; padding: 0px; }"
+        )
+        # A border: Qt paints the `outline` of a style sheet on no card.
+        self._style_focused = (
+            f"KanbanCardWidget {{ background: {bg};"
+            f" border: 2px dashed {colors['highlight']};"
             f" border-left: 4px solid {border_color};"
             " border-radius: 8px; padding: 0px; }"
         )
@@ -619,7 +627,20 @@ class KanbanCardWidget(QFrame):
 
     def set_selected(self, selected: bool) -> None:
         """Set visual selection state."""
-        self.setStyleSheet(self._style_selected if selected else self._style_normal)
+        self.set_marks(selected=selected, focused=False)
+
+    def set_marks(self, *, selected: bool, focused: bool) -> None:
+        """Mark the card as selected, or else as the one the keys act on.
+
+        A card that is both is drawn as selected: no other card has the
+        dashed border then, which says where the keys are.
+        """
+        if selected:
+            style = self._style_selected
+        else:
+            style = self._style_focused if focused else self._style_normal
+        if style != self.styleSheet():
+            self.setStyleSheet(style)
 
     def mouseDoubleClickEvent(self, a0: QMouseEvent | None) -> None:  # noqa: N802
         """Handle double-click — emit for edit reminder."""
@@ -757,6 +778,9 @@ class KanbanColumnWidget(QFrame):
 
         # Scroll area for cards
         scroll = QScrollArea()
+        # It would take the keyboard at a click on a card, and the arrow
+        # keys would scroll it instead of going from card to card.
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         # Named, and the rules given a selector: a sheet of bare
@@ -828,6 +852,10 @@ class KanbanColumnWidget(QFrame):
         # Scrolled by something else: the old position is no longer wanted.
         if not self._restoring_scroll:
             self._scroll_to_restore = None
+
+    def show_card(self, card: KanbanCardWidget) -> None:
+        """Scroll the cards so that this one is seen."""
+        self._scroll.ensureWidgetVisible(card)
 
     def add_card(self, card: KanbanCardWidget) -> None:
         """Add a card to this column."""
@@ -1007,14 +1035,28 @@ class KanbanBoardWidget(QWidget):
         self._refresh_pending = False
         self._focus_col: int = 0
         self._focus_card: int = -1  # -1 = no card focused
+        self._focus_place: int = 0  # where Up and Down go on from then
         self._focus_session_item_id: UUID | None = None  # Active pomodoro item
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        # Shortcuts and not key presses, so that they also work from a
+        # button or a check box of the board. The window has Ctrl+Left and
+        # Ctrl+Right for its lists, and a window's shortcut comes first.
+        for keys, direction in (("Ctrl+Shift+Left", -1), ("Ctrl+Shift+Right", 1)):
+            move = QShortcut(QKeySequence(keys), self)
+            move.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            # A key held down would take the card into the last column and
+            # finish its task.
+            move.setAutoRepeat(False)
+            move.activated.connect(lambda by=direction: self._move_card_to_adjacent(by))
 
         # Horizontal scroll area for columns
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
 
         scroll = QScrollArea()
+        # A click on a card gives the keyboard to the board, not to this.
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         scroll.setWidgetResizable(True)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setObjectName("kanbanBoardScroll")
@@ -1157,9 +1199,18 @@ class KanbanBoardWidget(QWidget):
         # of the same name. Another list starts from the top.
         list_id = self._todo_list.id if self._todo_list is not None else None
         scroll_positions: dict[str, int] = {}
-        if list_id is not None and list_id == self._shown_list_id:
+        same_list = list_id is not None and list_id == self._shown_list_id
+        if same_list:
             scroll_positions = {col.column_name: col.scroll_position() for col in self._columns}
         self._shown_list_id = list_id
+        focused = self._get_focused_card()
+        focused_item_id = focused._item_id if focused is not None and same_list else None
+
+        # The keyboard focus of a widget that goes would pass to whatever
+        # comes after it in the window, and the board's keys with it.
+        holder = QApplication.focusWidget()
+        if holder is not None and any(col.isAncestorOf(holder) for col in self._columns):
+            self.setFocus()
 
         # Clear existing columns and add-column button
         for col in self._columns:
@@ -1238,6 +1289,19 @@ class KanbanBoardWidget(QWidget):
             self._columns.append(col_widget)
             col_widget.restore_scroll_position(scroll_positions.get(col_name, 0))
 
+        # The keys go on acting on the same card, wherever it is now. Where
+        # it is no longer shown they act on none: the card that took its
+        # place was not chosen by anyone.
+        if not same_list:
+            self._focus_col = self._focus_place = 0
+            self._focus_card = -1
+        elif focused_item_id is None or not self._focus_on(focused_item_id):
+            if focused_item_id is not None:
+                self._focus_place = self._focus_card
+            self._focus_card = -1
+            self._focus_col = max(0, min(self._focus_col, len(self._columns) - 1))
+        self._mark_cards()
+
         # "Board Layout" preset button
         self._layout_btn = QPushButton("\u2699 Layout")  # ⚙ Layout
         self._layout_btn.setFixedWidth(100)
@@ -1285,23 +1349,15 @@ class KanbanBoardWidget(QWidget):
         if a0 is None:
             return
         key = a0.key()
-        modifiers = a0.modifiers()
-        ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
 
         if not self._columns:
             super().keyPressEvent(a0)
             return
 
         if key == Qt.Key.Key_Left:
-            if ctrl:
-                self._move_card_to_adjacent(-1)
-            else:
-                self._move_focus_column(-1)
+            self._move_focus_column(-1)
         elif key == Qt.Key.Key_Right:
-            if ctrl:
-                self._move_card_to_adjacent(1)
-            else:
-                self._move_focus_column(1)
+            self._move_focus_column(1)
         elif key == Qt.Key.Key_Up:
             self._move_focus_card(-1)
         elif key == Qt.Key.Key_Down:
@@ -1334,7 +1390,8 @@ class KanbanBoardWidget(QWidget):
                 self._focus_card = card_count - 1
             elif self._focus_card < 0 and card_count > 0:
                 self._focus_card = 0
-            self._update_focus_highlight()
+            self._mark_cards()
+            self._show_focused_card()
 
     def _move_focus_card(self, direction: int) -> None:
         """Move focus to adjacent card within current column."""
@@ -1344,21 +1401,22 @@ class KanbanBoardWidget(QWidget):
         card_count = len(col._cards)
         if card_count == 0:
             return
-        new_card = self._focus_card + direction
+        # With no card outlined, the one now at the place of the last.
+        new_card = self._focus_card + direction if self._focus_card >= 0 else self._focus_place
         if new_card < 0:
             new_card = 0
         elif new_card >= card_count:
             new_card = card_count - 1
         self._focus_card = new_card
-        self._update_focus_highlight()
+        self._mark_cards()
+        self._show_focused_card()
 
     def _select_focused_card(self) -> None:
         """Select the focused card (Enter key)."""
         card = self._get_focused_card()
         if card:
             self._selected_item_id = card._item_id
-            self._update_selection_highlight()
-            self._update_focus_highlight()
+            self._mark_cards()
 
     def _toggle_focused_card(self) -> None:
         """Toggle focused card (Space key)."""
@@ -1381,7 +1439,11 @@ class KanbanBoardWidget(QWidget):
             self.add_item_in_column_requested.emit(col_name)
 
     def _move_card_to_adjacent(self, direction: int) -> None:
-        """Move focused card to adjacent column (Ctrl+Left/Right)."""
+        """Move focused card to adjacent column (Ctrl+Shift+Left/Right).
+
+        The board is redrawn by the move, and refresh() puts the outline
+        on the same card again.
+        """
         card = self._get_focused_card()
         if not card or not self._columns:
             return
@@ -1389,6 +1451,8 @@ class KanbanBoardWidget(QWidget):
         if 0 <= target_col < len(self._columns):
             target_name = self._columns[target_col].column_name
             self.item_column_changed.emit(card._item_id, target_name)
+            # The new cards have no geometry before they are laid out.
+            QTimer.singleShot(0, self._show_focused_card)
 
     def _get_focused_card(self) -> KanbanCardWidget | None:
         """Get the currently focused card widget, or None."""
@@ -1399,61 +1463,48 @@ class KanbanBoardWidget(QWidget):
             return col._cards[self._focus_card]
         return None
 
-    def _update_focus_highlight(self) -> None:
-        """Update visual focus indicator on cards."""
+    def _focus_on(self, item_id: UUID) -> bool:
+        """Make this task's card the one the keys act on, if it is shown."""
         for col_idx, col in enumerate(self._columns):
             for card_idx, card in enumerate(col._cards):
-                if col_idx == self._focus_col and card_idx == self._focus_card:
-                    # Focused card gets a dotted outline
-                    colors = self._get_colors_cached()
-                    card.setProperty("kanban_focused", True)
-                    # Update existing style — add focus border
-                    current = card.styleSheet()
-                    if "outline:" not in current:
-                        card.setStyleSheet(
-                            current.rstrip().rstrip("}")
-                            + f"\n  outline: 2px dotted {colors['highlight']};\n}}"
-                        )
-                else:
-                    if card.property("kanban_focused"):
-                        card.setProperty("kanban_focused", False)
-                        # Remove focus outline by re-triggering style
-                        style = card.styleSheet()
-                        # Remove outline line
-                        lines = [ln for ln in style.split("\n") if "outline:" not in ln]
-                        card.setStyleSheet("\n".join(lines))
-        # Ensure focused card is visible (auto-scroll)
-        card = self._get_focused_card()
-        if card:
-            card.ensurePolished()
-            # Scroll column into view
-            if self._columns and self._focus_col < len(self._columns):
-                col_widget = self._columns[self._focus_col]
-                self._scroll.ensureWidgetVisible(col_widget)
+                if card._item_id == item_id:
+                    self._focus_col = col_idx
+                    self._focus_card = card_idx
+                    return True
+        return False
 
-    def _update_selection_highlight(self) -> None:
-        """Update visual selection border on cards."""
+    def _mark_cards(self) -> None:
+        """Show which card is selected, and which one the keys act on."""
+        focused = self._get_focused_card()
         for col in self._columns:
             for card in col._cards:
-                card.set_selected(card._item_id == self._selected_item_id)
+                card.set_marks(
+                    selected=card._item_id == self._selected_item_id, focused=card is focused
+                )
 
-    def _get_colors_cached(self) -> dict[str, str]:
-        """Get colors (cached from last refresh)."""
-        return get_colors()
+    def _show_focused_card(self) -> None:
+        """Scroll to the card the keys act on."""
+        card = self._get_focused_card()
+        if card is not None:
+            col = self._columns[self._focus_col]
+            self._scroll.ensureWidgetVisible(col)
+            col.show_card(card)
 
     # -- Signal bridge methods (THE critical safety mechanism) --
 
     def _on_card_clicked(self, item_id: object) -> None:
-        """Handle card click — select it and highlight."""
+        """Handle card click — select it, and let the keys act on it."""
         if isinstance(item_id, UUID):
             self._selected_item_id = item_id
-            self._update_selection_highlight()
+            self._focus_on(item_id)
+            self._mark_cards()
             self.item_selected.emit(item_id)
 
     def _on_card_toggle(self, item_id: object) -> None:
         """Bridge: card checkbox → select + emit no-args toggle."""
         if isinstance(item_id, UUID):
             self._selected_item_id = item_id
+            self._focus_on(item_id)
             self.toggle_requested.emit()
 
     def _on_card_double_clicked(self, item_id: object) -> None:

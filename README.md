@@ -6,7 +6,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
-[![basedpyright](https://img.shields.io/badge/type%20checked-basedpyright-blue.svg)](https://github.com/DetachHead/basedpyright)
+[![ty](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ty/main/assets/badge/v0.json)](https://github.com/astral-sh/ty)
 
 > ## v0.3.11 beta is here
 >
@@ -271,7 +271,14 @@ Appearance Options:
   -t, --theme {light,dark,system}
   --scale {100,110,125,150,175,200}
                            size of the whole interface in percent, for this start
+
+Log Options:
+  --debug-log              write every line of detail to the log file, for this start
 ```
+
+### Log
+
+The log is `~/.local/state/pytodo-qt/pytodo-qt.log` on every platform, with up to four older files beside it (`pytodo-qt.log.1` is the newest of them). Each holds 2 MB, so the log never takes more than 10 MB. Routine detail is left out of the file, except for the lines that led up to an error; `--debug-log` writes all of it. A terminal shows every line.
 
 ## Configuration
 
@@ -343,8 +350,9 @@ pytest
 ruff check src/ tests/
 ruff format src/ tests/
 
-# Type check
-basedpyright src/
+# Type check, for this system or for another one
+ty check
+ty check --python-platform win32   # or linux, darwin
 ```
 
 ## License

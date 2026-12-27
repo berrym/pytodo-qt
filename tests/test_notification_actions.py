@@ -10,8 +10,7 @@ the window, as the command tests do (tests/test_pomodoro.py).
 from __future__ import annotations
 
 import asyncio
-import time
-from datetime import date
+from datetime import date, datetime, time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -19,14 +18,14 @@ from unittest.mock import MagicMock
 import pytest
 from PyQt6.QtGui import QUndoStack
 
-from pytodo_qt.core.config import NotificationConfig
+from pytodo_qt.core.config import NotificationConfig, TimeBlockConfig
 from pytodo_qt.core.database import DatabaseStorage
 from pytodo_qt.core.models import Database, create_todo_item, create_todo_list
-from pytodo_qt.core.notification_policy import FiredKey
+from pytodo_qt.core.notification_policy import FiredKey, PolicySettings
 from pytodo_qt.gui import main_window as main_window_module
 from pytodo_qt.gui.completion_report import CompletionBefore
 from pytodo_qt.gui.main_window import MainWindow
-from pytodo_qt.gui.task_notifier import ReminderTarget
+from pytodo_qt.gui.task_notifier import ReminderTarget, TaskNotifier
 from pytodo_qt.gui.widgets.notification_overlay import NotificationManager
 
 KEY_TIME = "2026-11-23T14:30"
@@ -66,6 +65,14 @@ def _window(tmp_path: Path, *items) -> SimpleNamespace:
         _report_completion=MagicMock(),
         tr=lambda text: text,
         list=todo_list,
+    )
+    window._task_notifier = TaskNotifier(
+        storage=storage,
+        lists=lambda: db.lists.values(),
+        settings=PolicySettings,
+        time_blocks=TimeBlockConfig,
+        time_format=lambda: "24h",
+        deliver=MagicMock(),
     )
     for name in ("_find_item_anywhere", "_completion_command", "_on_notification_action"):
         setattr(window, name, getattr(MainWindow, name).__get__(window))
@@ -162,14 +169,15 @@ def test_a_task_in_another_list_is_found(tmp_path, qtbot):
 
 def test_snooze_puts_the_reminder_off_for_the_set_minutes(tmp_path, qtbot):
     item = create_todo_item("Call the bank")
+    item.due_date, item.due_time = date(2026, 11, 23), time(14, 30)
     window = _window(tmp_path, item)
-    before = time.time()
-    window._on_notification_action("snooze", _target(item))
-    ((key, until),) = window._storage.get_snoozed_reminders().items()
-    assert key == (str(item.id), "lead", KEY_TIME)
-    # An absolute moment: the press, and the setting's 15 minutes.
-    assert before + 15 * 60 <= until <= time.time() + 15 * 60
-    assert _said(window) == ["Reminder snoozed for 15 min"]
+    window._task_notifier._clock = lambda: datetime(2026, 11, 23, 14, 15, 40)
+    window._on_notification_action("snooze", _target(item, "due_now"))
+    ((key, (until, _missed)),) = window._storage.get_snoozed_reminders().items()
+    assert key == (str(item.id), "due_now", KEY_TIME)
+    # An absolute moment: the minute of the press, and the setting's 15.
+    assert until == datetime(2026, 11, 23, 14, 30).timestamp()
+    assert _said(window) == ["Reminder snoozed until 14:30"]
     # No change to the task, and no undo step.
     assert window._undo_stack.count() == 0
     assert item.complete is False
@@ -275,6 +283,7 @@ def _deliverer(notifier=None) -> SimpleNamespace:
         _notifier=notifier,
         _notification_manager=MagicMock(),
         _actionable=[],
+        _arriving=[],
         _ACTIONABLE_KEPT=MainWindow._ACTIONABLE_KEPT,
         _OS_BUTTONS=MainWindow._OS_BUTTONS,
         actions=[],
@@ -463,7 +472,7 @@ def test_a_notification_without_a_task_is_delivered_as_before(platform, monkeypa
     """The summary and several reminders in one: no buttons, gone by
     itself."""
     created = []
-    window = SimpleNamespace(_notify=MagicMock(return_value=None))
+    window = SimpleNamespace(_notify=MagicMock(return_value=None), _kept_for_start=None)
 
     def fake_create_task(coroutine):
         created.append(coroutine)

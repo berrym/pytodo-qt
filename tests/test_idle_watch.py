@@ -215,14 +215,14 @@ class TestIdle:
         assert not watch.is_running()
         assert watch.calls == 0
 
-    def test_nor_when_it_was_turned_off_meanwhile(self, main, watch, setting):
+    def test_nor_when_it_was_turned_off_meanwhile(self, main, watch, setting, qtbot):
         said = []
         watch.idle.connect(lambda: said.append(True))
         watch.start()
         setting.minutes = 0
         watch._timer.start(1)
-        QTest.qWait(50)
-        assert said == [] and not watch.is_running()
+        qtbot.waitUntil(lambda: not watch.is_running(), timeout=3000)
+        assert said == []
 
 
 class TestNothingIsListenedToAfterward:

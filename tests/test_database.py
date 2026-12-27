@@ -1549,19 +1549,19 @@ class TestSnoozedReminders:
         with tempfile.TemporaryDirectory() as tmpdir:
             storage = self._storage(tmpdir)
             try:
-                storage.snooze_reminder(self.KEY, 1795400000.5)
-                assert storage.get_snoozed_reminders() == {self.KEY: 1795400000.5}
+                storage.snooze_reminder(self.KEY, 1795400000.5, 3)
+                assert storage.get_snoozed_reminders() == {self.KEY: (1795400000.5, 3)}
             finally:
                 storage.close()
 
     def test_it_outlives_a_restart(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             storage = self._storage(tmpdir)
-            storage.snooze_reminder(self.KEY, 1795400000.0)
+            storage.snooze_reminder(self.KEY, 1795400000.0, 0)
             storage.close()
             storage = self._storage(tmpdir)
             try:
-                assert storage.get_snoozed_reminders() == {self.KEY: 1795400000.0}
+                assert storage.get_snoozed_reminders() == {self.KEY: (1795400000.0, 0)}
             finally:
                 storage.close()
 
@@ -1569,9 +1569,9 @@ class TestSnoozedReminders:
         with tempfile.TemporaryDirectory() as tmpdir:
             storage = self._storage(tmpdir)
             try:
-                storage.snooze_reminder(self.KEY, 1795400000.0)
-                storage.snooze_reminder(self.KEY, 1795400600.0)
-                assert storage.get_snoozed_reminders() == {self.KEY: 1795400600.0}
+                storage.snooze_reminder(self.KEY, 1795400000.0, 0)
+                storage.snooze_reminder(self.KEY, 1795400600.0, 0)
+                assert storage.get_snoozed_reminders() == {self.KEY: (1795400600.0, 0)}
             finally:
                 storage.close()
 
@@ -1580,11 +1580,11 @@ class TestSnoozedReminders:
         with tempfile.TemporaryDirectory() as tmpdir:
             storage = self._storage(tmpdir)
             try:
-                storage.snooze_reminder(self.KEY, 1.0)
-                storage.snooze_reminder(other, 2.0)
+                storage.snooze_reminder(self.KEY, 1.0, 0)
+                storage.snooze_reminder(other, 2.0, 0)
                 storage.forget_snoozed_reminders([self.KEY])
                 storage.forget_snoozed_reminders([])
-                assert storage.get_snoozed_reminders() == {other: 2.0}
+                assert storage.get_snoozed_reminders() == {other: (2.0, 0)}
             finally:
                 storage.close()
 
@@ -1606,11 +1606,30 @@ class TestSnoozedReminders:
             finally:
                 storage.close()
 
+    def test_a_snooze_from_before_the_missed_count_is_kept_without_one(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            storage = self._storage(tmpdir)
+            storage.snooze_reminder(self.KEY, 5.0, 2)
+            storage.close()
+            raw = sqlite3.connect(Path(tmpdir) / "test.db")
+            raw.execute("ALTER TABLE snoozed_reminders DROP COLUMN missed")
+            raw.execute("UPDATE metadata SET value = '31' WHERE key = 'schema_version'")
+            raw.commit()
+            raw.close()
+            storage = self._storage(tmpdir)
+            try:
+                assert storage.get_schema_version() == SCHEMA_VERSION
+                assert storage.get_snoozed_reminders() == {self.KEY: (5.0, None)}
+                storage.snooze_reminder(self.KEY, 6.0, 2)
+                assert storage.get_snoozed_reminders() == {self.KEY: (6.0, 2)}
+            finally:
+                storage.close()
+
     def test_clear_removes_them(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             storage = self._storage(tmpdir)
             try:
-                storage.snooze_reminder(self.KEY, 1.0)
+                storage.snooze_reminder(self.KEY, 1.0, 0)
                 storage.clear()
                 assert storage.get_snoozed_reminders() == {}
             finally:

@@ -51,7 +51,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from enum import Enum
 from typing import NamedTuple
@@ -59,7 +59,15 @@ from uuid import UUID
 
 from .config import AppConfig, TimeBlockConfig
 from .meeting_link import detect_meeting_link
-from .models import TodoItem, TodoList, has_just_moved_on
+from .models import (
+    TodoItem,
+    TodoList,
+    has_just_moved_on,
+    occurrence_date,
+    occurrences_since,
+    recurrence_day_of,
+    went_by_undone,
+)
 
 # A due-now alert is still worth showing this long after the due time.
 # Past that, the moment is reported as missed instead.
@@ -136,6 +144,10 @@ class Reminder:
     """Whole minutes from now until ``at``, rounded up; 0 for due-now."""
     snoozed: bool = False
     """Put off with Snooze on its notification, and back now."""
+    completions: int = 0
+    """How often the item, if it repeats, had been completed by then."""
+    missed: int = 0
+    """How many occurrences it had missed while it was at this one."""
 
     @property
     def key(self) -> FiredKey:
@@ -153,6 +165,40 @@ class TimedItem:
     at: datetime
     is_event: bool
     block: str | None
+
+
+class Snooze(NamedTuple):
+    """A reminder put off with Snooze on its notification."""
+
+    until: datetime
+    """The moment it comes back, in the same time as ``now``."""
+    missed: int | None
+    """``Reminder.missed`` of it; None where that is not known."""
+
+
+class SnoozeForecast(NamedTuple):
+    """What comes of a reminder put off now, if nothing is changed."""
+
+    returns: datetime | None
+    """When it comes back; None where the item's next occurrence is
+    reminded of by then, in its place."""
+    sooner: datetime | None
+    """The item's next reminder, where that comes first. None as well as
+    ``returns`` where quiet hours hold all that is left of the item."""
+    quiet: bool
+    """Whether it comes back later than asked, as quiet hours end."""
+
+
+class Standing(Enum):
+    """What has become of the occurrence a reminder was about."""
+
+    CURRENT = "current"
+    """The item is still at it, or somebody changed the item."""
+    UNDONE = "undone"
+    """It went by undone: the item moved on to a later one by itself, or
+    its end date closed it."""
+    DONE = "done"
+    """Somebody completed it."""
 
 
 class AdvanceCadence(Enum):
@@ -376,6 +422,183 @@ def _eligible_items(lists: Iterable[TodoList]) -> Iterable[TodoItem]:
                 yield item
 
 
+def _leaves_its_day(item: TodoItem, now: datetime) -> bool:
+    """Whether a repeating item is still at an earlier day's occurrence,
+    which it leaves for a later one when the items are moved on. One
+    repeating by the minute stays at each until the next has come, which
+    has an alert of its own."""
+    return (
+        item.is_recurring
+        and item.recurrence_type != "minutely"
+        and item.due_date is not None
+        and item.due_date < now.date()
+    )
+
+
+def _next_by_the_minute(item: TodoItem, anchor: datetime) -> datetime | None:
+    """When an item repeating by the minute comes up after ``anchor``."""
+    if item.recurrence_type != "minutely":
+        return None
+    following = anchor + timedelta(minutes=max(1, item.recurrence_interval))
+    end = item.recurrence_end_date
+    return None if end is not None and following.date() > end else following
+
+
+def _kinds_for(item: TodoItem, block: str | None, settings: PolicySettings) -> tuple[bool, bool]:
+    """Whether an item gets a lead reminder, and whether it gets a due-now
+    alert. ``block`` is the named time block it is anchored to, if any."""
+    # A sub-daily repeat is its own reminder; warning ahead of each
+    # one would double the volume for nothing.
+    lead = settings.lead_enabled and item.recurrence_type != "minutely"
+    # A block is a window, not a cutoff, so it gets no due-now alert.
+    due_now = block is None and (
+        settings.due_now is DueNowMode.ALL
+        or (settings.due_now is DueNowMode.DEADLINES and not is_event(item))
+    )
+    return lead, due_now
+
+
+def _to_the_minute(moment: datetime) -> datetime:
+    """A moment as the reminder keys give it."""
+    return moment.replace(second=0, microsecond=0)
+
+
+def standing_of(
+    item: TodoItem,
+    occurrence: datetime,
+    completions: int,
+    missed: int,
+    time_blocks: TimeBlockConfig,
+) -> Standing:
+    """What has become of the occurrence a reminder was about: the one of
+    its key. ``completions`` and ``missed`` are those of the reminder."""
+    anchored = anchor_for(item, time_blocks)
+    if anchored is not None:
+        at = _to_the_minute(anchored[0])
+        if went_by_undone(item, occurrence, at, missed):
+            return Standing.UNDONE
+        if occurrences_since(item, occurrence, at) and item.recurrence_count > completions:
+            return Standing.DONE
+    return Standing.DONE if item.complete else Standing.CURRENT
+
+
+def _snoozed_about(
+    item: TodoItem,
+    key: FiredKey,
+    missed: int | None,
+    settings: PolicySettings,
+    now: datetime,
+    time_blocks: TimeBlockConfig,
+) -> TimedItem | None:
+    """The item and the moment a snoozed reminder is about, or None where
+    it is no longer about the item as it is.
+
+    An item that left the moment undone, moving on by itself, is still
+    reminded of it, until the first reminder of the one it is at now.
+    """
+    anchored = anchor_for(item, time_blocks)
+    if anchored is None:
+        return None
+    anchor, block = anchored
+    lead, due_now = _kinds_for(item, block, settings)
+    if not (lead if key.kind == Kind.LEAD.value else due_now):
+        return None
+    timed = TimedItem(item.id, item.reminder, anchor, is_event(item), block)
+    if not item.complete and key.occurrence == anchor.isoformat(timespec="minutes"):
+        return timed
+    occurrence, at = datetime.fromisoformat(key.occurrence), _to_the_minute(anchor)
+    if missed is None or not went_by_undone(item, occurrence, at, missed):
+        return None
+    left = occurrences_since(item, occurrence, at)
+    first = anchor - timedelta(minutes=settings.lead_minutes) if lead else anchor
+    if left > 1 or (left == 1 and (item.complete or now >= first)):
+        return None
+    return replace(timed, at=occurrence)
+
+
+def _after_quiet(moment: datetime, settings: PolicySettings) -> datetime:
+    """When a timed reminder of ``moment`` is given: then, or as the quiet
+    hours that hold it end."""
+    if settings.quiet_allow_timed or not in_quiet_hours(moment.time(), settings):
+        return moment
+    end = datetime.combine(moment.date(), settings.quiet_end)
+    return end if end > moment else end + timedelta(days=1)
+
+
+def _following_reminder(
+    item: TodoItem, anchor: datetime, settings: PolicySettings, lead: bool, due_now: bool
+) -> datetime | None:
+    """When an open item is first reminded of the occurrence after the one
+    of ``anchor``, or None where there is none."""
+    if item.due_date is None or item.recurrence_type is None:
+        return None
+    times, end = item.recurrence_end_count, item.recurrence_end_date
+    if times is not None and item.recurrence_count >= times:
+        return None
+    if item.recurrence_type == "minutely":
+        return _next_by_the_minute(item, anchor) if due_now else None
+    day = occurrence_date(
+        item.due_date, item.recurrence_type, item.recurrence_interval, 1, recurrence_day_of(item)
+    )
+    if end is not None and day > end:
+        return None
+    following = datetime.combine(day, anchor.time())
+    if lead:
+        # The item is not at it before that day begins.
+        return max(
+            datetime.combine(day, time.min), following - timedelta(minutes=settings.lead_minutes)
+        )
+    return following if due_now else None
+
+
+def _ends_by_the_minute(item: TodoItem, start: datetime, moment: datetime) -> bool:
+    """Whether an item repeating by the minute, with an occurrence at
+    ``start``, is closed by its end date at ``moment``: the first
+    occurrence after that date has come."""
+    if item.recurrence_type != "minutely" or item.recurrence_end_date is None:
+        return False
+    step = timedelta(minutes=max(1, item.recurrence_interval))
+    latest = start + step * ((moment - start) // step)
+    return latest.date() > item.recurrence_end_date
+
+
+def forecast_snooze(
+    item: TodoItem,
+    key: FiredKey,
+    snooze: Snooze,
+    settings: PolicySettings,
+    now: datetime,
+    time_blocks: TimeBlockConfig,
+) -> SnoozeForecast | None:
+    """What comes of putting the reminder ``key`` off now, by the rules of
+    ``evaluate``; None where it would not come back: reminders are off, or
+    it is no longer about the item as it is."""
+    timed = _snoozed_about(item, key, snooze.missed, settings, now, time_blocks)
+    anchored = anchor_for(item, time_blocks)
+    if not settings.enabled or timed is None or anchored is None:
+        return None
+    anchor, block = anchored
+    lead, due_now = _kinds_for(item, block, settings)
+    own = following = None
+    if item.complete:
+        pass  # Closed by its end date: nothing more comes.
+    elif timed.at == anchor:
+        own = anchor if due_now and now < anchor else None
+        following = _following_reminder(item, anchor, settings, lead, due_now)
+    else:
+        following = anchor - timedelta(minutes=settings.lead_minutes) if lead else anchor
+    returns = _after_quiet(snooze.until, settings)
+    quiet = returns != snooze.until
+    sooner = None
+    if own is not None and (own := _after_quiet(own, settings)) < returns:
+        sooner = own
+    if following is not None and (given := _after_quiet(following, settings)) <= returns:
+        if given > following and _ends_by_the_minute(item, following, given):
+            given = None
+        return SnoozeForecast(None, sooner or given, False)
+    return SnoozeForecast(returns, sooner, quiet)
+
+
 def evaluate(
     lists: Iterable[TodoList],
     settings: PolicySettings,
@@ -384,20 +607,27 @@ def evaluate(
     time_blocks: TimeBlockConfig,
     *,
     focus_active: bool = False,
-    snoozed: Mapping[tuple[str, str, str], datetime] | None = None,
+    snoozed: Mapping[tuple[str, str, str], Snooze] | None = None,
+    leaving: bool = False,
 ) -> Evaluation:
     """Work out which notifications are due at ``now``.
+
+    With ``leaving``, only those of the repeating items about to move on
+    from an earlier day's occurrence: asked before they are moved, so that
+    an alert from just before midnight is not lost. The summary, the
+    preview and the snoozes are left to the evaluation after it.
 
     ``fired`` is the set of keys already recorded. The returned
     ``Evaluation.fired`` lists the keys this evaluation consumed; they
     must be recorded so the same notification is not produced again.
 
-    ``snoozed`` holds the reminders put off with Snooze, by key, with
-    the moment each comes back in the same time as ``now``. One whose
+    ``snoozed`` holds the reminders put off with Snooze, by key. One whose
     moment has come is a reminder again, held by quiet hours as any
     timed reminder is. One that no longer matches its item (done,
     deleted, rescheduled, or no longer the kind of reminder it was) is
-    dropped. Both are in ``Evaluation.snoozes_done``.
+    dropped. Both are in ``Evaluation.snoozes_done``. A repeating item
+    that has moved on by itself, as a daily one does at midnight, still
+    matches until its next reminder is due.
 
     ``focus_active`` is whether a focus session is running: a focus
     timer in its work phase, or a running stopwatch. A paused session
@@ -405,6 +635,10 @@ def evaluate(
     """
     if not settings.enabled:
         return Evaluation()
+    if leaving:
+        settings = replace(settings, summary_enabled=False, preview_enabled=False)
+        snoozed = None
+    lists = list(lists)  # Gone through again for the snoozes
 
     quiet = in_quiet_hours(now.time(), settings)
     # The summary and the report of missed items wait.
@@ -429,11 +663,11 @@ def evaluate(
     due_tomorrow = 0
     next_up: TimedItem | None = None
     first_tomorrow: TimedItem | None = None
-    # The reminder keys each item has as it is now, for the snoozes.
-    current: dict[FiredKey, TimedItem] = {}
 
     for item in _eligible_items(lists):
         assert item.due_date is not None  # narrowed by _eligible_items
+        if leaving and not _leaves_its_day(item, now):
+            continue
         if item.due_date == day:
             due_today += 1
         elif item.due_date < day:
@@ -466,19 +700,8 @@ def evaluate(
         occurrence = anchor.isoformat(timespec="minutes")
         lead_key = FiredKey(str(item.id), Kind.LEAD.value, occurrence)
         due_key = FiredKey(str(item.id), Kind.DUE_NOW.value, occurrence)
-        # A sub-daily repeat is its own reminder; warning ahead of each
-        # one would double the volume for nothing.
-        lead_applies = settings.lead_enabled and item.recurrence_type != "minutely"
-        # A block is a window, not a cutoff, so it gets no due-now alert.
-        due_applies = block is None and (
-            settings.due_now is DueNowMode.ALL
-            or (settings.due_now is DueNowMode.DEADLINES and not event)
-        )
+        lead_applies, due_applies = _kinds_for(item, block, settings)
         lead_at = anchor - lead
-        if lead_applies:
-            current[lead_key] = timed
-        if due_applies:
-            current[due_key] = timed
 
         if now < anchor:
             if anchor < day_end and (next_up is None or anchor < next_up.at):
@@ -496,12 +719,27 @@ def evaluate(
                     minutes_until = math.ceil((anchor - now).total_seconds() / 60)
                     reminders.append(
                         Reminder(
-                            item.id, item.reminder, Kind.LEAD, anchor, event, block, minutes_until
+                            item.id,
+                            item.reminder,
+                            Kind.LEAD,
+                            anchor,
+                            event,
+                            block,
+                            minutes_until,
+                            completions=item.recurrence_count,
+                            missed=item.missed_recurrences,
                         )
                     )
             continue
 
         # The anchor has passed.
+        following = _next_by_the_minute(item, anchor)
+        if (
+            following is not None
+            and now < following < day_end
+            and (next_up is None or following < next_up.at)
+        ):
+            next_up = replace(timed, at=following)
         age = now - anchor
         if age > STALE_AFTER and anchor < day_start:
             # An earlier day's item: it is simply overdue, and the
@@ -522,7 +760,17 @@ def evaluate(
                 pass
             elif fresh:
                 reminders.append(
-                    Reminder(item.id, item.reminder, Kind.DUE_NOW, anchor, event, block, 0)
+                    Reminder(
+                        item.id,
+                        item.reminder,
+                        Kind.DUE_NOW,
+                        anchor,
+                        event,
+                        block,
+                        0,
+                        completions=item.recurrence_count,
+                        missed=item.missed_recurrences,
+                    )
                 )
             else:
                 missed.append(timed)
@@ -539,15 +787,25 @@ def evaluate(
 
     snoozes_done: list[FiredKey] = []
     reminded = {r.item_id for r in reminders}
-    for raw_key, until in (snoozed or {}).items():
+    # Completed ones too: one closed by its end date was left undone.
+    items = {
+        str(item.id): item
+        for todo_list in (lists if snoozed else ())
+        if not (todo_list.deleted or todo_list.private)
+        for item in todo_list.active_items()
+    }
+    for raw_key, snooze in (snoozed or {}).items():
         key = FiredKey(*raw_key)
-        timed = current.get(key)
-        if timed is None or (timed.item_id in reminded and now >= until):
+        item = items.get(key.item_id)
+        timed = None
+        if item is not None:
+            timed = _snoozed_about(item, key, snooze.missed, settings, now, time_blocks)
+        if item is None or timed is None or (item.id in reminded and now >= snooze.until):
             # Not about the item as it is now; or the item has a
             # reminder of its own in this very notification.
             snoozes_done.append(key)
             continue
-        if now < until or timed_held:
+        if now < snooze.until or timed_held:
             continue
         snoozes_done.append(key)
         reminded.add(timed.item_id)
@@ -562,6 +820,8 @@ def evaluate(
                 timed.block,
                 minutes_until,
                 snoozed=True,
+                completions=item.recurrence_count,
+                missed=item.missed_recurrences if snooze.missed is None else snooze.missed,
             )
         )
 

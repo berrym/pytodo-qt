@@ -19,7 +19,7 @@ from __future__ import annotations
 import calendar
 import re
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from datetime import datetime as _datetime
@@ -2365,18 +2365,14 @@ def _extract_dates_and_times(
                         return last_d - timedelta(days=back)
                     return candidate
 
-                # Bind the local function to a typed name so pyright doesn't
-                # trip on the same-scope re-call below with
-                # "refers to itself" (false positive on the CI version).
-                resolve_fn: Callable[[int, int], date] = _resolve_nth_weekday  # pyright: ignore[reportGeneralTypeIssues]
-                resolved: date = resolve_fn(target_year, target_month)
+                resolved: date = _resolve_nth_weekday(target_year, target_month)
 
                 # Push to next year if the resolved date is already past.
                 # Only applies to bare month-name forms; "next/this/the
                 # month" already picked their target month explicitly.
                 if spec_tok.text in month_names and resolved < today:
                     target_year += 1
-                    resolved = resolve_fn(target_year, target_month)
+                    resolved = _resolve_nth_weekday(target_year, target_month)
 
                 _set_date(resolved, tok.start, tokens[month_spec_end].end)
                 # Always advance past the matched phrase so a non-
@@ -3352,7 +3348,8 @@ def _extract_dates_and_times(
                 and tracker.is_free(tok.start, tok.end)
             }
             if results:
-                for matched_text, dt in results:
+                for hit in results:
+                    matched_text, dt = hit[0], hit[1]
                     # The fallback normalizes superscripts to decimal digits. They
                     # belong to the task name, not a numeric date/time component.
                     if any(char.isdigit() and not char.isdecimal() for char in matched_text):

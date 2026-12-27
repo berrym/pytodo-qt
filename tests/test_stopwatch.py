@@ -359,16 +359,16 @@ class TestEditTimeSpentCommandIncrementPomodoro:
         """Verify that increment_pomodoro=False leaves pomodoro_count unchanged."""
         from unittest.mock import MagicMock
 
-        from pytodo_qt.core.models import TodoList
+        from pytodo_qt.core.models import Database, TodoList
         from pytodo_qt.gui.commands import EditTimeSpentCommand
 
-        # Build a mock window with database
+        # A stand-in window with a real database
         window = MagicMock()
-        db = MagicMock()
+        db = Database()
         todo_list = TodoList(name="Test")
         item = TodoItem(reminder="test", time_spent=100, pomodoro_count=3)
         todo_list.items[item.id] = item
-        db.lists = {todo_list.id: todo_list}
+        db.add_list(todo_list)
         window._database = db
 
         cmd = EditTimeSpentCommand(
@@ -392,15 +392,15 @@ class TestEditTimeSpentCommandIncrementPomodoro:
         """Default behavior increments pomodoro_count."""
         from unittest.mock import MagicMock
 
-        from pytodo_qt.core.models import TodoList
+        from pytodo_qt.core.models import Database, TodoList
         from pytodo_qt.gui.commands import EditTimeSpentCommand
 
         window = MagicMock()
-        db = MagicMock()
+        db = Database()
         todo_list = TodoList(name="Test")
         item = TodoItem(reminder="test", time_spent=100, pomodoro_count=3)
         todo_list.items[item.id] = item
-        db.lists = {todo_list.id: todo_list}
+        db.add_list(todo_list)
         window._database = db
 
         cmd = EditTimeSpentCommand(

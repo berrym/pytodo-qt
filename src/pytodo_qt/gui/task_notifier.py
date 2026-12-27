@@ -25,7 +25,7 @@ from ..core.config import TimeBlockConfig
 from ..core.database import DatabaseStorage
 from ..core.logger import Logger
 from ..core.meeting_link import detect_meeting_link
-from ..core.models import TodoList, _format_time
+from ..core.models import TodoItem, TodoList, _format_time
 from ..core.notification_policy import (
     ComingUp,
     Evaluation,
@@ -34,14 +34,22 @@ from ..core.notification_policy import (
     PolicySettings,
     Preview,
     Reminder,
+    Snooze,
+    Standing,
     Summary,
     TimedItem,
     evaluate,
+    forecast_snooze,
+    standing_of,
 )
 from ..core.reminder_outcomes import OUTCOME_WINDOW, to_ms
+from .completion_report import for_time
 
 logger = Logger(__name__)
 
+# Reminders due together that have a notification each, with its buttons.
+# More than these share one, which has none.
+MAX_SEPARATE = 3
 # Lines shown in a notification that lists several items; the rest are
 # counted in a trailing "+N more".
 _MAX_LINES = 5
@@ -62,11 +70,22 @@ class ReminderTarget:
     Snooze puts it off. ``join`` is whether the task's text held a
     meeting link when the notification was made; Join reads the link
     again when it is pressed.
+
+    ``completions`` and ``missed`` are the counts of a repeating task
+    when it was given. By them the buttons tell whether the occurrence
+    it was about has gone by undone since (#194, #198).
     """
 
     item_id: UUID
     key: FiredKey
     join: bool
+    completions: int = 0
+    missed: int = 0
+
+    @property
+    def occurrence(self) -> datetime:
+        """When the task was due, or its time block began."""
+        return datetime.fromisoformat(self.key.occurrence)
 
 
 class TaskNotifier(QObject):
@@ -101,8 +120,11 @@ class TaskNotifier(QObject):
         self._clock = clock
         self._last_pruned: date | None = None
 
-    def evaluate(self) -> Evaluation:
+    def evaluate(self, *, leaving: bool = False) -> Evaluation:
         """Deliver every notification due now and record it as fired.
+
+        With ``leaving``, only those of the repeating tasks about to move
+        on to another day: to be called before they are moved.
 
         What the evaluation consumed is recorded before anything is
         delivered, so a failure while delivering cannot cause the same
@@ -116,8 +138,8 @@ class TaskNotifier(QObject):
         # A snooze is kept as an absolute moment; the policy works in
         # the local time of now.
         snoozed = {
-            key: datetime.fromtimestamp(until)
-            for key, until in self._storage.get_snoozed_reminders().items()
+            key: Snooze(datetime.fromtimestamp(until), missed)
+            for key, (until, missed) in self._storage.get_snoozed_reminders().items()
         }
         result = evaluate(
             self._lists(),
@@ -127,6 +149,7 @@ class TaskNotifier(QObject):
             self._time_blocks(),
             focus_active=self._focus_active(),
             snoozed=snoozed,
+            leaving=leaving,
         )
         if result.fired:
             self._storage.record_notifications(result.fired)
@@ -134,8 +157,12 @@ class TaskNotifier(QObject):
             self._storage.forget_snoozed_reminders(result.snoozes_done)
         self._prune(now)
 
+        if len(result.reminders) > MAX_SEPARATE:
+            self._deliver(*self.format_reminders(result.reminders), None)
+        else:
+            for reminder in result.reminders:
+                self._deliver(*self.format_reminders((reminder,)), self.target_of(reminder))
         if result.reminders:
-            self._deliver(*self.format_reminders(result.reminders), self.target_of(result))
             self._record_shown(result.reminders, now)
         # The summary, the report of missed items and the evening
         # preview share one notification: a preview due together with
@@ -149,18 +176,65 @@ class TaskNotifier(QObject):
         return result
 
     @staticmethod
-    def target_of(result: Evaluation) -> ReminderTarget | None:
-        """What the buttons of the reminders' notification act on: the
-        task, where it is about one. Several reminders in one
-        notification have no task buttons; a click opens the window."""
-        if len(result.reminders) != 1:
-            return None
-        reminder = result.reminders[0]
+    def target_of(reminder: Reminder) -> ReminderTarget:
+        """What the buttons of a reminder's notification act on. Several
+        reminders in one notification have no task buttons; a click opens
+        the window."""
         return ReminderTarget(
             reminder.item_id,
             reminder.key,
             detect_meeting_link(reminder.title) is not None,
+            reminder.completions,
+            reminder.missed,
         )
+
+    def standing_of(self, target: ReminderTarget, item: TodoItem) -> Standing:
+        """What has become of the occurrence a notification is about."""
+        return standing_of(
+            item, target.occurrence, target.completions, target.missed, self._time_blocks()
+        )
+
+    def snooze(
+        self, target: ReminderTarget, todo_list: TodoList, item: TodoItem, minutes: int
+    ) -> str:
+        """Put the reminder of a notification off, and return what to say:
+        when the task is really reminded of next (#196).
+
+        It comes back with a full minute, as every reminder does.
+        """
+        now = self._clock()
+        undone = self.standing_of(target, item) is Standing.UNDONE
+        snooze = Snooze(
+            now.replace(second=0, microsecond=0) + timedelta(minutes=minutes),
+            target.missed if undone else item.missed_recurrences,
+        )
+        forecast = None
+        if not todo_list.private:
+            forecast = forecast_snooze(
+                item, target.key, snooze, self._settings(), now, self._time_blocks()
+            )
+        if forecast is None:
+            return self.tr("Not snoozed: that reminder no longer applies to the task")
+        if forecast.returns is None and forecast.sooner is None:
+            return self.tr("Not snoozed: quiet hours last longer than the task repeats")
+        self._storage.snooze_reminder(target.key, snooze.until.timestamp(), snooze.missed or 0)
+
+        sooner = "" if forecast.sooner is None else self._time(forecast.sooner)
+        if forecast.returns is None:
+            return self.tr("The task's next alert comes first, at {time}").format(time=sooner)
+        if forecast.quiet:
+            line = self.tr("Reminder snoozed until {time}, when quiet hours end")
+        else:
+            line = self.tr("Reminder snoozed until {time}")
+        line = line.format(time=self._time(forecast.returns))
+        if sooner:
+            line += self.tr(" — the alert at {time} comes first").format(time=sooner)
+        return line
+
+    def time_phrase(self, occurrence: datetime) -> str:
+        """An earlier occurrence as the status bar names it: "for
+        yesterday, 23:55"."""
+        return for_time(occurrence, self._clock().date(), self._time(occurrence))
 
     def _record_shown(self, reminders: Iterable[Reminder], now: datetime) -> None:
         """Record the lead reminders just shown, to count what follows them.
