@@ -164,6 +164,8 @@ class MainWindow(QMainWindow):
     # Set once the window closes for good: a notification's button
     # pressed after that does nothing.
     _shutting_down = False
+    # Set while a push of what changed waits for a sync to end.
+    _push_due = False
     # At most this many notifications with buttons stay on screen; the
     # oldest goes when another comes (#60).
     _ACTIONABLE_KEPT = 3
@@ -1998,6 +2000,8 @@ class MainWindow(QMainWindow):
             return False
         finally:
             self._auto_syncing_devices.discard(device.id)
+            if self._push_due and not self._auto_syncing_devices and not self._shutting_down:
+                self._on_auto_push()
 
     def _on_sync_wanted(self, fingerprint: str) -> None:
         """A device that asked to sync was approved: sync with it now, so
@@ -2027,24 +2031,35 @@ class MainWindow(QMainWindow):
         The web clients are told with a private list open too: the change
         may be the one that made it private, and the page has then to let
         go of it. They are told that something changed, not what.
+
+        The scheduler is told of every change as well. The change need not
+        be in the list that is open, and whether there is anything to send
+        is seen when it is due: see _async_auto_push().
         """
         if self._web_server is not None:
             self._web_server.notify_clients()
-        active_list = self._database.active_list
-        if active_list and active_list.private:
-            return
         self._auto_scheduler.notify_change()
 
     def _on_auto_push(self) -> None:
-        """Handle debounced auto-push: push local data to online trusted peers."""
+        """Handle debounced auto-push: push local data to online trusted peers.
+
+        During a sync it waits for the end of it, and however often it
+        comes due meanwhile, one push follows.
+        """
         if self._auto_syncing_devices:
-            logger.log.info("Auto-push skipped: sync already in progress")
+            logger.log.info("Auto-push waits for the sync in progress")
+            self._push_due = True
             return
+        self._push_due = False
         logger.log.info("Auto-push triggered")
         asyncio.ensure_future(self._async_auto_push())
 
     async def _async_auto_push(self) -> None:
-        """Push local data to all online trusted peers (change-triggered)."""
+        """Push local data to all online trusted peers (change-triggered).
+
+        A device that has it all already is sent nothing. So a change in a
+        private list causes no traffic that would tell of it.
+        """
         discovery = get_discovery_service()
         online_peers = {p.fingerprint: p for p in discovery.get_peers() if not p.is_local}
         if not online_peers:
@@ -2067,8 +2082,11 @@ class MainWindow(QMainWindow):
             peer = online_peers[device.fingerprint]
             peer_label = device.name or device.fingerprint[:19]
             try:
-                self.status_bar_widget.set_sync_status("syncing")
                 push_data = data_for_device(self._database, self._storage, device.fingerprint)
+                if self._sync_queue.exchanged.has(device.fingerprint, push_data):
+                    logger.log.info("Auto-push: nothing new for %s", peer_label)
+                    continue
+                self.status_bar_widget.set_sync_status("syncing")
                 push_op = create_push_operation(
                     peer.address,
                     peer.port,
@@ -2267,6 +2285,7 @@ class MainWindow(QMainWindow):
                 if device:
                     peer_name = device.name
             counts = self._merge_sync_data_internal(data, peer_fingerprint, peer_name)
+            self._sync_queue.exchanged.received(peer_fingerprint, data)
             self._record_unseen_changes(counts.changed_lists)
             # A new list without items is a change, though no item was merged.
             if counts.anything:
@@ -3350,6 +3369,8 @@ class MainWindow(QMainWindow):
                 # others: the list may just have become private.
                 if self._web_server is not None:
                     self._web_server.notify_clients()
+                # Or it is shared now, or with more devices than before.
+                self._auto_scheduler.notify_change()
 
                 # Show status message
                 if updated_list.private:
@@ -4293,6 +4314,8 @@ class MainWindow(QMainWindow):
 
         with contextlib.suppress(Exception):
             self._storage.save_focus_session(session)
+        # A sync takes the sessions along, and this is no undo step.
+        self._auto_scheduler.notify_change()
 
         # Invalidate analytics cache
         self._analytics.invalidate()

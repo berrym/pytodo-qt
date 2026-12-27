@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from ..core.list_sharing import Exchanged
 from ..core.logger import Logger
 
 if TYPE_CHECKING:
@@ -83,6 +84,9 @@ class SyncQueue(QObject):
 
     Ensures only one sync operation runs at a time on the client side.
     Handles server busy responses with automatic retry.
+
+    `exchanged` knows what went through, by device. What comes in at the
+    server is noted there by who takes it.
     """
 
     # Signals
@@ -99,6 +103,7 @@ class SyncQueue(QObject):
         self._results: dict[str, SyncResult] = {}
         self._running = False
         self._process_task: asyncio.Task[None] | None = None
+        self.exchanged = Exchanged()
 
     async def start(self) -> None:
         """Start processing the queue."""
@@ -176,6 +181,11 @@ class SyncQueue(QObject):
                 result: SyncResult | None = None
                 try:
                     result = await self._execute_with_retry(operation)
+                    if result.success and operation.fingerprint:
+                        if operation.operation_type is SyncOperationType.PUSH:
+                            self.exchanged.sent(operation.fingerprint, operation.data)
+                        else:
+                            self.exchanged.received(operation.fingerprint, result.data)
                     self._results[str(operation.id)] = result
                     operation.result = result
                     operation.status = result.status

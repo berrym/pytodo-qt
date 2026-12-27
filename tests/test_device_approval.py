@@ -803,6 +803,7 @@ def window_with(approvals, storage=None, **more) -> SimpleNamespace:
         _ACTIONABLE_KEPT=MainWindow._ACTIONABLE_KEPT,
         _OS_BUTTONS=MainWindow._OS_BUTTONS,
         _shutting_down=False,
+        _push_due=False,
         status_bar_widget=MagicMock(),
         tr=lambda text: text,
         isMinimized=lambda: False,
@@ -1270,6 +1271,7 @@ class TestTheMainWindow:
             storage,
             _merge_sync_data_internal=lambda *_what: MergeCounts(0, 0, 0, frozenset()),
             _record_unseen_changes=lambda _changed: None,
+            _sync_queue=MagicMock(),
         )
         parent = QWidget()
         qtbot.addWidget(parent)

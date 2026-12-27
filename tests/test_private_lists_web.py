@@ -381,8 +381,9 @@ class TestThePageIsTold:
         window = self._window(world, world.private)
         MainWindow._on_undo_index_changed(window)  # pyright: ignore[reportArgumentType]
         window._web_server.notify_clients.assert_called_once_with()
-        # Nothing to sync: a private list is not sent to other devices.
-        window._auto_scheduler.notify_change.assert_not_called()
+        # The change may be in another list. Whether there is anything to
+        # send is seen when the push is due (#200).
+        window._auto_scheduler.notify_change.assert_called_once_with()
 
     def test_with_a_shared_list_open(self, world):
         from pytodo_qt.gui.main_window import MainWindow
@@ -419,3 +420,4 @@ class TestThePageIsTold:
         if server:
             assert window._web_server.notify_clients.call_count == int(accepted)
         assert window._save_database.called is accepted
+        assert window._auto_scheduler.notify_change.call_count == int(accepted)

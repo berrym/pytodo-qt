@@ -14,7 +14,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from pytodo_qt.core.database import DatabaseStorage
-from pytodo_qt.core.list_sharing import MergeCounts, data_for_device, merge_from_device
+from pytodo_qt.core.list_sharing import (
+    Exchanged,
+    MergeCounts,
+    data_for_device,
+    merge_from_device,
+)
 from pytodo_qt.core.models import (
     Database,
     FocusSession,
@@ -599,6 +604,146 @@ class TestEveryWayToSync:
                 )
         assert_only_its_lists_changed(world, before)
         window._save_database.assert_called_once()
+
+    @pytest.fixture
+    def pushing(self, world, window, here, announced):
+        """The window with its own push, and changes made as a person does."""
+        window._sync_queue = SyncQueue(AsyncClient(may_sync=lambda _fingerprint: True))
+        window._push_due = window._shutting_down = False
+        for method in ("_on_auto_push", "_async_auto_push", "_auto_sync_with_device"):
+            setattr(window, method, getattr(MainWindow, method).__get__(window))
+
+        def change(name: str, text: str = "Changed") -> None:
+            item = world.item(name)
+            item.reminder = text
+            item.updated_at += 1000
+
+        @asynccontextmanager
+        async def laptop(**callbacks):
+            async with serving(**callbacks) as there:
+                announced.port = there.port
+                await window._sync_queue.start()
+                yield there
+                await window._sync_queue.stop()
+
+        return SimpleNamespace(
+            window=window, change=change, laptop=laptop, push=window._async_auto_push
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_push_goes_out_only_with_something_new(self, world, pushing):
+        status = pushing.window.status_bar_widget.set_sync_status
+        async with pushing.laptop() as there:
+            await pushing.push()
+            assert len(there.received) == 1
+            status.reset_mock()
+            await pushing.push()
+            pushing.change("Private")
+            world.database.set_active_list(world.lists["Private"].id)
+            await pushing.push()
+            pushing.change("Work only")
+            world.database.set_active_list(world.lists["Laptop only"].id)
+            await pushing.push()
+            assert len(there.received) == 1
+            status.assert_not_called()
+            pushing.change("Shared", "Bread")
+            await pushing.push()
+        assert len(there.received) == 2
+        assert b"Bread" in there.received[1]
+
+    @pytest.mark.asyncio
+    async def test_a_list_that_syncs_with_more_devices_is_something_new(self, world, pushing):
+        async with pushing.laptop() as there:
+            await pushing.push()
+            world.storage.set_groups_for_list(world.lists["No device"].id, None)
+            await pushing.push()
+            world.lists["Private"].private = False
+            world.storage.save_database(world.database)
+            await pushing.push()
+        assert [names_in(sent) - GIVEN for sent in there.received] == [
+            set(),
+            {"No device"},
+            {"No device", "Private"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_what_a_device_sent_itself_is_not_sent_back(self, world, pushing):
+        """Though it has the lists and the sessions in another order."""
+        async with pushing.laptop() as there:
+            await pushing.push()
+            theirs = copy_of(world.database)
+            gone = {world.lists[name].id for name in WITHHELD}
+            theirs.lists = {k: v for k, v in reversed(theirs.lists.items()) if k not in gone}
+            theirs.focus_sessions = [
+                s for s in reversed(theirs.focus_sessions) if s.list_id not in gone
+            ]
+            item = theirs.lists[world.lists["Shared"].id].items[world.item("Shared").id]
+            item.reminder, item.updated_at = "From there", item.updated_at + 1000
+            data = json.dumps(theirs.to_dict()).encode()
+            MainWindow._on_sync_received(pushing.window, data, LAPTOPS)
+            assert world.item("Shared").reminder == "From there"
+            pushing.change("Private")
+            await pushing.push()
+            assert len(there.received) == 1
+            pushing.change("Shared", "From here")
+            await pushing.push()
+        assert len(there.received) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_push_that_failed_is_made_again(self, pushing, announced):
+        async with pushing.laptop() as there:
+            port, announced.port = announced.port, 1
+            with patch("pytodo_qt.net.sync_queue.asyncio.sleep", AsyncMock()):
+                await pushing.push()
+            assert there.received == []
+            announced.port = port
+            await pushing.push()
+        assert len(there.received) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("quitting", [False, True])
+    async def test_a_push_due_during_a_sync_follows_it_once(
+        self, world, pushing, announced, quitting
+    ):
+        received = []
+
+        def taken(payload: bytes, _fingerprint: str) -> None:
+            """The sync has sent its data; three changes come after that."""
+            received.append(payload)
+            if len(received) == 1:
+                for text in ("One", "Two", "Three"):
+                    pushing.change("Shared", text)
+                    pushing.window._on_auto_push()
+                pushing.window._shutting_down = quitting
+
+        wait = asyncio.sleep
+        async with pushing.laptop(on_sync_received=taken):
+            with patch("pytodo_qt.gui.main_window.asyncio.sleep", AsyncMock()):
+                assert await pushing.window._auto_sync_with_device(world.laptop, announced)
+            assert len(received) == 1
+            for _ in range(20):
+                await wait(0.02)
+        assert len(received) == (1 if quitting else 2)
+        if not quitting:
+            assert b"Three" in received[1]
+            assert pushing.window._push_due is False
+
+    def test_a_focus_session_is_something_to_push(self, world, window):
+        window._focus_timer_dialog = None
+        item, lst = world.item("Shared"), world.lists["Shared"]
+        MainWindow._record_focus_session(
+            window, item.id, lst.id, "2026-12-27T10:00:00", 1500, True, "work"
+        )
+        window._auto_scheduler.notify_change.assert_called_once_with()
+
+    @pytest.mark.parametrize("data", [b"", b"no JSON", b"[]", b'{"lists": {}}', b"\xff"])
+    def test_a_message_that_is_not_ours_is_compared_as_it_is(self, data):
+        exchanged = Exchanged()
+        assert not exchanged.has(LAPTOPS, data)
+        exchanged.received(LAPTOPS, data)
+        assert exchanged.has(LAPTOPS, data)
+        assert not exchanged.has(LAPTOPS, data + b" ")
+        assert not exchanged.has("another", data)
 
     def test_a_new_list_without_items_is_saved(self, world, window):
         theirs = Database()

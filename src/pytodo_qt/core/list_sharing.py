@@ -10,6 +10,7 @@ goes through the two functions of this module, whichever side began it.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 from typing import NamedTuple
 from uuid import UUID
@@ -67,6 +68,51 @@ def data_for_device(database: Database, storage: DatabaseStorage, fingerprint: s
     withheld = _withheld(database, storage, fingerprint)
     allowed = set() if withheld is None else set(database.lists) - withheld
     return json.dumps(database.to_dict_for_device(allowed)).encode("utf-8")
+
+
+def _digest(data: bytes) -> str:
+    """A short form of what a sync message says, equal for two messages
+    that say the same.
+
+    Which list was open is left out: it changes nothing on the device that
+    is sent it. So is the order, except that of a list's own values.
+    """
+    try:
+        content = json.loads(data)
+        content.pop("active_list_id", None)
+        content["focus_sessions"] = sorted(content["focus_sessions"], key=lambda s: s["id"])
+        data = json.dumps(content, sort_keys=True).encode("utf-8")
+    except ValueError, KeyError, TypeError, AttributeError:
+        # Not a message of ours. It is compared as it is.
+        pass
+    return hashlib.sha256(data).hexdigest()
+
+
+class Exchanged:
+    """What each device was last sent, and what it last sent itself.
+
+    A device has both: what it is sent it merges, and the newer change wins
+    there as it does here. So a message equal to one of the two tells it
+    nothing. Kept for as long as the application runs, as digests: the
+    first message after a start is always sent.
+    """
+
+    def __init__(self) -> None:
+        self._sent: dict[str, str] = {}
+        self._received: dict[str, str] = {}
+
+    def sent(self, fingerprint: str, data: bytes) -> None:
+        """The device with this fingerprint has taken this message."""
+        self._sent[fingerprint] = _digest(data)
+
+    def received(self, fingerprint: str, data: bytes) -> None:
+        """This message came from the device with this fingerprint."""
+        self._received[fingerprint] = _digest(data)
+
+    def has(self, fingerprint: str, data: bytes) -> bool:
+        """Whether the device is known to have all that this message says."""
+        digest = _digest(data)
+        return digest in (self._sent.get(fingerprint), self._received.get(fingerprint))
 
 
 def merge_from_device(
