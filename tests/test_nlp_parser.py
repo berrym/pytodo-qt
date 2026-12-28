@@ -427,6 +427,8 @@ class TestRecurrenceParsing:
             ("monday or friday", "gym or friday", None, None),
             ("mon and thu at 6pm", "gym and thu", time(18), None),
             ("monday and thursday for 3 months", "gym and thursday", None, date(2027, 4, 3)),
+            ("monday and on thursday", "gym and on thursday", None, None),
+            ("monday, on thursday at 6pm", "gym, on thursday", time(18), None),
         ],
     )
     def test_first_weekday_repeats_and_the_others_stay_in_the_name(
@@ -436,6 +438,56 @@ class TestRecurrenceParsing:
         assert (r.reminder, r.due_date) == (name, date(2027, 1, 4))
         assert (r.recurrence_type, r.recurrence_interval) == ("weekly", 1)
         assert (r.due_time, r.recurrence_end_date) == (due_time, end_date)
+
+    @pytest.mark.parametrize(
+        ("when", "weeks", "label"),
+        [
+            ("each monday", 1, "Every Monday"),
+            ("on mondays", 1, "Every Monday"),
+            ("weekly on mondays", 1, "Every Monday"),
+            ("every 1 monday", 1, "Every Monday"),
+            ("every other monday", 2, "Every 2 Mondays"),
+            ("every other mon", 2, "Every 2 Mondays"),
+            ("every 2 mondays", 2, "Every 2 Mondays"),
+            ("every three Mondays", 3, "Every 3 Mondays"),
+            ("every other week on mondays", 2, "Every 2 Mondays"),
+            ("every 3 weeks on mondays", 3, "Every 3 Mondays"),
+        ],
+    )
+    def test_other_ways_to_name_a_weekday(self, when: str, weeks: int, label: str) -> None:
+        r = parse(f"gym {when} at 6pm for 3 months", today=date(2026, 12, 30))
+        assert (r.reminder, r.due_date, r.due_time) == ("gym", date(2027, 1, 4), time(18))
+        assert (r.recurrence_type, r.recurrence_interval) == ("weekly", weeks)
+        assert r.recurrence_end_date == date(2027, 4, 3)
+        assert label in [s.display for s in r.spans]
+
+    @pytest.mark.parametrize(
+        "text", ["gym mondays", "cheap mondays tickets", "gym on tues", "gym every 0 mondays"]
+    )
+    def test_a_weekday_that_does_not_repeat(self, text: str) -> None:
+        assert parse(text, today=TODAY).recurrence_type is None
+
+    def test_a_bare_plural_weekday_is_part_of_the_name(self) -> None:
+        r = parse("cheap mondays tickets", today=TODAY)
+        assert (r.reminder, r.due_date) == ("cheap mondays tickets", None)
+
+    def test_another_weekday_in_front_stays_in_the_name(self) -> None:
+        r = parse("on thursday gym every monday", today=date(2026, 12, 30))
+        assert (r.reminder, r.due_date) == ("on thursday gym", date(2027, 1, 4))
+
+    def test_on_mondays_leaves_another_repeat_as_it_is(self) -> None:
+        r = parse("gym daily on mondays", today=TODAY)
+        assert (r.reminder, r.recurrence_type) == ("gym on mondays", "daily")
+
+    @pytest.mark.parametrize("prefix", ["starting", "from", "starting on", "starting from"])
+    @pytest.mark.parametrize("repeat", ["daily", "every 2 weeks", "every month", "for 5 days"])
+    def test_the_word_before_the_first_day_leaves_the_name(self, repeat: str, prefix: str) -> None:
+        r = parse(f"gym {repeat} {prefix} jan 5", today=date(2026, 12, 30))
+        assert (r.reminder, r.due_date) == ("gym", date(2027, 1, 5))
+
+    def test_from_stays_in_the_name_of_a_task_that_does_not_repeat(self) -> None:
+        r = parse("letter from jan 5", today=date(2026, 12, 30))
+        assert (r.reminder, r.due_date) == ("letter from", date(2027, 1, 5))
 
     def test_every_n_weeks(self) -> None:
         r = parse("report every 2 weeks", today=TODAY)

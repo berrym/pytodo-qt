@@ -1023,6 +1023,40 @@ class _PriorityReader:
 # ---------------------------------------------------------------------------
 
 
+def _plural_weekday(word: str) -> int | None:
+    """The day that "mondays" names, numbered like date.weekday().
+
+    Full names only: "on tues" is one Tuesday.
+    """
+    for number, name in enumerate(calendar.day_name):
+        if word == f"{name.lower()}s":
+            return number
+    return None
+
+
+def _read_weekday_repeat(
+    tokens: list[_Token], i: int, threshold: int
+) -> tuple[int, int, int] | None:
+    """Read a repeat on a named weekday that starts at token *i*.
+
+    Returns the day, the weeks from one to the next, and its last token.
+    """
+    if tokens[i].text not in ("every", "each"):
+        return None
+    weeks, last = 1, i + 1
+    if tokens[i].text == "every" and last < len(tokens):
+        number, number_end = _tokens_to_number(tokens, last)
+        if tokens[last].text == "other":
+            weeks, last = 2, last + 1
+        elif isinstance(number, int) and number > 0:
+            weeks, last = number, number_end + 1
+    if last >= len(tokens):
+        return None
+    day_names = _weekday_numbers()
+    match = _fuzzy_match_token(tokens[last].text, list(day_names), threshold)
+    return (day_names[match[0]], weeks, last) if match else None
+
+
 def _extract_frequency(
     tokens: list[_Token], tracker: _SpanTracker
 ) -> tuple[str | None, int, str | None, time | None, int | None]:
@@ -1101,15 +1135,30 @@ def _extract_frequency(
                 i += 2
                 continue
 
-            # "every <day_name>" (e.g., "every Monday")
-            day_names = _weekday_numbers()
-            day_match = _fuzzy_match_token(next_tok.text, list(day_names), threshold)
-            if day_match:
-                named_day = next_tok.end, day_names[day_match[0]]
-                rec_type = "weekly"
-                rec_interval = 1
-                rec_span_start = tok.start
-                rec_span_end = next_tok.end
+        # "every Monday", "each Monday", "every other Monday", "every 2 Mondays"
+        repeat = _read_weekday_repeat(tokens, i, threshold)
+        if repeat is not None:
+            day, rec_interval, last = repeat
+            rec_type = "weekly"
+            rec_span_start = tok.start
+            rec_span_end = tokens[last].end
+            named_day = rec_span_end, day
+            i = last + 1
+            continue
+
+        # "on Mondays" repeats by itself, and names the day of a weekly
+        # repeat right before it: "every 2 weeks on Mondays".
+        if tok.text == "on" and i + 1 < len(tokens):
+            day = _plural_weekday(tokens[i + 1].text)
+            names_the_day = (
+                rec_type == "weekly" and named_day is None and rec_span_end == tokens[i - 1].end
+            )
+            if day is not None and (rec_type is None or names_the_day):
+                if rec_type is None:
+                    rec_type = "weekly"
+                    rec_span_start = tok.start
+                rec_span_end = tokens[i + 1].end
+                named_day = rec_span_end, day
                 i += 2
                 continue
 
@@ -1212,7 +1261,10 @@ def _extract_frequency(
         display_parts = []
         if named_day is not None and named_day[0] == rec_span_end:
             weekday = named_day[1]
-            display_parts.append(f"Every {calendar.day_name[weekday]}")
+            day_name = calendar.day_name[weekday]
+            display_parts.append(
+                f"Every {rec_interval} {day_name}s" if rec_interval > 1 else f"Every {day_name}"
+            )
         elif rec_type == "minutely":
             display_parts.append(f"Every {rec_interval}m")
         else:
@@ -2199,13 +2251,16 @@ def _extract_dates_and_times(
     *,
     every_year: bool = False,
     allow_yearly_prefix: bool = True,
+    repeats: bool = False,
     weekday_named: bool = False,
 ) -> _DateTimeResult:
     """Extract dates and times: token-based for common patterns, dateparser for complex ones.
 
     ``every_year`` is for a task that repeats each year, see
-    ``_MonthDay.next_date``. With a named weekly repeat, another bare weekday
-    stays in the task name unless a date prefix introduces it.
+    ``_MonthDay.next_date``. Where the task ``repeats``, "from" before a
+    date goes with it, as "starting" does. With a named weekly repeat,
+    another bare weekday stays in the task name unless a word like
+    "starting" introduces it.
     """
     intents = _get_intents()
     due_date: date | None = None
@@ -2220,7 +2275,7 @@ def _extract_dates_and_times(
     title_moments: set[int] = set()
     date_prefixes = intents["date_prefixes"]
     constraint_keywords = intents.get("constraint_keywords", [])
-    if weekday_named:
+    if repeats:
         date_prefixes = date_prefixes | {"from"}
         constraint_keywords = [*constraint_keywords, "starting on", "starting from"]
 
@@ -2609,7 +2664,11 @@ def _extract_dates_and_times(
         elif tok.text in day_names:
             # "every Monday and Thursday" repeats on Monday. Keep Thursday
             # in the name unless a word like "starting" gives it a role.
-            if weekday_named and (i == 0 or tokens[i - 1].text not in date_prefixes):
+            # "on" alone gives none: "every Monday and on Thursday".
+            lead = i - 1
+            if lead >= 0 and tokens[lead].text == "on":
+                lead -= 1
+            if weekday_named and (lead < 0 or tokens[lead].text not in date_prefixes):
                 title_moments.add(tok.start)
             else:
                 _set_date(_resolve_day_name(tok.text, today), tok.start, tok.end)
@@ -4400,6 +4459,7 @@ def parse(
         today,
         every_year=rec_type == "yearly" and rec_interval == 1,
         allow_yearly_prefix=frequency is None,
+        repeats=rec_type is not None,
         weekday_named=weekday is not None,
     )
     due_date = dt_result.due_date
