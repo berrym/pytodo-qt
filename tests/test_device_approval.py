@@ -604,29 +604,37 @@ class TestTheQuestion:
     ):
         parent = QWidget()
         qtbot.addWidget(parent)
-        seen = SimpleNamespace(ticks=0, open=0)
+        # The questions that were open at each turn of the other task.
+        turns = []
+
+        async def answer():
+            """The other task. It answers once it has gone on for a while
+            with the question open, however long that took to come up."""
+            await until(lambda: questions(parent))
+            for _ in range(5):
+                await asyncio.sleep(0.01)
+                turns.append(len(questions(parent)))
+            (box,) = questions(parent)
+            next(b for b in box.buttons() if b.text().replace("&", "") == choice).click()
 
         async def asked():
-            async def tick():
-                while True:
-                    await asyncio.sleep(0.01)
-                    seen.ticks += 1
-
-            def answer():
-                (box,) = questions(parent)
-                seen.open = seen.ticks
-                next(b for b in box.buttons() if b.text().replace("&", "") == choice).click()
-
-            ticking = asyncio.ensure_future(tick())
-            QTimer.singleShot(150, answer)
+            answering = asyncio.ensure_future(answer())
             try:
                 return await approvals.ask(parent, THEIRS, "Laptop", "10.0.0.2:5364")
             finally:
-                ticking.cancel()
+                answering.cancel()
 
-        assert run(asked()) is (choice == "Approve")
-        # Other tasks ran while the question was open.
-        assert seen.open >= 5
+        # A question that stops the other tasks is never answered. It is
+        # closed, so that it ends the test and not the run.
+        closing = QTimer(parent)
+        closing.setSingleShot(True)
+        closing.timeout.connect(lambda: [box.reject() for box in questions(parent)])
+        closing.start(10_000)
+        approved = run(asked())
+        closing.stop()
+
+        assert turns == [1] * 5, "no other task went on while the question was open"
+        assert approved is (choice == "Approve")
         saved = storage.get_device_by_fingerprint(THEIRS)
         assert (saved.trust_level if saved else None) == level
 
