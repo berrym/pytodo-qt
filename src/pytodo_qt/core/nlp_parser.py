@@ -1014,9 +1014,27 @@ class _PriorityReader:
 # ---------------------------------------------------------------------------
 
 
+def _hold_weekday_lists(tokens: list[_Token], tracker: _SpanTracker) -> list[EntitySpan]:
+    """A weekly task has one weekday. Keep "every Monday and Thursday" in
+    the name rather than silently scheduling just one of the two days.
+    """
+    held = []
+    for i, tok in enumerate(tokens):
+        if tok.text != "every" or i + 3 >= len(tokens) or tokens[i + 2].text != "and":
+            continue
+        if not _is_day_name(tokens[i + 1].text) or not _is_day_name(tokens[i + 3].text):
+            continue
+        end = tokens[i + 3].end
+        if tracker.is_free(tok.start, end):
+            span = EntitySpan(tok.start, end, EntityKind.RECURRENCE, "")
+            tracker.reserve(span)
+            held.append(span)
+    return held
+
+
 def _extract_frequency(
     tokens: list[_Token], tracker: _SpanTracker
-) -> tuple[str | None, int, str | None, time | None]:
+) -> tuple[str | None, int, str | None, time | None, int | None]:
     """Read the frequency as written, before a length can supply one."""
     intents = _get_intents()
     rec_tokens = intents["recurrence_tokens"]
@@ -1031,6 +1049,8 @@ def _extract_frequency(
     rec_span_end: int | None = None
     rec_confidence: float = 1.0
     rec_matched: str = ""
+    # Only the last frequency wins. Tie a weekday to the span that supplied it.
+    named_day: tuple[int, int] | None = None
 
     i = 0
     while i < len(tokens):
@@ -1091,11 +1111,10 @@ def _extract_frequency(
                 continue
 
             # "every <day_name>" (e.g., "every Monday")
-            import calendar as _cal
-
-            day_names = {d.lower() for d in _cal.day_name} | {d.lower() for d in _cal.day_abbr}
+            day_names = _weekday_numbers()
             day_match = _fuzzy_match_token(next_tok.text, list(day_names), threshold)
             if day_match:
+                named_day = next_tok.end, day_names[day_match[0]]
                 rec_type = "weekly"
                 rec_interval = 1
                 rec_span_start = tok.start
@@ -1183,6 +1202,7 @@ def _extract_frequency(
         i += 1
 
     # Reserve the recurrence span
+    weekday = None
     if (
         rec_type is not None
         and rec_span_start is not None
@@ -1199,7 +1219,10 @@ def _extract_frequency(
                 break
 
         display_parts = []
-        if rec_type == "minutely":
+        if named_day is not None and named_day[0] == rec_span_end:
+            weekday = named_day[1]
+            display_parts.append(f"Every {calendar.day_name[weekday]}")
+        elif rec_type == "minutely":
             display_parts.append(f"Every {rec_interval}m")
         else:
             if rec_interval > 1:
@@ -1219,7 +1242,7 @@ def _extract_frequency(
             )
         )
 
-    return rec_type, rec_interval, times_anno, time_hint
+    return rec_type, rec_interval, times_anno, time_hint, weekday
 
 
 def _extract_recurrence_end(
@@ -1972,18 +1995,18 @@ def _extract_work_duration(tokens: list[_Token], tracker: _SpanTracker) -> int |
 # ---------------------------------------------------------------------------
 
 
+def _weekday_numbers() -> dict[str, int]:
+    """Full and abbreviated day names, numbered like date.weekday()."""
+    days = {}
+    for i in range(7):
+        days[calendar.day_name[i].lower()] = i
+        days[calendar.day_abbr[i].lower()] = i
+    return days
+
+
 def _resolve_day_name(name: str, today: date) -> date:
     """Resolve a day name to the next occurrence (never today)."""
-    import calendar as _cal
-
-    # Index by position: calendar.day_name / day_abbr are locale-aware
-    # sequences that support indexing but not iteration in the type stubs.
-    day_map = {}
-    for i in range(7):
-        day_map[_cal.day_name[i].lower()] = i
-        day_map[_cal.day_abbr[i].lower()] = i
-
-    target = day_map.get(name.lower())
+    target = _weekday_numbers().get(name.lower())
     if target is None:
         return today
     diff = (target - today.weekday()) % 7
@@ -2191,20 +2214,12 @@ def _extract_dates_and_times(
     ``every_year`` is for a task that repeats each year, see
     ``_MonthDay.next_date``.
     """
-    import calendar as _cal
-
     intents = _get_intents()
     due_date: date | None = None
     due_time: time | None = None
     due_time_end: time | None = None
 
-    # Index by position: calendar.day_name / day_abbr are locale-aware
-    # sequences that support indexing but not iteration in the type stubs.
-    day_names = {}
-    for i in range(7):
-        day_names[_cal.day_name[i].lower()] = i
-        day_names[_cal.day_abbr[i].lower()] = i
-
+    day_names = _weekday_numbers()
     month_names = _month_numbers()
 
     yearly_prefix: _Token | None = None
@@ -4296,9 +4311,7 @@ def _apply_date_offset(
 
 
 def _is_day_name(word: str) -> bool:
-    import calendar as _cal
-
-    return any(word in (_cal.day_name[i].lower(), _cal.day_abbr[i].lower()) for i in range(7))
+    return word in _weekday_numbers()
 
 
 # ---------------------------------------------------------------------------
@@ -4362,7 +4375,8 @@ def parse(
     priority = priority_reader.read_explicit()
 
     # 3. Recurrence (before dates — "every Monday" contains a day name)
-    frequency, rec_interval, times_anno, rec_time = _extract_frequency(tokens, tracker)
+    weekday_lists = _hold_weekday_lists(tokens, tracker)
+    frequency, rec_interval, times_anno, rec_time, weekday = _extract_frequency(tokens, tracker)
     rec_type, rec_end_date, rec_end_count, rec_length = _extract_recurrence_end(
         text, tokens, tracker, today, frequency, rec_interval
     )
@@ -4416,8 +4430,15 @@ def parse(
     if rec_time is not None and due_time is None:
         due_time = rec_time
 
-    # Rule 4: Recurrence implies due date today
-    if rec_type is not None and due_date is None:
+    # Weekly repeats advance from the first due date. Unlike a bare "Monday",
+    # "every Monday" includes today. Align before measuring any length.
+    if weekday is not None:
+        start = due_date or today
+        due_date = start + timedelta(days=(weekday - start.weekday()) % 7)
+        for span in tracker.spans:
+            if span.kind == EntityKind.DATE:
+                span.display = due_date.strftime("%b %d, %Y")
+    elif rec_type is not None and due_date is None:
         due_date = today
 
     # A clock time or time block given without a date means its next
@@ -4459,6 +4480,8 @@ def parse(
     _extract_fillers(text, tracker)
 
     # Build reminder from unclaimed text
+    for span in weekday_lists:
+        tracker.release(span.start, span.end)
     reminder = _build_reminder(text, tracker.spans)
 
     # Append times_annotation if present (e.g. "3 times a day" -> "(3x/day)")

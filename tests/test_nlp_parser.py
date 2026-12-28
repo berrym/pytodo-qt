@@ -375,6 +375,45 @@ class TestRecurrenceParsing:
         r = parse("review weekly", today=TODAY)
         assert r.recurrence_type == "weekly"
 
+    @pytest.mark.parametrize(
+        ("when", "days"),
+        [
+            ("every monday", 5),
+            ("every Wed", 0),
+            ("every wednesday", 0),
+            ("every thursday", 1),
+            ("every tuesday", 6),
+            ("every frday", 2),
+        ],
+    )
+    def test_every_named_day_starts_on_or_after_today(self, when: str, days: int) -> None:
+        r = parse(f"gym {when} at 6pm", today=TODAY)
+        assert (r.reminder, r.due_time) == ("gym", time(18))
+        assert (r.recurrence_type, r.recurrence_interval) == ("weekly", 1)
+        assert r.due_date == TODAY + timedelta(days=days)
+
+    @pytest.mark.parametrize("start", ["jan 5", "jan 11"])
+    def test_first_monday_from_a_start_date(self, start: str) -> None:
+        r = parse(f"gym every monday starting {start}", today=date(2026, 12, 30))
+        assert (r.reminder, r.due_date) == ("gym", date(2027, 1, 11))
+
+    def test_named_weekday_length_starts_on_the_first_occurrence(self) -> None:
+        r = parse("gym every monday for 3 months", today=date(2026, 12, 27))
+        assert (r.due_date, r.recurrence_end_date) == (date(2026, 12, 28), date(2027, 3, 27))
+        assert r.recurrence_end_count is None
+        assert "until 2027-03-27" in [s.display for s in r.spans]
+
+    def test_a_later_frequency_replaces_the_weekday_too(self) -> None:
+        r = parse("gym every monday daily", today=TODAY)
+        assert r.recurrence_type == "daily"
+        assert [s.display for s in r.spans if s.kind == EntityKind.RECURRENCE] == ["Daily"]
+
+    def test_two_weekdays_do_not_silently_become_one(self) -> None:
+        text = "gym every Monday and Thursday"
+        r = parse(text, today=TODAY)
+        assert r.reminder == text
+        assert r.recurrence_type is None and r.due_date is None
+
     def test_every_n_weeks(self) -> None:
         r = parse("report every 2 weeks", today=TODAY)
         assert r.recurrence_type == "weekly"
@@ -1594,7 +1633,7 @@ class TestHowLongARepeatingTaskGoesOn:
             ("daily for the next 3 weeks", date(2027, 1, 16)),
             ("daily over the next 3 weeks", date(2027, 1, 16)),
             ("daily until 3 weeks are up", date(2027, 1, 16)),
-            ("every monday for 3 months", date(2027, 3, 26)),
+            ("weekly for 3 months", date(2027, 3, 26)),
             ("weekly for 2 years", date(2028, 12, 26)),
             ("monthly for a year", date(2027, 12, 26)),
             ("monthly for a year and a half", date(2028, 6, 26)),
