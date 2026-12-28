@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from dataclasses import replace
+from datetime import date
 
 from PyQt6.QtCore import QEvent, QObject, QStringListModel, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
@@ -281,8 +282,11 @@ class SmartInputWidget(QWidget):
     parse_changed = pyqtSignal(object)  # emits ParseResult
     accepted = pyqtSignal()  # Enter pressed (request dialog accept)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, *, default_recurrence_date: date | None = None
+    ) -> None:
         super().__init__(parent)
+        self._default_recurrence_date = default_recurrence_date
         self._parse_result = ParseResult(reminder="")
         self._accepted_spans: set[tuple[int, int]] = (
             set()
@@ -397,7 +401,6 @@ class SmartInputWidget(QWidget):
         self._suggest_tags()
 
     def _request_parse(self) -> None:
-        self._clock_timer.stop()
         self._debounce_timer.start()
 
     def _on_cursor_moved(self) -> None:
@@ -481,8 +484,15 @@ class SmartInputWidget(QWidget):
         typed = " ".join(text.split()).lower()
         self._priority_words = {w: yes for w, yes in self._priority_words.items() if w in typed}
         now = dt.datetime.now()
-        self._parse_result = parse(text, priority_words=self._priority_words)
-        self._schedule_refresh(now)
+        self._parse_result = parse(
+            text,
+            default_recurrence_date=self._default_recurrence_date,
+            priority_words=self._priority_words,
+        )
+        try:
+            self._schedule_refresh(now)
+        except RuntimeError:
+            return  # the widget and its timer were deleted during parse()
 
         self._label_advance_reminder()
 

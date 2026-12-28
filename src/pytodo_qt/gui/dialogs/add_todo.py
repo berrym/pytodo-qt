@@ -124,7 +124,7 @@ class AddTodoDialog(QDialog):
         layout = QVBoxLayout(self)
 
         # Smart input widget (always visible)
-        self._smart_input = SmartInputWidget()
+        self._smart_input = SmartInputWidget(default_recurrence_date=self._default_due_date)
         self._smart_input.parse_changed.connect(self._on_smart_parse_changed)
         self._smart_input.accepted.connect(self._on_accept)
         layout.addWidget(self._smart_input)
@@ -572,6 +572,12 @@ class AddTodoDialog(QDialog):
             return self._default_due_date
         return result.due_date
 
+    def _time_for(self, result: ParseResult) -> time | None:
+        """Inherit the cell's hour unless the text gives a time or time block."""
+        if result.due_time is not None or result.due_time_block:
+            return result.due_time
+        return self._default_due_time
+
     def _on_smart_parse_changed(self, result: ParseResult) -> None:
         """Sync the input line's parse result to the discrete fields.
 
@@ -602,9 +608,14 @@ class AddTodoDialog(QDialog):
         return {
             "reminder": result.reminder,
             "priority": result.priority,
-            "due_date": self._date_for(result),
+            # Typing the cell's own date or hour after a hand edit
+            # still counts as a change from the inherited value.
+            "due_date": (
+                self._date_for(result),
+                any(s.kind == EntityKind.DATE for s in result.spans),
+            ),
             "advance_reminder": advance_reminder,
-            "due_time": result.due_time,
+            "due_time": (self._time_for(result), result.due_time is not None),
             # Only meaningful alongside a due time.
             "due_time_end": result.due_time_end if result.due_time is not None else None,
             "tags": tuple(result.tags),
@@ -664,7 +675,7 @@ class AddTodoDialog(QDialog):
             self.priority_combo.setCurrentIndex(idx if idx >= 0 else 1)
 
         if "due_date" in changed:
-            due_date: date | None = values["due_date"]
+            due_date, _ = values["due_date"]
             if due_date is not None:
                 self.due_date_checkbox.setChecked(True)
                 self.due_date_edit.setDate(QDate(due_date.year, due_date.month, due_date.day))
@@ -677,7 +688,7 @@ class AddTodoDialog(QDialog):
             self.advance_reminder_editor.set_value(*values["advance_reminder"])
 
         if "due_time" in changed:
-            due_time: time | None = values["due_time"]
+            due_time, _ = values["due_time"]
             if due_time is not None:
                 self.due_time_checkbox.setChecked(True)
                 self.due_time_edit.set_time(due_time)
@@ -994,23 +1005,8 @@ class AddTodoDialog(QDialog):
                 self._smart_input.set_focus()
                 return
 
-            # Auto-set due date/time when recurrence is set without one
-            due_date = result.due_date
-            due_time = result.due_time
-            # Empty-cell-launch fallback: if the dialog was launched from
-            # an empty calendar cell, inherit that cell's date/hour for
-            # whatever the reminder text did not say. A date or time
-            # written in the text wins. A date the parser only inferred,
-            # from a time or time block given without one, does not: the
-            # cell says which day was meant. A time block in the text
-            # stands in place of the cell's hour.
             due_date = self._date_for(result)
-            if (
-                due_time is None
-                and self._default_due_time is not None
-                and not result.due_time_block
-            ):
-                due_time = self._default_due_time
+            due_time = self._time_for(result)
             if result.recurrence_type is not None:
                 due_date, due_time = recurrence_start(
                     due_date, due_time, result.recurrence_type, result.recurrence_interval

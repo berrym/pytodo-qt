@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QWidget
 
@@ -112,6 +113,20 @@ class TestSmartInputWidget:
         # Force parse (debounce timer)
         widget.get_parse_result()  # force parse
         assert len(received) >= 1
+
+    def test_input_deleted_during_parse(self, qtbot, monkeypatch) -> None:
+        widget = SmartInputWidget()
+        widget._text_edit.setPlainText("milk")
+        parse = smart_input.parse
+
+        def read_and_delete(*args, **kwargs):
+            result = parse(*args, **kwargs)
+            sip.delete(widget)
+            return result
+
+        monkeypatch.setattr(smart_input, "parse", read_and_delete)
+        widget._do_parse()
+        assert sip.isdeleted(widget)
 
     def test_highlighting_does_not_parse_the_text_again(self, qtbot) -> None:
         widget = SmartInputWidget()
