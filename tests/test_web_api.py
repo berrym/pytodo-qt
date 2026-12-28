@@ -6899,23 +6899,31 @@ class TestRequestBodies:
         finally:
             await client.close()
 
-    async def _serve_slowly(self, app, wait: float):
+    async def _serve_held(self, app):
         """The application's own server, as the desktop starts it, with
-        every change held back before it is handled; and what each
-        change was answered."""
+        the first change held back, once it has arrived, until it is let
+        go and its sender is gone; and what each change was answered."""
         from aiohttp import web
 
         answered: list[tuple[str, int]] = []
-        held = {"for": wait}
+        arrived, let_go, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
         @web.middleware
         async def hold_back(request, handler):
-            if request.method != "GET":
-                await asyncio.sleep(held["for"])
-                response = await handler(request)
-                answered.append((request.path, response.status))
-                return response
-            return await handler(request)
+            if request.method == "GET":
+                return await handler(request)
+            held = not arrived.is_set()
+            if held:
+                arrived.set()
+                await let_go.wait()
+                # The server sees a closed connection a moment later.
+                while request.transport is not None:
+                    await asyncio.sleep(0.01)
+            response = await handler(request)
+            answered.append((request.path, response.status))
+            if held:
+                done.set()
+            return response
 
         app.middlewares.append(hold_back)
         runner = web.AppRunner(app)
@@ -6923,7 +6931,16 @@ class TestRequestBodies:
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()
         port = runner.addresses[0][1]
-        return runner, f"http://127.0.0.1:{port}", answered, held
+        return runner, f"http://127.0.0.1:{port}", answered, (arrived, let_go, done)
+
+    async def _give_up_once_arrived(self, sending, arrived):
+        """Send a request, and close its connection when the server has it."""
+        sender = asyncio.ensure_future(sending)
+        async with asyncio.timeout(10):
+            await arrived.wait()
+        sender.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sender
 
     @pytest.mark.asyncio
     async def test_a_change_whose_sender_has_gone_before_its_body_is_read_applies_nothing(self):
@@ -6935,18 +6952,19 @@ class TestRequestBodies:
                 route for route in self._routes(lst, item, deleted, device_id) if route[2]
             ][number]
             before = self._state(db, lst, item, deleted)
-            runner, base, answered, _held = await self._serve_slowly(ws.app, 0.3)
+            runner, base, answered, (arrived, let_go, done) = await self._serve_held(ws.app)
             try:
                 async with aiohttp.ClientSession() as session:
-                    with pytest.raises(asyncio.TimeoutError):
-                        await session.request(
-                            method,
-                            base + path,
-                            json={"updated_at": 1},
-                            headers={"Authorization": headers["Authorization"]},
-                            timeout=aiohttp.ClientTimeout(total=0.1),
-                        )
-                    await asyncio.sleep(0.5)
+                    sending = session.request(
+                        method,
+                        base + path,
+                        json={"updated_at": 1},
+                        headers={"Authorization": headers["Authorization"]},
+                    )
+                    await self._give_up_once_arrived(sending, arrived)
+                    let_go.set()
+                    async with asyncio.timeout(10):
+                        await done.wait()
             finally:
                 await runner.cleanup()
             # The handler ran, after its sender had gone, and refused.
@@ -6960,24 +6978,20 @@ class TestRequestBodies:
         import aiohttp
 
         db, ws, lst, item, deleted, device_id, headers = self._setup()
-        runner, base, answered, held = await self._serve_slowly(ws.app, 0.4)
+        runner, base, answered, (arrived, let_go, done) = await self._serve_held(ws.app)
         url = f"{base}/api/items/{item.id}/toggle"
         auth = {"Authorization": headers["Authorization"]}
         seen = item.updated_at
         await asyncio.sleep(0.01)
         try:
             async with aiohttp.ClientSession() as session:
-                with pytest.raises(asyncio.TimeoutError):
-                    await session.patch(
-                        url,
-                        json={"updated_at": seen},
-                        headers=auth,
-                        timeout=aiohttp.ClientTimeout(total=0.1),
-                    )
-                held["for"] = 0
+                first = session.patch(url, json={"updated_at": seen}, headers=auth)
+                await self._give_up_once_arrived(first, arrived)
                 second = await session.patch(url, json={"updated_at": seen}, headers=auth)
                 assert second.status == 200
-                await asyncio.sleep(0.6)
+                let_go.set()
+                async with asyncio.timeout(10):
+                    await done.wait()
         finally:
             await runner.cleanup()
         assert [status for _, status in answered] == [200, 400]
