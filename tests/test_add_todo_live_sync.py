@@ -83,7 +83,7 @@ def test_minute_recurrence_first_due(qtbot, advanced, text, minutes, day, clock)
     dialog._advanced_toggle.setChecked(advanced)
     type_line(dialog, text)
     now = datetime.combine(date.today(), time(20, 25, 30))
-    with patch("pytodo_qt.gui.dialogs.add_todo.datetime") as dt:
+    with patch("pytodo_qt.core.models.datetime", wraps=datetime) as dt:
         dt.now.return_value = now
         item = accepted(dialog)
     assert (item.recurrence_type, item.recurrence_interval) == ("minutely", minutes)
@@ -95,7 +95,7 @@ def test_minute_recurrence_at_midnight(qtbot, hand_date):
     dialog = open_advanced(qtbot, "Water plants every 15 minutes")
     if hand_date is not None:
         set_date_by_hand(dialog, hand_date)
-    with patch("pytodo_qt.gui.dialogs.add_todo.datetime") as dt:
+    with patch("pytodo_qt.core.models.datetime", wraps=datetime) as dt:
         dt.now.return_value = datetime.combine(date.today(), time(23, 45))
         item = accepted(dialog)
     assert (item.due_date, item.due_time) == (hand_date or TOMORROW, time(0))
@@ -115,7 +115,7 @@ def test_minute_recurrence_length_starts_on_first_day(qtbot, advanced, limit, en
     qtbot.addWidget(dialog)
     dialog._advanced_toggle.setChecked(advanced)
     type_line(dialog, f"Water plants every 8 hours {limit}")
-    with patch("pytodo_qt.gui.dialogs.add_todo.datetime") as dt:
+    with patch("pytodo_qt.core.models.datetime", wraps=datetime) as dt:
         dt.now.return_value = datetime.combine(date.today(), time(20, 25))
         item = accepted(dialog)
     assert (item.due_date, item.recurrence_end_date) == (TOMORROW, end)
@@ -124,7 +124,7 @@ def test_minute_recurrence_length_starts_on_first_day(qtbot, advanced, limit, en
 def test_minute_recurrence_keeps_end_date_set_by_hand(qtbot):
     dialog = open_advanced(qtbot, "Water plants every 8 hours for 1 day")
     dialog.end_date_edit.setDate(QDate(HAND_DATE.year, HAND_DATE.month, HAND_DATE.day))
-    with patch("pytodo_qt.gui.dialogs.add_todo.datetime") as dt:
+    with patch("pytodo_qt.core.models.datetime", wraps=datetime) as dt:
         dt.now.return_value = datetime.combine(date.today(), time(20, 25))
         item = accepted(dialog)
     assert (item.due_date, item.recurrence_end_date) == (TOMORROW, HAND_DATE)
@@ -138,6 +138,23 @@ def test_edit_keeps_hourly_interval(qtbot):
     qtbot.addWidget(edit)
     edit._on_accept()
     assert edit.get_recurrence()[:2] == ("minutely", 480)
+
+
+def test_add_can_increase_a_parsed_interval(qtbot):
+    dialog = open_advanced(qtbot, "Water plants every 3 days")
+    dialog.interval_spin.setValue(200)
+    assert accepted(dialog).recurrence_interval == 200
+    assert dialog.interval_spin.maximum() == 99999
+
+
+def test_edit_can_increase_an_hourly_interval(qtbot):
+    dialog = open_advanced(qtbot, "Water plants every 8 hours")
+    edit = EditRecurrenceDialog(accepted(dialog))
+    qtbot.addWidget(edit)
+    edit.interval_spin.setValue(600)
+    edit._on_accept()
+    assert edit.get_recurrence()[:2] == ("minutely", 600)
+    assert edit.interval_spin.maximum() == 99999
 
 
 # ---------------------------------------------------------------------------

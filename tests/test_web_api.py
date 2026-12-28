@@ -20,9 +20,10 @@ import socket
 import ssl
 import subprocess
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -2017,6 +2018,38 @@ class TestCreateItemExtended:
             return await resp.json(), lst
         finally:
             await client.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "limit, end",
+        [
+            ("for 1 day", "2026-03-17"),
+            ("for 3 days", "2026-03-19"),
+            ("for 1 day until friday", "2026-03-20"),
+        ],
+    )
+    async def test_quick_add_recurrence_crosses_midnight(self, monkeypatch, limit, end):
+        now = datetime(2026, 3, 16, 20, 25, 30)  # Monday
+        monkeypatch.setattr(nlp_parser, "parse", partial(nlp_parser.parse, now=now))
+        with patch("pytodo_qt.core.models.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            data, _ = await self._quick_add(f"pills every 8 hours {limit}")
+        assert data["recurrence_interval"] == 480
+        assert (data["due_date"], data["due_time"]) == ("2026-03-17", "04:25:00")
+        assert data["recurrence_end_date"] == end
+
+    @pytest.mark.asyncio
+    async def test_quick_add_recurrence_respects_explicit_fields(self, monkeypatch):
+        now = datetime(2026, 3, 16, 20, 25)
+        monkeypatch.setattr(nlp_parser, "parse", partial(nlp_parser.parse, now=now))
+        text = "pills every 8 hours for 1 day"
+        data, _ = await self._quick_add(text, due_time="21:00:00")
+        assert data["due_date"] == data["recurrence_end_date"] == "2026-03-16"
+        assert data["due_time"] == "21:00:00"
+        data, _ = await self._quick_add(text, due_date="2026-03-20")
+        assert data["due_date"] == data["recurrence_end_date"] == "2026-03-20"
+        data, _ = await self._quick_add(text, recurrence_end_date="2026-03-25")
+        assert data["recurrence_end_date"] == "2026-03-25"
 
     @pytest.mark.asyncio
     async def test_quick_add_keeps_the_end_of_a_time_range(self):

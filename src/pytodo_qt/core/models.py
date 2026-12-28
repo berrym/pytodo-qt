@@ -955,6 +955,22 @@ def logical_today(day_start_hour: int = 0) -> date:
 _LONGEST_STEP = {"daily": 1, "weekly": 7, "monthly": 31, "yearly": 366}
 
 
+def recurrence_start(
+    due_date: date | None, due_time: time | None, kind: str, interval: int
+) -> tuple[date, time | None]:
+    """Choose the first occurrence for a new recurring task."""
+    if kind != "minutely" or due_time is not None:
+        return due_date or date.today(), due_time
+
+    now = datetime.now()
+    first = now + timedelta(minutes=interval)
+    # The parser defaults a recurrence to today. Carry the time across
+    # midnight with its date, but keep a different day chosen by the user.
+    if due_date is None or due_date == now.date():
+        due_date = first.date()
+    return due_date, first.time().replace(second=0, microsecond=0)
+
+
 def recurrence_day_of(item: TodoItem) -> int | None:
     """The day of the month a monthly or yearly item is meant for: the 31st
     for one that is due on Nov 30 because November has no 31st.

@@ -117,7 +117,7 @@ class ParseResult:
     _recurrence_length: _Days | None = None
 
     def recurrence_end_for(self, first: date | None) -> date | None:
-        """Return the last day for the actual start chosen by the dialog."""
+        """Return the last day for the actual first occurrence."""
         if self._recurrence_length is not None and first is not None:
             return self._recurrence_length.after(first) - timedelta(days=1)
         return self.recurrence_end_date

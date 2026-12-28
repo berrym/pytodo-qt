@@ -30,6 +30,7 @@ from ..core.models import (
     format_recurrence,
     format_recurrence_short,
     is_overdue,
+    recurrence_start,
 )
 from ..core.notification_policy import ADVANCE_DAYS_RANGE, AdvanceCadence
 
@@ -958,6 +959,7 @@ async def handle_create_item(request: web.Request) -> web.Response:
         return _error(400, "Invalid priority_words")
     advance_reminder_parsed = False
     subtask_reminders: list[str] = []
+    result = None
     if body.get("parse_nlp"):
         from ..core.nlp_parser import parse as nlp_parse
 
@@ -981,12 +983,10 @@ async def handle_create_item(request: web.Request) -> web.Response:
             item.recurrence_type = result.recurrence_type
             item.recurrence_interval = result.recurrence_interval
             item.recurrence_day = result.recurrence_day
-            # Minutely recurrence needs a due_time — auto-set to now + interval
-            if result.recurrence_type == "minutely" and item.due_time is None:
-                next_dt = datetime.now() + timedelta(minutes=result.recurrence_interval)
-                item.due_time = next_dt.time().replace(second=0, microsecond=0)
-        if result.recurrence_end_date is not None:
-            item.recurrence_end_date = result.recurrence_end_date
+            if "due_time" not in body:
+                item.due_date, item.due_time = recurrence_start(
+                    item.due_date, item.due_time, result.recurrence_type, result.recurrence_interval
+                )
         if result.recurrence_end_count is not None:
             item.recurrence_end_count = result.recurrence_end_count
         if result.pomodoro_estimate is not None:
@@ -1010,6 +1010,8 @@ async def handle_create_item(request: web.Request) -> web.Response:
 
     # Explicit body fields override NLP results
     _apply_item_fields(item, {k: v for k, v in body.items() if k != "reminder"}, lst)
+    if result is not None and "recurrence_end_date" not in body:
+        item.recurrence_end_date = result.recurrence_end_for(item.due_date)
 
     # A subtask belongs to an item of this list that is still there. Where
     # the item it was added to has been deleted meanwhile, or is not

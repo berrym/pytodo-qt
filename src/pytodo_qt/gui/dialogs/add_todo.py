@@ -5,7 +5,7 @@ Dialog for adding a new to-do item.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import QDate, Qt
@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
 
 from ...core.config import get_config
 from ...core.logger import Logger
-from ...core.models import TodoItem
+from ...core.models import TodoItem, recurrence_start
 from ...core.nlp_parser import EntityKind, ParseResult, replace_or_append_category
 from .. import messages
 from ..dropdowns import ComboBox
@@ -47,22 +47,6 @@ if TYPE_CHECKING:
 
 
 logger = Logger(__name__)
-
-
-def _recurrence_start(
-    due_date: date | None, due_time: time | None, kind: str, interval: int
-) -> tuple[date, time | None]:
-    """Choose the first occurrence the same way with or without Advanced."""
-    if kind != "minutely" or due_time is not None:
-        return due_date or date.today(), due_time
-
-    now = datetime.now()
-    first = now + timedelta(minutes=interval)
-    # The parser defaults a recurrence to today. Carry the time across
-    # midnight with its date, but keep a different day chosen by the user.
-    if due_date is None or due_date == now.date():
-        due_date = first.date()
-    return due_date, first.time().replace(second=0, microsecond=0)
 
 
 class AddTodoDialog(QDialog):
@@ -416,7 +400,7 @@ class AddTodoDialog(QDialog):
         recurrence_layout.addWidget(QLabel(self.tr("Every")))
 
         self.interval_spin = QSpinBox()
-        self.interval_spin.setRange(1, 99)
+        self.interval_spin.setRange(1, 99999)
         self.interval_spin.setValue(1)
         self.interval_spin.setEnabled(False)
         self.interval_spin.setAccessibleName(self.tr("Recurrence interval"))
@@ -753,8 +737,6 @@ class AddTodoDialog(QDialog):
             if values["recurrence"] is not None:
                 rec_type, interval, end_date, end_count = values["recurrence"]
                 self.recurrence_checkbox.setChecked(True)
-                # Hours are stored as minutes, so even two hours exceed 99.
-                self.interval_spin.setMaximum(max(99, interval))
                 self.interval_spin.setValue(interval)
                 type_idx = self.type_combo.findData(rec_type)
                 if type_idx >= 0:
@@ -1030,7 +1012,7 @@ class AddTodoDialog(QDialog):
             ):
                 due_time = self._default_due_time
             if result.recurrence_type is not None:
-                due_date, due_time = _recurrence_start(
+                due_date, due_time = recurrence_start(
                     due_date, due_time, result.recurrence_type, result.recurrence_interval
                 )
 
@@ -1094,7 +1076,7 @@ class AddTodoDialog(QDialog):
             if self.recurrence_checkbox.isChecked():
                 recurrence_type = self.type_combo.currentData()
                 recurrence_interval = self.interval_spin.value()
-                due_date, due_time = _recurrence_start(
+                due_date, due_time = recurrence_start(
                     due_date, due_time, recurrence_type, recurrence_interval
                 )
                 if self.end_date_radio.isChecked():
