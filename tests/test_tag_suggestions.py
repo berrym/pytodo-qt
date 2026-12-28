@@ -227,9 +227,12 @@ class TestAPauseChangesNothing:
     @pytest.fixture
     def pause(self, qtbot, typist):
         def wait():
-            for _ in range(2):
-                with qtbot.waitSignal(typist.edit.textChanged, timeout=2000):
-                    pass
+            widget = typist.dialog._smart_input
+            qtbot.waitUntil(lambda: not widget._debounce_timer.isActive())
+            # A pause no longer colors the text over and over. Exercise
+            # the same Qt notification explicitly, also after a choice.
+            with qtbot.waitSignal(typist.edit.textChanged, timeout=2000):
+                widget._highlighter.rehighlight()
 
         return wait
 

@@ -461,3 +461,60 @@ def test_a_length_in_hours_gives_many_times(qtbot):
     """ "for 20 hours" of a task that repeats every minute (#203)."""
     item = accepted(open_advanced(qtbot, "stretch every minute for 20 hours"))
     assert (item.recurrence_type, item.recurrence_end_count) == ("minutely", 1200)
+
+
+@pytest.fixture
+def input_clock(clock, monkeypatch):
+    """Let the input and the parser read the same clock as the models."""
+    from pytodo_qt.core import models
+
+    # Relative phrases import datetime when read. The parser also
+    # keeps its own reference for finding the date.
+    monkeypatch.setattr("datetime.datetime", models.datetime)
+    monkeypatch.setattr("pytodo_qt.core.nlp_parser._datetime", models.datetime)
+    return clock
+
+
+@pytest.mark.parametrize("advanced", [False, True])
+def test_relative_time_counts_from_ok_even_before_the_next_tick(qtbot, input_clock, advanced):
+    dialog = AddTodoDialog()
+    qtbot.addWidget(dialog)
+    dialog._advanced_toggle.setChecked(advanced)
+    widget = dialog._smart_input
+    with qtbot.waitSignal(widget.parse_changed):
+        qtbot.keyClicks(widget._text_edit, "call Bob today in 10 minutes")
+    qtbot.wait(150)
+    assert dialog.due_time_edit.get_time() == time(9, 10)
+    input_clock.now += timedelta(minutes=5)
+    item = accepted(dialog)
+    assert item.due_time == time(9, 15)
+
+
+def test_relative_time_in_the_dialog_moves_with_the_minute(qtbot, input_clock):
+    dialog = open_advanced(qtbot)
+    widget = dialog._smart_input
+    input_clock.now = input_clock.now.replace(second=59, microsecond=700_000)
+    with qtbot.waitSignal(widget.parse_changed):
+        qtbot.keyClicks(widget._text_edit, "call Bob today in 10 minutes")
+    assert dialog.due_time_edit.get_time() == time(9, 10)
+
+    with qtbot.waitSignal(widget.parse_changed, timeout=2000):
+        input_clock.now += timedelta(seconds=1)
+    assert dialog.due_time_edit.get_time() == time(9, 11)
+    assert accepted(dialog).due_time == time(9, 11)
+
+
+def test_date_only_waits_for_midnight_and_no_date_needs_no_timer(qtbot, input_clock):
+    dialog = open_advanced(qtbot)
+    widget = dialog._smart_input
+    input_clock.now = input_clock.now.replace(hour=23, minute=59, second=59, microsecond=700_000)
+    with qtbot.waitSignal(widget.parse_changed):
+        qtbot.keyClicks(widget._text_edit, "call Bob tomorrow")
+    assert field_date(dialog) == input_clock.now.date() + timedelta(days=1)
+    with qtbot.waitSignal(widget.parse_changed, timeout=2000):
+        input_clock.now += timedelta(seconds=1)
+    assert field_date(dialog) == input_clock.now.date() + timedelta(days=1)
+    assert widget._clock_timer.remainingTime() > 23 * 60 * 60 * 1000
+
+    type_line(dialog, "")
+    assert not widget._clock_timer.isActive()
