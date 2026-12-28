@@ -90,6 +90,55 @@ def test_minute_recurrence_first_due(qtbot, advanced, text, minutes, day, clock)
     assert (item.due_date, item.due_time) == (day, clock)
 
 
+@pytest.mark.parametrize("advanced", [False, True])
+@pytest.mark.parametrize(
+    "text, cell_day, first, clock, end",
+    [
+        ("Gym weekly", 8, date(2030, 5, 8), time(14), None),
+        ("Pills every 8 hours", 8, date(2030, 5, 8), time(14), None),
+        ("Gym every monday", 8, date(2030, 5, 13), time(14), None),
+        ("Gym every monday at 9am", 13, date(2030, 5, 13), time(9), None),
+        ("Gym daily for 2 weeks", 8, date(2030, 5, 8), time(14), date(2030, 5, 21)),
+        ("Gym weekly tomorrow at 9am", 8, TOMORROW, time(9), None),
+        ("Gym weekly late afternoon", 8, date(2030, 5, 8), None, None),
+    ],
+)
+def test_calendar_cell_recurrence(qtbot, advanced, text, cell_day, first, clock, end):
+    # May 8 is a Wednesday, May 13 the following Monday.
+    dialog = AddTodoDialog(default_due_date=date(2030, 5, cell_day), default_due_time=time(14))
+    qtbot.addWidget(dialog)
+    dialog._advanced_toggle.setChecked(advanced)
+    type_line(dialog, text)
+    item = accepted(dialog)
+    assert (item.due_date, item.due_time, item.recurrence_end_date) == (first, clock, end)
+
+
+@pytest.mark.parametrize("advanced", [False, True])
+def test_calendar_cell_recurrence_without_an_hour(qtbot, advanced):
+    cell = date.today() + timedelta(days=5)
+    dialog = AddTodoDialog(default_due_date=cell)
+    qtbot.addWidget(dialog)
+    dialog._advanced_toggle.setChecked(advanced)
+    type_line(dialog, "Pills every 8 hours")
+    with patch("pytodo_qt.core.models.datetime", wraps=datetime) as dt:
+        dt.now.return_value = datetime.combine(date.today(), time(20, 25))
+        item = accepted(dialog)
+    assert (item.due_date, item.due_time) == (cell, time(4, 25))
+
+
+def test_calendar_cell_recurrence_defaults_later_written_in_the_line(qtbot):
+    dialog = open_advanced(
+        qtbot, "Gym weekly", default_due_date=TOMORROW, default_due_time=time(14)
+    )
+    set_date_by_hand(dialog, HAND_DATE)
+    dialog.due_time_edit.set_time(time(16))
+    type_line(dialog, "Gym weekly p1")
+    assert (field_date(dialog), dialog.due_time_edit.get_time()) == (HAND_DATE, time(16))
+    type_line(dialog, "Gym weekly tomorrow at 2pm p1")
+    item = accepted(dialog)
+    assert (item.due_date, item.due_time) == (TOMORROW, time(14))
+
+
 @pytest.mark.parametrize("hand_date", [None, HAND_DATE])
 def test_minute_recurrence_at_midnight(qtbot, hand_date):
     dialog = open_advanced(qtbot, "Water plants every 15 minutes")
