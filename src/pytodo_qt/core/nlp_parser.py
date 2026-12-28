@@ -2051,8 +2051,12 @@ def _date_search_text(text: str) -> str:
     for end, ch in enumerate(text + " "):
         if ch.isalnum():
             continue
-        if end - start == 2 and text[start:end].lower() in {"tu", "we", "th", "fr", "sa", "su"}:
-            readable[start:end] = "xx"
+        if end - start == 2:
+            word = text[start:end].lower()
+            # Keep the ordinal suffix in dates such as "4 th of July".
+            ordinal = word == "th" and text[:start].rstrip()[-1:].isdecimal()
+            if word in {"tu", "we", "th", "fr", "sa", "su"} and not ordinal:
+                readable[start:end] = "xx"
         start = end + 1
     return "".join(readable)
 
