@@ -128,6 +128,7 @@ class _DateTimeResult(NamedTuple):
     due_time_block: str | None
     event_date: date | None
     recurrence_day: int | None
+    yearly_prefix: _Token | None
 
 
 # ---------------------------------------------------------------------------
@@ -1013,11 +1014,10 @@ class _PriorityReader:
 # ---------------------------------------------------------------------------
 
 
-def _extract_recurrence(
-    text: str, tokens: list[_Token], tracker: _SpanTracker, today: date
-) -> tuple[str | None, int, date | None, int | None, str | None, time | None, _Days | None]:
-    """Extract recurrence pattern. Returns (type, interval, end_date, end_count, times_anno, time_hint,
-    length). The length gives the end date, counted from the first day."""
+def _extract_frequency(
+    tokens: list[_Token], tracker: _SpanTracker
+) -> tuple[str | None, int, str | None, time | None]:
+    """Read the frequency as written, before a length can supply one."""
     intents = _get_intents()
     rec_tokens = intents["recurrence_tokens"]
     unit_map = intents["unit_map"]
@@ -1025,8 +1025,6 @@ def _extract_recurrence(
     threshold = intents["fuzzy_threshold"]
     rec_type: str | None = None
     rec_interval: int = 1
-    rec_end_date: date | None = None
-    rec_end_count: int | None = None
     times_anno: str | None = None
     time_hint: time | None = None
     rec_span_start: int | None = None
@@ -1221,6 +1219,22 @@ def _extract_recurrence(
             )
         )
 
+    return rec_type, rec_interval, times_anno, time_hint
+
+
+def _extract_recurrence_end(
+    text: str,
+    tokens: list[_Token],
+    tracker: _SpanTracker,
+    today: date,
+    rec_type: str | None,
+    rec_interval: int,
+) -> tuple[str | None, date | None, int | None, _Days | None]:
+    """Read a count, an end date or a length measured from the first day."""
+    intents = _get_intents()
+    rec_end_date: date | None = None
+    rec_end_count: int | None = None
+
     # How long it goes on: "for 5 days", "over the next 3 weeks". Where no
     # frequency was written the unit gives it: "for 5 days" is daily.
     # Hours and minutes say how long the task takes and are left to the
@@ -1239,7 +1253,6 @@ def _extract_recurrence(
                 if whole is None:
                     continue
                 rec_type = days.kind
-                rec_interval = 1
             elif days.after(today) < _next_time(today, rec_type, rec_interval):
                 continue
             if whole is not None and days.kind == rec_type and rec_interval == 1:
@@ -1346,7 +1359,7 @@ def _extract_recurrence(
             pass
         break
 
-    return rec_type, rec_interval, rec_end_date, rec_end_count, times_anno, time_hint, rec_length
+    return rec_type, rec_end_date, rec_end_count, rec_length
 
 
 # ---------------------------------------------------------------------------
@@ -2171,6 +2184,7 @@ def _extract_dates_and_times(
     today: date,
     *,
     every_year: bool = False,
+    allow_yearly_prefix: bool = True,
 ) -> _DateTimeResult:
     """Extract dates and times: token-based for common patterns, dateparser for complex ones.
 
@@ -2193,8 +2207,10 @@ def _extract_dates_and_times(
 
     month_names = _month_numbers()
 
-    def _set_date(d: date, start: int, end: int) -> None:
-        nonlocal due_date
+    yearly_prefix: _Token | None = None
+
+    def _set_date(d: date, start: int, end: int, every: _Token | None = None) -> None:
+        nonlocal due_date, yearly_prefix
         # Check for prefix word(s) before the date tokens
         prefix_start = start
         # Single-word prefixes: "due", "by", "on", "before". One that
@@ -2228,6 +2244,7 @@ def _extract_dates_and_times(
         if tracker.is_free(prefix_start, end):
             tracker.unreserve_kind(EntityKind.DATE)
             due_date = d
+            yearly_prefix = every
             tracker.reserve(EntitySpan(prefix_start, end, EntityKind.DATE, d.strftime("%b %d, %Y")))
 
     # Where the text names a day that does not exist ("feb 30"): it
@@ -2236,16 +2253,28 @@ def _extract_dates_and_times(
     # The Feb 28 that stands for Feb 29 in "every year on feb 29".
     short_leap_day: date | None = None
 
-    def _set_month_day(found: _MonthDay, first: int) -> None:
+    def _set_month_day(found: _MonthDay, first: int, *, named: bool = True) -> None:
         nonlocal short_leap_day
         start, end = tokens[first].start, tokens[found.last].end
-        d = found.next_date(today, every_year=every_year)
+        # "every mar 15" repeats only if the date wins. The number in
+        # "every march 15 minutes" already belongs to the estimate.
+        every = None
+        if (
+            allow_yearly_prefix
+            and named
+            and first > 0
+            and tokens[first - 1].text == "every"
+            and found.year is None
+            and tracker.is_free(tokens[first - 1].start, end)
+        ):
+            every = tokens[first - 1]
+        d = found.next_date(today, every_year=every_year or every is not None)
         if d is None:
             no_such_days.append((start, end))
             return
         if d.day != found.day:
             short_leap_day = d
-        _set_date(d, start, end)
+        _set_date(d, start, end, every)
 
     def _set_time(t: time, start: int, end: int) -> None:
         nonlocal due_time
@@ -3492,9 +3521,8 @@ def _extract_dates_and_times(
             # Two bare numbers with a hyphen are a date only after a
             # word that says so: "due 10-15", not "read pages 10-15".
             after_date_word = i > 0 and tokens[i - 1].text in intents["date_prefixes"]
-            found = _read_month_day(tokens, i) or _read_numeric_date(
-                tokens, i, hyphen=after_date_word
-            )
+            named_date = _read_month_day(tokens, i)
+            found = named_date or _read_numeric_date(tokens, i, hyphen=after_date_word)
             if found is not None and tracker.is_free(tokens[i].start, tokens[found.last].end):
                 # "from 28 feb": the word before it goes with the date.
                 joined = (
@@ -3502,7 +3530,9 @@ def _extract_dates_and_times(
                     and tokens[i - 1].text in intents["day_first_lead_ins"]
                     and tracker.is_free(tokens[i - 1].start, tokens[i - 1].end)
                 )
-                _set_month_day(found, i - 1 if joined else i)
+                _set_month_day(
+                    found, i - 1 if joined else i, named=named_date is not None and not joined
+                )
                 i = found.last
             i += 1
 
@@ -3655,6 +3685,7 @@ def _extract_dates_and_times(
         due_time_block,
         event_date,
         29 if due_date is not None and due_date == short_leap_day else None,
+        yearly_prefix,
     )
 
 
@@ -4331,8 +4362,9 @@ def parse(
     priority = priority_reader.read_explicit()
 
     # 3. Recurrence (before dates — "every Monday" contains a day name)
-    rec_type, rec_interval, rec_end_date, rec_end_count, times_anno, rec_time, rec_length = (
-        _extract_recurrence(text, tokens, tracker, today)
+    frequency, rec_interval, times_anno, rec_time = _extract_frequency(tokens, tracker)
+    rec_type, rec_end_date, rec_end_count, rec_length = _extract_recurrence_end(
+        text, tokens, tracker, today, frequency, rec_interval
     )
 
     # 4. Pomodoro estimate
@@ -4346,13 +4378,29 @@ def parse(
 
     # 7. Dates and times
     dt_result = _extract_dates_and_times(
-        text, tokens, tracker, today, every_year=rec_type == "yearly" and rec_interval == 1
+        text,
+        tokens,
+        tracker,
+        today,
+        every_year=rec_type == "yearly" and rec_interval == 1,
+        allow_yearly_prefix=frequency is None,
     )
     due_date = dt_result.due_date
     due_time = dt_result.due_time
     due_time_end = dt_result.due_time_end
     due_time_block = dt_result.due_time_block
     event_date = dt_result.event_date
+    if (every := dt_result.yearly_prefix) is not None:
+        # A length was read before we knew which date won. With a yearly
+        # date "for 3 days" is an estimate, "for 3 years" a count and
+        # "for 18 months" a limit measured from the first occurrence.
+        tracker.unreserve_kind(EntityKind.RECURRENCE)
+        tracker.unreserve_kind(EntityKind.ESTIMATE)
+        tracker.reserve(EntitySpan(every.start, every.end, EntityKind.RECURRENCE, "Yearly"))
+        rec_type, rec_end_date, rec_end_count, rec_length = _extract_recurrence_end(
+            text, tokens, tracker, today, "yearly", 1
+        )
+        estimated_minutes = _extract_estimated_minutes(tokens, tracker)
 
     # An amount written before the date moves it ("3 days before
     # friday"). If the amount had been taken as an estimate, look for

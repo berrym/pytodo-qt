@@ -4582,6 +4582,77 @@ class TestMonthAndDay:
         )
 
 
+class TestEveryMonthAndDay:
+    @pytest.mark.parametrize(
+        ("written", "due"),
+        [
+            ("mar 15", date(2027, 3, 15)),
+            ("february 28th", date(2027, 2, 28)),
+            ("15 march", date(2027, 3, 15)),
+        ],
+    )
+    def test_every_before_a_month_and_day_means_yearly(self, written: str, due: date) -> None:
+        r = parse(f"party every {written}", today=WINTER)
+        assert (r.reminder, r.due_date) == ("party", due)
+        assert (r.recurrence_type, r.recurrence_interval) == ("yearly", 1)
+
+    @pytest.mark.parametrize("written", ["march", "feb 30", "mar 15 2027", "3/15"])
+    def test_only_a_valid_month_and_day_without_a_year_repeats(self, written: str) -> None:
+        assert parse(f"party every {written}", today=WINTER).recurrence_type is None
+
+    @pytest.mark.parametrize("duration", ["15 minutes", "fifteen minutes"])
+    def test_an_estimate_is_not_a_day_of_the_month(self, duration: str) -> None:
+        r = parse(f"shop every march {duration}", today=WINTER)
+        assert (r.reminder, r.estimated_minutes) == ("shop every march", 15)
+        assert (r.due_date, r.recurrence_type) == (None, None)
+
+    def test_a_frequency_count_is_not_a_day_of_the_month(self) -> None:
+        r = parse("shop every march 3 times a week", today=WINTER)
+        assert (r.reminder, r.recurrence_type) == ("shop every march (3x/week)", "weekly")
+
+    def test_estimate_after_a_complete_date(self) -> None:
+        r = parse("shop every march 15 ~30m", today=WINTER)
+        assert (r.reminder, r.due_date) == ("shop", date(2027, 3, 15))
+        assert (r.recurrence_type, r.estimated_minutes) == ("yearly", 30)
+
+    @pytest.mark.parametrize(
+        ("length", "count", "end", "minutes"),
+        [
+            ("for 3 years", 3, None, None),
+            ("for 3 days", None, None, 3 * 24 * 60),
+            ("for 3 hours", None, None, 180),
+            ("for 18 months", None, date(2028, 9, 14), None),
+        ],
+    )
+    def test_a_length_after_a_yearly_date(
+        self, length: str, count: int | None, end: date | None, minutes: int | None
+    ) -> None:
+        r = parse(f"party every mar 15 {length}", today=date(2026, 12, 27))
+        assert (r.reminder, r.due_date) == ("party", date(2027, 3, 15))
+        assert (r.recurrence_type, r.recurrence_interval) == ("yearly", 1)
+        assert (r.recurrence_end_count, r.recurrence_end_date) == (count, end)
+        assert r.estimated_minutes == minutes
+
+    @pytest.mark.parametrize("frequency", ["weekly", "every monday"])
+    def test_a_length_does_not_override_a_written_frequency(self, frequency: str) -> None:
+        r = parse(f"party every mar 15 {frequency} for 3 days", today=WINTER)
+        assert (r.reminder, r.recurrence_type) == ("party every", "weekly")
+        assert (r.recurrence_end_count, r.estimated_minutes) == (None, 3 * 24 * 60)
+
+    @pytest.mark.parametrize(
+        ("frequency", "due"), [("weekly", date(2028, 2, 29)), ("yearly", date(2027, 2, 28))]
+    )
+    def test_explicit_frequency_takes_precedence(self, frequency: str, due: date) -> None:
+        r = parse(f"shop every feb 29 {frequency}", today=WINTER)
+        assert (r.reminder, r.due_date, r.recurrence_type) == ("shop every", due, frequency)
+        assert [s.text for s in r.spans if s.kind == EntityKind.RECURRENCE] == [frequency]
+
+    def test_replacing_the_date_also_drops_its_recurrence(self) -> None:
+        r = parse("shop every march 15 tomorrow", today=WINTER)
+        assert (r.reminder, r.due_date) == ("shop every march 15", date(2026, 12, 24))
+        assert r.recurrence_type is None
+
+
 class TestYearlyOnFeb29:
     """It starts on the last of February in a year without a 29th."""
 
@@ -4590,6 +4661,8 @@ class TestYearlyOnFeb29:
         [
             "party every year on feb 29",
             "party every year on 29 feb",
+            "party every feb 29",
+            "party every 29 feb",
             "party every year on 2/29",
             "party yearly on the 29th of february",
             "party feb 29 every year",
