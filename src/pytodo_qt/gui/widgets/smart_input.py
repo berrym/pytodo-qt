@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from datetime import date
 
 from PyQt6.QtCore import QEvent, QObject, QStringListModel, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
@@ -280,8 +281,11 @@ class SmartInputWidget(QWidget):
     parse_changed = pyqtSignal(object)  # emits ParseResult
     accepted = pyqtSignal()  # Enter pressed (request dialog accept)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, *, default_recurrence_date: date | None = None
+    ) -> None:
         super().__init__(parent)
+        self._default_recurrence_date = default_recurrence_date
         self._parse_result = ParseResult(reminder="")
         self._accepted_spans: set[tuple[int, int]] = (
             set()
@@ -467,7 +471,11 @@ class SmartInputWidget(QWidget):
         # A decision holds while its words are in the text.
         typed = " ".join(text.split()).lower()
         self._priority_words = {w: yes for w, yes in self._priority_words.items() if w in typed}
-        self._parse_result = parse(text, priority_words=self._priority_words)
+        self._parse_result = parse(
+            text,
+            default_recurrence_date=self._default_recurrence_date,
+            priority_words=self._priority_words,
+        )
 
         self._label_advance_reminder()
 

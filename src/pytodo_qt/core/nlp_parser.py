@@ -4387,6 +4387,7 @@ def parse(
     *,
     now: _datetime | None = None,
     time_blocks: TimeBlockConfig | None = None,
+    default_recurrence_date: date | None = None,
     priority_words: Mapping[str, bool] | None = None,
 ) -> ParseResult:
     """Parse a natural language task description into structured fields.
@@ -4402,6 +4403,8 @@ def parse(
             the start of ``today`` when only ``today`` is given, so that
             a caller fixing the date gets that date back.
         time_blocks: Time block boundaries. Defaults to the configured ones.
+        default_recurrence_date: First possible day for a repeat with no
+            start date in the text. Does not change what "tomorrow" means.
         priority_words: What was decided for words of this text that may
             be a priority, by the words as typed (``EntitySpan.text``):
             True reads them as the priority, False keeps them in the
@@ -4496,13 +4499,17 @@ def parse(
     # A weekly repeat can start today if its time has not passed.
     # Align the first occurrence before measuring any length.
     if weekday is not None:
-        start = due_date or _next_occurrence_date(due_time_block, due_time, now, time_blocks)
+        start = (
+            due_date
+            or default_recurrence_date
+            or _next_occurrence_date(due_time_block, due_time, now, time_blocks)
+        )
         due_date = start + timedelta(days=(weekday - start.weekday()) % 7)
         for span in tracker.spans:
             if span.kind == EntityKind.DATE:
                 span.display = due_date.strftime("%b %d, %Y")
     elif rec_type is not None and due_date is None:
-        due_date = today
+        due_date = default_recurrence_date or today
 
     # A clock time or time block given without a date means its next
     # occurrence. Without a date the item would appear in no date-based
