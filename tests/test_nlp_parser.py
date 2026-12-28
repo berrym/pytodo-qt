@@ -1577,6 +1577,91 @@ class TestHoursAndMinutesAfterFor:
             assert (r.reminder, r.estimated_minutes, r.recurrence_type) == (text, None, None)
 
 
+class TestHowLongARepeatingTaskGoesOn:
+    """ "daily for 2 weeks" goes on for 14 days, and not 2 times (#204)."""
+
+    FIRST = date(2026, 12, 27)
+
+    @pytest.mark.parametrize(
+        ("text", "last"),
+        [
+            ("daily for 2 weeks", date(2027, 1, 9)),
+            ("daily for one week", date(2027, 1, 2)),
+            ("daily for a month", date(2027, 1, 26)),
+            ("daily for a month and a half", date(2027, 2, 10)),
+            ("daily for two and a half weeks", date(2027, 1, 13)),
+            ("daily for a few weeks", date(2027, 1, 16)),
+            ("daily for the next 3 weeks", date(2027, 1, 16)),
+            ("daily over the next 3 weeks", date(2027, 1, 16)),
+            ("daily until 3 weeks are up", date(2027, 1, 16)),
+            ("every monday for 3 months", date(2027, 3, 26)),
+            ("weekly for 2 years", date(2028, 12, 26)),
+            ("monthly for a year", date(2027, 12, 26)),
+            ("monthly for a year and a half", date(2028, 6, 26)),
+            ("twice a week for 2 months", date(2027, 2, 26)),
+            # The unit is that of the frequency, but it is not every one
+            ("every 2 days for 10 days", date(2027, 1, 5)),
+            ("every other week for 6 weeks", date(2027, 2, 6)),
+            ("every 8 hours for 3 days", date(2026, 12, 29)),
+        ],
+    )
+    def test_it_ends_on_a_day(self, text: str, last: date) -> None:
+        r = parse(f"exercise {text}", today=self.FIRST)
+        assert r.reminder.startswith("exercise") and " for" not in r.reminder
+        assert (r.due_date, r.recurrence_end_date) == (self.FIRST, last)
+        assert (r.recurrence_end_count, r.estimated_minutes) == (None, None)
+        assert f"until {last}" in [span.display for span in r.spans]
+
+    @pytest.mark.parametrize(
+        ("text", "times"),
+        [
+            ("daily for 5 days", 5),
+            ("every monday for 6 weeks", 6),
+            ("monthly for 3 months", 3),
+            ("every year on mar 15 for 3 years", 3),
+            ("for 3 weeks", 3),
+        ],
+    )
+    def test_the_unit_of_the_frequency_counts_times(self, text: str, times: int) -> None:
+        r = parse(f"exercise {text}", today=self.FIRST)
+        assert (r.reminder, r.recurrence_end_count) == ("exercise", times)
+        assert r.recurrence_end_date is None
+
+    def test_it_is_counted_from_the_first_day(self) -> None:
+        r = parse("take pills daily for 2 weeks starting jan 5", today=self.FIRST)
+        assert (r.due_date, r.recurrence_end_date) == (date(2027, 1, 5), date(2027, 1, 18))
+
+    @pytest.mark.parametrize(
+        ("text", "kind", "days"),
+        [
+            ("trip every year on mar 15 for 3 days", "yearly", 3),
+            ("trip every month for 2 days", "monthly", 2),
+            ("trip every year for two and a half days", "yearly", 2.5),
+        ],
+    )
+    def test_less_than_the_interval_is_how_long_each_takes(
+        self, text: str, kind: str, days: float
+    ) -> None:
+        r = parse(text, today=self.FIRST)
+        assert (r.reminder, r.recurrence_type) == ("trip", kind)
+        assert r.estimated_minutes == days * 24 * 60
+        assert (r.recurrence_end_count, r.recurrence_end_date) == (None, None)
+
+    def test_a_day_beside_it_wins(self) -> None:
+        r = parse("take pills daily for 2 weeks until jan 3", today=self.FIRST)
+        assert (r.reminder, r.recurrence_end_date) == ("take pills", date(2027, 1, 3))
+
+    def test_until_and_an_amount_before_something_is_no_length(self) -> None:
+        r = parse("take pills daily until 2 days before the trip", today=self.FIRST)
+        assert (r.recurrence_end_count, r.recurrence_end_date) == (None, None)
+
+    @pytest.mark.parametrize("length", ["99999999999 weeks", "99999999999 days", "99999 years"])
+    def test_one_past_the_calendar_ends_with_it(self, length: str) -> None:
+        r = parse(f"exercise every 2 days for {length}", today=self.FIRST)
+        assert r.recurrence_end_date is not None and r.recurrence_end_date.year == 9999
+        assert parse(f"trip every {length} for 3 days").recurrence_end_date is None
+
+
 # ---------------------------------------------------------------------------
 # TestApproximationSynonyms
 # ---------------------------------------------------------------------------

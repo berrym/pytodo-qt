@@ -1015,8 +1015,9 @@ class _PriorityReader:
 
 def _extract_recurrence(
     text: str, tokens: list[_Token], tracker: _SpanTracker, today: date
-) -> tuple[str | None, int, date | None, int | None, str | None, time | None]:
-    """Extract recurrence pattern. Returns (type, interval, end_date, end_count, times_anno, time_hint)."""
+) -> tuple[str | None, int, date | None, int | None, str | None, time | None, _Days | None]:
+    """Extract recurrence pattern. Returns (type, interval, end_date, end_count, times_anno, time_hint,
+    length). The length gives the end date, counted from the first day."""
     intents = _get_intents()
     rec_tokens = intents["recurrence_tokens"]
     unit_map = intents["unit_map"]
@@ -1224,7 +1225,8 @@ def _extract_recurrence(
     # frequency was written the unit gives it: "for 5 days" is daily.
     # Hours and minutes say how long the task takes and are left to the
     # estimate step, unless the task repeats within them: "every 30
-    # minutes for 8 hours".
+    # minutes for 8 hours". So are days in "every year for 3 days".
+    rec_length: _Days | None = None
     for i, tok in enumerate(tokens):
         if tok.text not in intents["lengths"]["leads"]:
             continue
@@ -1232,12 +1234,22 @@ def _extract_recurrence(
         if days is not None:
             if not tracker.is_free(tok.start, tokens[days.last].end):
                 continue
-            rec_end_count = days.number
+            whole = int(days.number) if days.number == int(days.number) else None
             if rec_type is None:
-                rec_type = unit_map[days.unit]
+                if whole is None:
+                    continue
+                rec_type = days.kind
                 rec_interval = 1
-            assert rec_type is not None
-            display = f"{rec_type.capitalize()} for {days.number}"
+            elif days.after(today) < _next_time(today, rec_type, rec_interval):
+                continue
+            if whole is not None and days.kind == rec_type and rec_interval == 1:
+                rec_end_count = whole
+                display = f"{rec_type.capitalize()} for {whole}"
+            else:
+                # Not a number of times: "daily for 2 weeks". The day it
+                # ends on is known once the first day is.
+                rec_length = days
+                display = " ".join(t.text for t in tokens[i : days.last + 1])
             tracker.reserve(
                 EntitySpan(tok.start, tokens[days.last].end, EntityKind.RECURRENCE, display)
             )
@@ -1334,7 +1346,7 @@ def _extract_recurrence(
             pass
         break
 
-    return rec_type, rec_interval, rec_end_date, rec_end_count, times_anno, time_hint
+    return rec_type, rec_interval, rec_end_date, rec_end_count, times_anno, time_hint, rec_length
 
 
 # ---------------------------------------------------------------------------
@@ -1519,9 +1531,37 @@ class _Length(NamedTuple):
 class _Days(NamedTuple):
     """A number of days, weeks, months or years, as the text has it."""
 
-    number: int
-    unit: str
+    number: int | float
+    kind: str  # The frequency of the unit: "weekly" for weeks
     last: int  # Index of its last token
+
+    def after(self, first: date) -> date:
+        """The day after the last one, counted from the first. Half a
+        month is 15 days."""
+        if self.kind in ("daily", "weekly"):
+            return _days_later(first, self.number * _DAYS_IN[self.kind])
+        months = self.number * _MONTHS_IN[self.kind]
+        if months >= (date.max.year - first.year) * 12:
+            return date.max
+        return _days_later(_add_months(first, int(months)), months % 1 * 30)
+
+
+_DAYS_IN = {"daily": 1, "weekly": 7}
+_MONTHS_IN = {"monthly": 1, "yearly": 12}
+
+
+def _days_later(first: date, days: float) -> date:
+    """The date so many days on, or the last there is."""
+    left = (date.max - first).days
+    return first + timedelta(days=min(math.ceil(days), left))
+
+
+def _next_time(first: date, kind: str, interval: int) -> date:
+    """The day of the second occurrence. Within a day or two for one that
+    repeats by the minute."""
+    if kind == "minutely":
+        return _days_later(first, interval / 1440)
+    return _Days(interval, kind, 0).after(first)
 
 
 def _read_amount(tokens: list[_Token], i: int) -> tuple[int | float | None, int]:
@@ -1667,17 +1707,18 @@ def _read_led_days(tokens: list[_Token], i: int, *, end_phrase_needed: bool) -> 
     intents = _get_intents()
     num, num_end = _read_amount(tokens, _after_lead(tokens, i))
     unit_idx = num_end + 1
-    if num is None or num <= 0 or num != int(num) or unit_idx >= len(tokens):
+    if num is None or num <= 0 or unit_idx >= len(tokens):
         return None
-    unit = tokens[unit_idx].text
-    if intents["unit_map"].get(unit, "minutely") == "minutely":
+    kind = intents["unit_map"].get(tokens[unit_idx].text, "minutely")
+    if kind == "minutely":
         return None
+    last = unit_idx
     if _and_a_half(tokens, unit_idx + 1):
-        return None
-    end = _end_phrase_after(tokens, unit_idx)
+        num, last = num + 0.5, unit_idx + 3
+    end = _end_phrase_after(tokens, last)
     if end is None and end_phrase_needed and tokens[i].text in intents["lengths"]["end_leads"]:
         return None
-    return _Days(int(num), unit, unit_idx if end is None else end)
+    return _Days(num, kind, last if end is None else end)
 
 
 def _decimal(word: str) -> float | None:
@@ -4290,8 +4331,8 @@ def parse(
     priority = priority_reader.read_explicit()
 
     # 3. Recurrence (before dates — "every Monday" contains a day name)
-    rec_type, rec_interval, rec_end_date, rec_end_count, times_anno, rec_time = _extract_recurrence(
-        text, tokens, tracker, today
+    rec_type, rec_interval, rec_end_date, rec_end_count, times_anno, rec_time, rec_length = (
+        _extract_recurrence(text, tokens, tracker, today)
     )
 
     # 4. Pomodoro estimate
@@ -4338,6 +4379,14 @@ def parse(
     if due_date is None and (due_time is not None or due_time_block is not None):
         due_date = _next_occurrence_date(due_time_block, due_time, now, time_blocks)
         due_date_inferred = True
+
+    # "daily for 2 weeks" ends on the last of the 14 days. An "until"
+    # beside it says the day itself.
+    if rec_length is not None and rec_end_date is None:
+        rec_end_date = rec_length.after(due_date or today) - timedelta(days=1)
+        for span in tracker.spans:
+            if span.end == tokens[rec_length.last].end:
+                span.display = f"until {rec_end_date}"
 
     if advance_span is not None and due_date is None:
         advance_span.display = advance_reminder_label(
