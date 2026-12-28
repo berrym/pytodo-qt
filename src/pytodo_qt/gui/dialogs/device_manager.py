@@ -62,8 +62,9 @@ _OPENING_HEIGHT = 760
 class DeviceManagerDialog(QDialog):
     """Dialog for managing known devices and sync groups."""
 
-    # Signals
-    sync_data_received = pyqtSignal(bytes)
+    # Emitted when sync data was received and merged: the data, and the name
+    # of the device it came from
+    sync_data_received = pyqtSignal(bytes, str)
     device_updated = pyqtSignal()
 
     def __init__(
@@ -1226,7 +1227,7 @@ class DeviceManagerDialog(QDialog):
             counts = MergeCounts()
             if pull_ok:
                 counts = self._merge_sync_data(data, peer.fingerprint, peer.name)
-                self.sync_data_received.emit(data)
+                self.sync_data_received.emit(data, peer.name)
             took = counted.taken(counts.merged, counts.lists, counts.sessions)
 
             # Push
@@ -1544,7 +1545,7 @@ class DeviceManagerDialog(QDialog):
             counts = MergeCounts()
             if success:
                 counts = self._merge_sync_data(data, peer.fingerprint, device.name)
-                self.sync_data_received.emit(data)
+                self.sync_data_received.emit(data, device.name)
             took = counted.taken(counts.merged, counts.lists, counts.sessions)
 
             # Push
@@ -1743,7 +1744,7 @@ class DeviceManagerDialog(QDialog):
                     continue
                 if pull_ok:
                     self._merge_sync_data(data, peer.fingerprint, device.name)
-                    self.sync_data_received.emit(data)
+                    self.sync_data_received.emit(data, device.name)
 
                 # Push
                 push_data = self._get_sync_data(peer.fingerprint)

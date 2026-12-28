@@ -1459,6 +1459,209 @@ class TestDurationRecurrence:
         assert r.recurrence_end_count == 5
 
 
+class TestHoursAndMinutesAfterFor:
+    """ "for 2 hours" says how long a task takes. It does not make the task
+    repeat by the minute (#203)."""
+
+    @pytest.mark.parametrize(
+        ("length", "minutes"),
+        [
+            ("for 2 hours", 120),
+            ("for 45 minutes", 45),
+            ("for 45 min", 45),
+            ("for 45m", 45),
+            ("for 2h", 120),
+            ("for 2h30", 150),
+            ("for 2h 30m", 150),
+            ("for 1h30m", 90),
+            ("for an hour", 60),
+            ("for an hour and a half", 90),
+            ("for half an hour", 30),
+            ("for three quarters of an hour", 45),
+            ("for 1.5 hours", 90),
+            ("for 1,5 hours", 90),
+            ("for two and a half hours", 150),
+            ("for 2 hours 30 minutes", 150),
+            ("for 2 hours and 30 minutes", 150),
+            ("for forty five minutes", 45),
+            ("for a couple of hours", 120),
+            ("for about 2 hours", 120),
+            ("for the next 2 hours", 120),
+            ("for a period of 2 hours", 120),
+            ("over the next 3 hours", 180),
+            ("until 2 hours are up", 120),
+            ("until an hour is up", 60),
+            ("until half an hour is over", 30),
+        ],
+    )
+    def test_it_is_the_estimate(self, length: str, minutes: int) -> None:
+        for text in (f"study {length}", f"{length} study"):
+            r = parse(text, today=TODAY)
+            assert (r.reminder, r.estimated_minutes) == ("study", minutes)
+            assert (r.recurrence_type, r.recurrence_end_count) == (None, None)
+            assert (r.due_date, r.due_time, r.recurrence_end_date) == (None, None, None)
+
+    def test_an_appointment(self) -> None:
+        r = parse("meeting tomorrow at 3pm for 2 hours", today=TODAY)
+        assert (r.reminder, r.estimated_minutes, r.recurrence_type) == ("meeting", 120, None)
+        assert (r.due_date, r.due_time) == (TODAY + timedelta(days=1), time(15, 0))
+
+    @pytest.mark.parametrize("when", ["in the evening", "in 3 days"])
+    def test_an_in_before_it_belongs_to_something_else(self, when: str) -> None:
+        r = parse(f"meeting {when} for 2 hours", today=TODAY)
+        assert (r.reminder, r.estimated_minutes) == ("meeting", 120)
+
+    @pytest.mark.parametrize(
+        ("frequency", "kind"),
+        [("every day", "daily"), ("every monday", "weekly"), ("monthly", "monthly")],
+    )
+    def test_a_repeating_task_takes_so_long_each_time(self, frequency: str, kind: str) -> None:
+        for text in (f"study {frequency} for 2 hours", f"study for 2 hours {frequency}"):
+            r = parse(text, today=TODAY)
+            assert (r.reminder, r.recurrence_type, r.estimated_minutes) == ("study", kind, 120)
+            assert (r.recurrence_end_count, r.recurrence_end_date) == (None, None)
+
+    @pytest.mark.parametrize(
+        ("frequency", "length", "times"),
+        [
+            ("every 30 minutes", "for 8 hours", 16),
+            ("every hour", "for 8 hours", 8),
+            ("every 5 minutes", "for half an hour", 6),
+            ("every 5 minutes", "for 1h30m", 18),
+            ("every 45 minutes", "for 2 hours", 3),  # At 0:00, 0:45 and 1:30
+            ("every hour", "for an hour", 1),
+        ],
+    )
+    def test_it_says_how_long_a_task_repeats_within_it(
+        self, frequency: str, length: str, times: int
+    ) -> None:
+        for text in (f"stretch {frequency} {length}", f"stretch {length} {frequency}"):
+            r = parse(text, today=TODAY)
+            assert (r.reminder, r.recurrence_type) == ("stretch", "minutely")
+            assert (r.recurrence_end_count, r.estimated_minutes) == (times, None)
+
+    def test_a_length_shorter_than_the_interval_is_that_of_each_time(self) -> None:
+        r = parse("take a break every hour for 10 minutes", today=TODAY)
+        assert (r.recurrence_interval, r.recurrence_end_count) == (60, None)
+        assert (r.reminder, r.estimated_minutes) == ("take a break", 10)
+        r = parse("stretch every hour for 5 minutes for 8 hours", today=TODAY)
+        assert (r.reminder, r.estimated_minutes, r.recurrence_end_count) == ("stretch", 5, 8)
+
+    def test_it_comes_before_an_amount_without_for(self) -> None:
+        r = parse("remind me 10 minutes before meeting for 2 hours", today=TODAY)
+        assert (r.reminder, r.estimated_minutes) == ("10 minutes before meeting", 120)
+        assert (r.due_date, r.due_time) == (None, None)
+
+    @pytest.mark.parametrize(
+        ("text", "name", "minutes"),
+        [
+            ("read ~30m for 2 hours", "read for 2 hours", 30),
+            ("gym for 2 hours and run for 30 minutes", "gym and run for 30 minutes", 120),
+            ("swim for 400m", "swim for 400m", None),
+        ],
+    )
+    def test_what_is_left_in_the_name_is_no_time_of_day(
+        self, text: str, name: str, minutes: int | None
+    ) -> None:
+        r = parse(text, today=TODAY)
+        assert (r.reminder, r.estimated_minutes) == (name, minutes)
+        assert (r.due_date, r.due_time, r.recurrence_type) == (None, None, None)
+
+    def test_until_and_hours_name_no_end_date(self) -> None:
+        r = parse("wait until 2 hours", today=TODAY)
+        assert (r.recurrence_type, r.recurrence_end_date) == (None, None)
+
+    def test_other_things_after_for_are_left(self) -> None:
+        for text in ("buy food for 2 people", "ride for 100 km", "gift for mom"):
+            r = parse(text, today=TODAY)
+            assert (r.reminder, r.estimated_minutes, r.recurrence_type) == (text, None, None)
+
+
+class TestHowLongARepeatingTaskGoesOn:
+    """ "daily for 2 weeks" goes on for 14 days, and not 2 times (#204)."""
+
+    FIRST = date(2026, 12, 27)
+
+    @pytest.mark.parametrize(
+        ("text", "last"),
+        [
+            ("daily for 2 weeks", date(2027, 1, 9)),
+            ("daily for one week", date(2027, 1, 2)),
+            ("daily for a month", date(2027, 1, 26)),
+            ("daily for a month and a half", date(2027, 2, 10)),
+            ("daily for two and a half weeks", date(2027, 1, 13)),
+            ("daily for a few weeks", date(2027, 1, 16)),
+            ("daily for the next 3 weeks", date(2027, 1, 16)),
+            ("daily over the next 3 weeks", date(2027, 1, 16)),
+            ("daily until 3 weeks are up", date(2027, 1, 16)),
+            ("every monday for 3 months", date(2027, 3, 26)),
+            ("weekly for 2 years", date(2028, 12, 26)),
+            ("monthly for a year", date(2027, 12, 26)),
+            ("monthly for a year and a half", date(2028, 6, 26)),
+            ("twice a week for 2 months", date(2027, 2, 26)),
+            # The unit is that of the frequency, but it is not every one
+            ("every 2 days for 10 days", date(2027, 1, 5)),
+            ("every other week for 6 weeks", date(2027, 2, 6)),
+            ("every 8 hours for 3 days", date(2026, 12, 29)),
+        ],
+    )
+    def test_it_ends_on_a_day(self, text: str, last: date) -> None:
+        r = parse(f"exercise {text}", today=self.FIRST)
+        assert r.reminder.startswith("exercise") and " for" not in r.reminder
+        assert (r.due_date, r.recurrence_end_date) == (self.FIRST, last)
+        assert (r.recurrence_end_count, r.estimated_minutes) == (None, None)
+        assert f"until {last}" in [span.display for span in r.spans]
+
+    @pytest.mark.parametrize(
+        ("text", "times"),
+        [
+            ("daily for 5 days", 5),
+            ("every monday for 6 weeks", 6),
+            ("monthly for 3 months", 3),
+            ("every year on mar 15 for 3 years", 3),
+            ("for 3 weeks", 3),
+        ],
+    )
+    def test_the_unit_of_the_frequency_counts_times(self, text: str, times: int) -> None:
+        r = parse(f"exercise {text}", today=self.FIRST)
+        assert (r.reminder, r.recurrence_end_count) == ("exercise", times)
+        assert r.recurrence_end_date is None
+
+    def test_it_is_counted_from_the_first_day(self) -> None:
+        r = parse("take pills daily for 2 weeks starting jan 5", today=self.FIRST)
+        assert (r.due_date, r.recurrence_end_date) == (date(2027, 1, 5), date(2027, 1, 18))
+
+    @pytest.mark.parametrize(
+        ("text", "kind", "days"),
+        [
+            ("trip every year on mar 15 for 3 days", "yearly", 3),
+            ("trip every month for 2 days", "monthly", 2),
+            ("trip every year for two and a half days", "yearly", 2.5),
+        ],
+    )
+    def test_less_than_the_interval_is_how_long_each_takes(
+        self, text: str, kind: str, days: float
+    ) -> None:
+        r = parse(text, today=self.FIRST)
+        assert (r.reminder, r.recurrence_type) == ("trip", kind)
+        assert r.estimated_minutes == days * 24 * 60
+        assert (r.recurrence_end_count, r.recurrence_end_date) == (None, None)
+
+    def test_a_day_beside_it_wins(self) -> None:
+        r = parse("take pills daily for 2 weeks until jan 3", today=self.FIRST)
+        assert (r.reminder, r.recurrence_end_date) == ("take pills", date(2027, 1, 3))
+
+    def test_until_and_an_amount_before_something_is_no_length(self) -> None:
+        r = parse("take pills daily until 2 days before the trip", today=self.FIRST)
+        assert (r.recurrence_end_count, r.recurrence_end_date) == (None, None)
+
+    @pytest.mark.parametrize("length", ["99999999999 weeks", "99999999999 days", "99999 years"])
+    def test_one_past_the_calendar_ends_with_it(self, length: str) -> None:
+        r = parse(f"exercise every 2 days for {length}", today=self.FIRST)
+        assert r.recurrence_end_date is not None and r.recurrence_end_date.year == 9999
+        assert parse(f"trip every {length} for 3 days").recurrence_end_date is None
+
+
 # ---------------------------------------------------------------------------
 # TestApproximationSynonyms
 # ---------------------------------------------------------------------------
@@ -4412,28 +4615,29 @@ class TestEveryMonthAndDay:
         assert (r.reminder, r.due_date) == ("shop", date(2027, 3, 15))
         assert (r.recurrence_type, r.estimated_minutes) == ("yearly", 30)
 
-    @pytest.mark.parametrize("unit", ["years", "days", "hours"])
-    def test_a_length_limits_the_number_of_yearly_occurrences(self, unit: str) -> None:
-        r = parse(f"party every mar 15 for 3 {unit}", today=date(2026, 12, 27))
+    @pytest.mark.parametrize(
+        ("length", "count", "end", "minutes"),
+        [
+            ("for 3 years", 3, None, None),
+            ("for 3 days", None, None, 3 * 24 * 60),
+            ("for 3 hours", None, None, 180),
+            ("for 18 months", None, date(2028, 9, 14), None),
+        ],
+    )
+    def test_a_length_after_a_yearly_date(
+        self, length: str, count: int | None, end: date | None, minutes: int | None
+    ) -> None:
+        r = parse(f"party every mar 15 {length}", today=date(2026, 12, 27))
         assert (r.reminder, r.due_date) == ("party", date(2027, 3, 15))
-        assert (r.recurrence_type, r.recurrence_interval, r.recurrence_end_count) == (
-            "yearly",
-            1,
-            3,
-        )
-        assert [s.display for s in r.spans if s.kind == EntityKind.RECURRENCE] == [
-            "Yearly",
-            "Yearly for 3",
-        ]
+        assert (r.recurrence_type, r.recurrence_interval) == ("yearly", 1)
+        assert (r.recurrence_end_count, r.recurrence_end_date) == (count, end)
+        assert r.estimated_minutes == minutes
 
     @pytest.mark.parametrize("frequency", ["weekly", "every monday"])
     def test_a_length_does_not_override_a_written_frequency(self, frequency: str) -> None:
         r = parse(f"party every mar 15 {frequency} for 3 days", today=WINTER)
-        assert (r.reminder, r.recurrence_type, r.recurrence_end_count) == (
-            "party every",
-            "weekly",
-            3,
-        )
+        assert (r.reminder, r.recurrence_type) == ("party every", "weekly")
+        assert (r.recurrence_end_count, r.estimated_minutes) == (None, 3 * 24 * 60)
 
     @pytest.mark.parametrize(
         ("frequency", "due"), [("weekly", date(2028, 2, 29)), ("yearly", date(2027, 2, 28))]

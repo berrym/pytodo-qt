@@ -452,7 +452,8 @@ class AddTodoDialog(QDialog):
         self.end_date_edit.setAccessibleName(self.tr("End date"))
 
         self.end_count_spin = QSpinBox()
-        self.end_count_spin.setRange(1, 999)
+        # "every minute for 20 hours" is 1200 times
+        self.end_count_spin.setRange(1, 99999)
         self.end_count_spin.setValue(10)
         self.end_count_spin.setEnabled(False)
         self.end_count_spin.setAccessibleName(self.tr("End count"))

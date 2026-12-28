@@ -66,6 +66,7 @@ from .models import (
     occurrence_date,
     occurrences_since,
     recurrence_day_of,
+    was_moved_by_hand,
     went_by_undone,
 )
 
@@ -193,12 +194,14 @@ class Standing(Enum):
     """What has become of the occurrence a reminder was about."""
 
     CURRENT = "current"
-    """The item is still at it, or somebody changed the item."""
+    """The item is still at it."""
     UNDONE = "undone"
     """It went by undone: the item moved on to a later one by itself, or
     its end date closed it."""
     DONE = "done"
     """Somebody completed it."""
+    MOVED = "moved"
+    """Somebody gave the item another date or time, or took it away."""
 
 
 class AdvanceCadence(Enum):
@@ -473,13 +476,18 @@ def standing_of(
     """What has become of the occurrence a reminder was about: the one of
     its key. ``completions`` and ``missed`` are those of the reminder."""
     anchored = anchor_for(item, time_blocks)
-    if anchored is not None:
-        at = _to_the_minute(anchored[0])
-        if went_by_undone(item, occurrence, at, missed):
-            return Standing.UNDONE
-        if occurrences_since(item, occurrence, at) and item.recurrence_count > completions:
-            return Standing.DONE
-    return Standing.DONE if item.complete else Standing.CURRENT
+    if anchored is None:
+        return Standing.DONE if item.complete else Standing.MOVED
+    at = _to_the_minute(anchored[0])
+    if went_by_undone(item, occurrence, at, missed):
+        return Standing.UNDONE
+    if occurrences_since(item, occurrence, at) and item.recurrence_count > completions:
+        return Standing.DONE
+    if item.complete:
+        return Standing.DONE
+    if was_moved_by_hand(item, occurrence, at, missed):
+        return Standing.MOVED
+    return Standing.CURRENT
 
 
 def _snoozed_about(

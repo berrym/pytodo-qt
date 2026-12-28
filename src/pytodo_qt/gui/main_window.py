@@ -164,8 +164,9 @@ class MainWindow(QMainWindow):
     # Set once the window closes for good: a notification's button
     # pressed after that does nothing.
     _shutting_down = False
-    # Set while a push of what changed waits for a sync to end.
+    # Set while a push of what changed waits for a sync or a push to end.
     _push_due = False
+    _pushing = False
     # At most this many notifications with buttons stay on screen; the
     # oldest goes when another comes (#60).
     _ACTIONABLE_KEPT = 3
@@ -1947,10 +1948,9 @@ class MainWindow(QMainWindow):
             pull_result = await self._sync_queue.execute(pull_op)
             pull_ok = pull_result.success
             if pull_ok:
-                counts = self._merge_sync_data_internal(
+                self._take_from_device(
                     pull_result.data, device.fingerprint, device.name or peer.hostname
                 )
-                self._record_unseen_changes(counts.changed_lists)
 
             # Skip push if pull had a connection error (peer not ready), or
             # nobody approved this device there
@@ -1976,9 +1976,6 @@ class MainWindow(QMainWindow):
 
             if pull_ok and push_ok:
                 self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
-                self._move_repeating_on()
-                self._save_database()
-                self._refresh_ui(background=True)
                 self.status_bar_widget.set_sync_status("success", auto=True)
                 logger.log.info(
                     "Auto-sync completed with %s",
@@ -2000,8 +1997,7 @@ class MainWindow(QMainWindow):
             return False
         finally:
             self._auto_syncing_devices.discard(device.id)
-            if self._push_due and not self._auto_syncing_devices and not self._shutting_down:
-                self._on_auto_push()
+            self._push_if_due()
 
     def _on_sync_wanted(self, fingerprint: str) -> None:
         """A device that asked to sync was approved: sync with it now, so
@@ -2039,20 +2035,38 @@ class MainWindow(QMainWindow):
         if self._web_server is not None:
             self._web_server.notify_clients()
         self._auto_scheduler.notify_change()
+        self._after_change_here()
 
     def _on_auto_push(self) -> None:
-        """Handle debounced auto-push: push local data to online trusted peers.
+        """Push local data to online trusted peers: some time after a
+        change, or at once after one that answers a reminder.
 
-        During a sync it waits for the end of it, and however often it
-        comes due meanwhile, one push follows.
+        During a sync or another push it waits for the end of it, and
+        however often it comes due meanwhile, one push follows.
         """
-        if self._auto_syncing_devices:
+        if self._auto_syncing_devices or self._pushing:
             logger.log.info("Auto-push waits for the sync in progress")
             self._push_due = True
             return
         self._push_due = False
+        self._pushing = True
         logger.log.info("Auto-push triggered")
-        asyncio.ensure_future(self._async_auto_push())
+        asyncio.ensure_future(self._push_and_follow())
+
+    async def _push_and_follow(self) -> None:
+        """Push, and once more if that came due meanwhile."""
+        try:
+            await self._async_auto_push()
+        finally:
+            self._pushing = False
+            self._push_if_due()
+
+    def _push_if_due(self) -> None:
+        """Make the push that came due during a sync, once none is running."""
+        if self._push_due and not (
+            self._auto_syncing_devices or self._pushing or self._shutting_down
+        ):
+            self._on_auto_push()
 
     async def _async_auto_push(self) -> None:
         """Push local data to all online trusted peers (change-triggered).
@@ -2166,10 +2180,9 @@ class MainWindow(QMainWindow):
                 pull_result = await self._sync_queue.execute(pull_op)
                 pull_ok = pull_result.success
                 if pull_ok:
-                    counts = self._merge_sync_data_internal(
+                    self._take_from_device(
                         pull_result.data, device.fingerprint, device.name or peer.hostname
                     )
-                    self._record_unseen_changes(counts.changed_lists)
 
                 # Skip push if pull had a connection error (peer not ready), or
                 # nobody approved this device there
@@ -2197,8 +2210,6 @@ class MainWindow(QMainWindow):
                     # Success - remove from queue
                     self._offline_queue.remove(sync.id)
                     self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
-                    self._save_database()
-                    self._refresh_ui(background=True)
                     self.status_bar_widget.set_sync_status("success", auto=True)
                     logger.log.info(
                         "Processed queued sync for %s",
@@ -2270,6 +2281,7 @@ class MainWindow(QMainWindow):
         self._storage.save_database(self._database)
         self._refresh_ui(background=True)
         self._auto_scheduler.notify_change()
+        self._after_change_here()
 
     def _get_sync_data(self, peer_fingerprint: str) -> bytes:
         """What a device that pulls is sent."""
@@ -2284,16 +2296,9 @@ class MainWindow(QMainWindow):
                 device = self._storage.get_device_by_fingerprint(peer_fingerprint)
                 if device:
                     peer_name = device.name
-            counts = self._merge_sync_data_internal(data, peer_fingerprint, peer_name)
+            counts = self._take_from_device(data, peer_fingerprint, peer_name)
             self._sync_queue.exchanged.received(peer_fingerprint, data)
-            self._record_unseen_changes(counts.changed_lists)
-            # A new list without items is a change, though no item was merged.
             if counts.anything:
-                self._move_repeating_on()
-                self._save_database()
-                self._refresh_ui(background=True)
-                if self._web_server is not None:
-                    self._web_server.notify_clients()
                 logger.log.info(
                     "Received and merged from remote push: %d items, %d lists, %d focus sessions",
                     counts.merged,
@@ -2312,6 +2317,24 @@ class MainWindow(QMainWindow):
             self.status_bar_widget.set_sync_status("error")
             logger.log.exception("Error processing sync data: %s", e)
 
+    def _take_from_device(self, data: bytes, fingerprint: str, peer_name: str) -> MergeCounts:
+        """Merge what a device sent in a sync nobody asked for here, save it
+        and show it.
+
+        At once, and not when the sync has ended: the push that follows a
+        pull may fail, and what was pulled is here all the same (#201).
+        """
+        counts = self._merge_sync_data_internal(data, fingerprint, peer_name)
+        self._record_unseen_changes(counts.changed_lists)
+        # A new list without items is a change, though no item was merged.
+        if counts.anything:
+            self._move_repeating_on()
+            self._save_database()
+            self._refresh_ui(background=True)
+            if self._web_server is not None:
+                self._web_server.notify_clients()
+        return counts
+
     def _record_unseen_changes(self, changed_list_ids: frozenset[UUID]) -> None:
         """Record lists with unviewed sync changes, excluding the active list."""
         self._unseen_changes |= changed_list_ids
@@ -2322,7 +2345,9 @@ class MainWindow(QMainWindow):
         self, data: bytes, fingerprint: str, peer_name: str = ""
     ) -> MergeCounts:
         """Merge what the device with this fingerprint sent."""
-        return merge_from_device(self._database, self._storage, data, fingerprint, peer_name)
+        counts = merge_from_device(self._database, self._storage, data, fingerprint, peer_name)
+        self._settle_reminders(came_from=peer_name)
+        return counts
 
     def _load_database(self) -> None:
         """Load the database from SQLite."""
@@ -2541,6 +2566,9 @@ class MainWindow(QMainWindow):
         and beyond _ACTIONABLE_KEPT the oldest is. Those on their way to the
         screen count: several due in one minute are sent at the same time.
         """
+        if not self._task_notifier.is_unanswered(target.item_id):
+            # Kept until the window was there, and dealt with meanwhile.
+            return
         tag = str(target.item_id)
         self._arriving.append(tag)
         try:
@@ -2556,8 +2584,47 @@ class MainWindow(QMainWindow):
                 self._actions_for(target),
                 lambda action: self._on_notification_action(action, target),
             )
+            if not self._task_notifier.is_unanswered(target.item_id):
+                # The task was dealt with while this was on its way.
+                await self._withdraw_actionable(tag)
         finally:
             self._arriving.remove(tag)
+
+    def _after_change_here(self) -> None:
+        """Take away the notification of a task just dealt with here, and
+        let the other devices know at once: they show one about it too.
+
+        Whether it is still on the screen here does not matter for that. It
+        may have been closed before the task was ticked in the list.
+        """
+        if self._settle_reminders() and get_config().discovery.auto_sync_trusted:
+            self._on_auto_push()
+
+    def _settle_reminders(self, came_from: str | None = None) -> bool:
+        """Take away the notifications of the tasks that were done, deleted
+        or given another time, and return whether there was such a task,
+        with a notification on the screen or not (#199).
+
+        ``came_from`` is the name of the device whose data was just merged,
+        which may be empty; None after a change made here. Where that data
+        took a notification away, a brief notice says what became of the
+        task. It names the device the change came from, which need not be
+        the one it was made on.
+        """
+        settled = self._task_notifier.settle()
+        shown = {*self._arriving, *self._reminder_tags()}
+        for task in settled:
+            tag = str(task.item_id)
+            if tag not in shown:
+                continue
+            logger.log.info("Notification for item %s is settled and taken away", tag)
+            asyncio.create_task(self._withdraw_actionable(tag))
+            if came_from is not None and self._task_notifier.may_interrupt():
+                source = self.tr("This came from {device}").format(
+                    device=came_from or self.tr("another device")
+                )
+                asyncio.create_task(self._notify(task.title, "\n".join((*task.details, source))))
+        return bool(settled)
 
     def _reminder_tags(self) -> list[str]:
         """The tasks with a notification on screen, oldest first. A device
@@ -5274,14 +5341,16 @@ class MainWindow(QMainWindow):
             if not self._shutting_down:
                 asyncio.create_task(self._notify_sync_request())
 
-    def _on_peer_sync_received(self, _data: bytes) -> None:
-        """Handle sync data received from peer manager."""
+    def _on_peer_sync_received(self, _data: bytes, peer_name: str) -> None:
+        """Handle sync data received, and merged, by the peer manager."""
+        self._settle_reminders(came_from=peer_name)
         self._save_database()
         self._refresh_ui(background=True)
         self.status_bar_widget.set_sync_status("success")
 
-    def _on_device_sync_received(self, _data: bytes) -> None:
-        """Handle sync data received from device manager."""
+    def _on_device_sync_received(self, _data: bytes, peer_name: str) -> None:
+        """Handle sync data received, and merged, by the device manager."""
+        self._settle_reminders(came_from=peer_name)
         self._save_database()
         self._refresh_ui(background=True)
         self.status_bar_widget.set_sync_status("success")
@@ -5324,6 +5393,9 @@ class MainWindow(QMainWindow):
                 self._start_web_server()
             elif not self._config.web.enabled and self._web_server is not None:
                 self._stop_web_server()
+            # A time block may begin at another time now. A notification is
+            # not to be laid to the next device that syncs because of it.
+            self._settle_reminders()
             self._refresh_ui()
 
     # ------------------------------------------------------------------
