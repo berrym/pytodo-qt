@@ -308,6 +308,7 @@ couple_few:
 
 date_prefixes:
   - due
+  - starting
   - by
   - on
   - before
