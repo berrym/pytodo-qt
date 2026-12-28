@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
+from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QWidget
 
 from pytodo_qt.core.nlp_parser import EntityKind, EntitySpan
+from pytodo_qt.gui.widgets import smart_input
 from pytodo_qt.gui.widgets.smart_input import (
     EntityChip,
     SmartInputWidget,
@@ -109,6 +113,46 @@ class TestSmartInputWidget:
         # Force parse (debounce timer)
         widget.get_parse_result()  # force parse
         assert len(received) >= 1
+
+    def test_input_deleted_during_parse(self, qtbot, monkeypatch) -> None:
+        widget = SmartInputWidget()
+        widget._text_edit.setPlainText("milk")
+        parse = smart_input.parse
+
+        def read_and_delete(*args, **kwargs):
+            result = parse(*args, **kwargs)
+            sip.delete(widget)
+            return result
+
+        monkeypatch.setattr(smart_input, "parse", read_and_delete)
+        widget._do_parse()
+        assert sip.isdeleted(widget)
+
+    def test_highlighting_does_not_parse_the_text_again(self, qtbot) -> None:
+        widget = SmartInputWidget()
+        qtbot.addWidget(widget)
+        received = []
+        widget.parse_changed.connect(received.append)
+        with patch.object(smart_input, "parse", wraps=smart_input.parse) as read:
+            for count, keys in enumerate(("milk", " @shop"), start=1):
+                with qtbot.waitSignal(widget.parse_changed):
+                    qtbot.keyClicks(widget._text_edit, keys)
+                widget._highlighter.rehighlight()
+                qtbot.wait(250)
+                assert read.call_count == len(received) == count
+                assert widget.get_parse_result() is received[-1]
+        assert received[-1].tags == ["@shop"]
+
+    def test_setting_the_same_text_clears_confirmed_fuzzy_matches(self, qtbot) -> None:
+        widget = SmartInputWidget()
+        qtbot.addWidget(widget)
+        widget.set_text("Do task weeky")
+        span = widget.get_parse_result().spans[0]
+        assert span.confidence < 1
+        widget._on_chip_confirmed(span.start, span.end)
+        assert widget.get_parse_result().spans[0].confidence == 1
+        widget.set_text("Do task weeky")
+        assert widget.get_parse_result().spans[0].confidence < 1
 
     def test_set_known_tags(self, qtbot) -> None:
         widget = SmartInputWidget()
@@ -254,6 +298,14 @@ class TestPriorityChips:
         widget.get_parse_result()
         widget.set_text("deploy fix urgent")
         assert self._state(widget)[:2] == ("deploy fix", 1)
+
+    def test_preset_changes_a_decision_even_if_the_text_stays_the_same(self, qtbot) -> None:
+        widget = self._widget(qtbot, "fix bug high priority")
+        self._click(widget._chips()[0], on_remove=True)
+        assert self._state(widget)[:2] == ("fix bug high priority", None)
+        widget.set_preset_priority("high priority")
+        widget.set_text("fix bug high priority")
+        assert self._state(widget)[:2] == ("fix bug", 1)
 
     def test_a_preset_is_taken_out_of_the_text(self, qtbot) -> None:
         widget = self._widget(qtbot, "fix bug")

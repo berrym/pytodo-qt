@@ -6,6 +6,7 @@ entity chips, and tag auto-completion.
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from dataclasses import replace
 from datetime import date
@@ -304,6 +305,12 @@ class SmartInputWidget(QWidget):
         self._debounce_timer.setInterval(100)
         self._debounce_timer.timeout.connect(self._do_parse)
 
+        self._clock_window: tuple[dt.datetime, dt.datetime] | None = None
+        self._clock_timer = QTimer(self)
+        self._clock_timer.setSingleShot(True)
+        self._clock_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._clock_timer.timeout.connect(self._do_parse)
+
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -348,7 +355,7 @@ class SmartInputWidget(QWidget):
         # Suggests the tags in use while one is typed. The completer's
         # list hands on to the text what is typed while it is open.
         self._known_tags: list[str] = []
-        self._text_suggested_for = ""
+        self._last_text = ""
         self._tag_completer = QCompleter(self)
         self._tag_completer.setWidget(self._text_edit)
         self._tag_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -382,15 +389,19 @@ class SmartInputWidget(QWidget):
     def _on_text_changed(self) -> None:
         """Debounce text changes.
 
-        Qt reports one too when the highlighter colors the same text
-        again. The list is left alone then: it may have been closed, or
-        another row chosen.
+        Coloring the same text emits textChanged too. Starting the
+        timer again there would keep the parser running indefinitely
+        and could reopen the tag list or reset its selection.
         """
-        self._debounce_timer.start()
         text = self._text_edit.toPlainText()
-        if text != self._text_suggested_for:
-            self._text_suggested_for = text
-            self._suggest_tags()
+        if text == self._last_text:
+            return
+        self._last_text = text
+        self._request_parse()
+        self._suggest_tags()
+
+    def _request_parse(self) -> None:
+        self._debounce_timer.start()
 
     def _on_cursor_moved(self) -> None:
         """Keep an open list to the tag that the cursor is at."""
@@ -468,14 +479,20 @@ class SmartInputWidget(QWidget):
             text = self._text_edit.toPlainText()
         except RuntimeError:
             return  # widget destroyed; nothing to do
+        self._debounce_timer.stop()
         # A decision holds while its words are in the text.
         typed = " ".join(text.split()).lower()
         self._priority_words = {w: yes for w, yes in self._priority_words.items() if w in typed}
+        now = dt.datetime.now()
         self._parse_result = parse(
             text,
             default_recurrence_date=self._default_recurrence_date,
             priority_words=self._priority_words,
         )
+        try:
+            self._schedule_refresh(now)
+        except RuntimeError:
+            return  # the widget and its timer were deleted during parse()
 
         self._label_advance_reminder()
 
@@ -597,13 +614,35 @@ class SmartInputWidget(QWidget):
         # Re-parse to rebuild chips with confirmed state
         self._do_parse()
 
+    def _schedule_refresh(self, now: dt.datetime) -> None:
+        """Refresh a time at the next minute, a date alone at midnight."""
+        self._clock_timer.stop()
+        result = self._parse_result
+        if result.due_time is not None or result.due_time_block:
+            start = now.replace(second=0, microsecond=0)
+            end = start + dt.timedelta(minutes=1)
+        elif result.due_date or result.event_date or result.recurrence_end_date:
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            end = start + dt.timedelta(days=1)
+        else:
+            self._clock_window = None
+            return
+        self._clock_window = start, end
+        # Parsing itself may have taken us across the boundary.
+        remaining = end.timestamp() - dt.datetime.now().timestamp()
+        self._clock_timer.start(max(1, int(remaining * 1000) + 1))
+
+    def _clock_changed(self) -> bool:
+        if self._clock_window is None:
+            return False
+        start, end = self._clock_window
+        return not start <= dt.datetime.now() < end
+
     # --- Public API ---
 
     def get_parse_result(self) -> ParseResult:
-        """Return the latest ParseResult."""
-        # Force immediate parse if timer is active
-        if self._debounce_timer.isActive():
-            self._debounce_timer.stop()
+        """Include the most recent keystroke and the time OK was pressed."""
+        if self._debounce_timer.isActive() or self._clock_changed():
             self._do_parse()
         return self._parse_result
 
@@ -611,7 +650,9 @@ class SmartInputWidget(QWidget):
         return self._text_edit.toPlainText()
 
     def set_text(self, text: str) -> None:
-        self._accepted_spans.clear()
+        if self._accepted_spans:
+            self._accepted_spans.clear()
+            self._request_parse()
         self._text_edit.setPlainText(text)
 
     def set_preset_priority(self, words: str) -> None:
@@ -621,7 +662,8 @@ class SmartInputWidget(QWidget):
         earlier decision to keep the same words in the name is dropped.
         """
         self._preset_priority = words.lower()
-        self._priority_words.pop(self._preset_priority, None)
+        if self._priority_words.pop(self._preset_priority, None) is not None:
+            self._request_parse()
 
     def set_due_date_supplied(self, supplied: bool) -> None:
         """Say whether a task whose text names no date gets one anyway."""
