@@ -16,6 +16,7 @@ from pytodo_qt.core.nlp_parser import EntityKind, parse
 # Fixed "today" for all tests that need deterministic dates.
 # Wednesday, 2026-03-11
 TODAY = date(2026, 3, 11)
+NOW = datetime.combine(TODAY, time(9, 30, 45))
 
 
 # ---------------------------------------------------------------------------
@@ -938,16 +939,37 @@ class TestVoiceTimePhrases:
         assert r.due_time == time(17, 0)
 
     def test_in_30_minutes(self) -> None:
-        r = parse("Check oven in 30 minutes", today=TODAY)
-        assert r.due_time is not None  # Can't assert exact time (depends on now)
+        r = parse("Check oven in 30 minutes", now=NOW)
+        assert r.due_time == time(10)
 
     def test_in_2_hours(self) -> None:
-        r = parse("Call back in 2 hours", today=TODAY)
-        assert r.due_time is not None
+        r = parse("Call back in 2 hours", now=NOW)
+        assert r.due_time == time(11, 30)
 
     def test_in_an_hour(self) -> None:
-        r = parse("Review document in an hour", today=TODAY)
-        assert r.due_time is not None
+        r = parse("Review document in an hour", now=NOW)
+        assert r.due_time == time(10, 30)
+
+    @pytest.mark.parametrize(
+        ("when", "days", "clock"),
+        [
+            ("in a quarter of an hour", 0, time(23, 45)),
+            ("in half an hour", 1, time(0)),
+            ("in 30 minutes", 1, time(0)),
+            ("in an hour", 1, time(0, 30)),
+            ("in 2 hours", 1, time(1, 30)),
+            ("in 48 hours", 2, time(23, 30)),
+        ],
+    )
+    def test_relative_times_near_midnight(self, when, days, clock):
+        r = parse(f"Call back {when}", now=datetime.combine(TODAY, time(23, 30)))
+        assert (r.due_date, r.due_time) == (TODAY + timedelta(days=days), clock)
+        assert r.due_date_inferred
+
+    def test_explicit_date_beats_relative_time(self) -> None:
+        r = parse("Call back tomorrow in half an hour", now=NOW)
+        assert (r.due_date, r.due_time) == (TODAY + timedelta(days=1), time(10))
+        assert not r.due_date_inferred
 
 
 # ===========================================================================
@@ -1929,22 +1951,41 @@ class TestNow:
     """'now' and 'right now' as dynamic current-time values."""
 
     def test_now_standalone(self) -> None:
-        r = parse("start working now", today=TODAY)
-        assert r.due_time is not None
+        r = parse("start working now", now=NOW)
+        assert r.due_time == time(9, 30)
         assert r.due_date == TODAY
         assert "start working" in r.reminder.lower()
 
     def test_right_now(self) -> None:
-        r = parse("call boss right now", today=TODAY)
-        assert r.due_time is not None
+        r = parse("call boss right now", now=NOW)
+        assert r.due_time == time(9, 30)
         assert r.due_date == TODAY
         assert "call boss" in r.reminder.lower()
 
     def test_now_in_range(self) -> None:
         """'from now to 5 pm' sets both due_time and due_time_end."""
-        r = parse("from now to 5 pm", today=TODAY)
-        assert r.due_time is not None
+        r = parse("from now to 5 pm", now=NOW)
+        assert r.due_time == time(9, 30)
         assert r.due_time_end == time(17, 0)
+
+    def test_now_in_range_at_night(self) -> None:
+        r = parse("from now to 5 pm", now=datetime.combine(TODAY, time(23, 30)))
+        assert (r.due_date, r.due_time, r.due_time_end) == (TODAY, time(23, 30), time(17))
+
+    @pytest.mark.parametrize(
+        ("text", "start", "day"),
+        [
+            ("from 8 am to now", time(8), TODAY),
+            ("11pm to now", time(23), TODAY - timedelta(days=1)),
+        ],
+    )
+    def test_range_ending_now(self, text, start, day):
+        r = parse(text, now=NOW)
+        assert (r.due_date, r.due_time, r.due_time_end) == (day, start, time(9, 30))
+
+    def test_today_without_now_starts_at_midnight(self) -> None:
+        r = parse("call in 30 minutes", today=TODAY)
+        assert (r.due_date, r.due_time) == (TODAY, time(0, 30))
 
     def test_now_does_not_override_explicit_time(self) -> None:
         """Explicit time takes precedence — 'now' is ignored."""
