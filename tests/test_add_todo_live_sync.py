@@ -539,6 +539,64 @@ def test_relative_time_counts_from_ok_even_before_the_next_tick(qtbot, input_clo
     assert item.due_time == time(9, 15)
 
 
+def test_time_set_by_hand_survives_clock_refresh_and_ok(qtbot, input_clock):
+    dialog = open_advanced(qtbot, "call Bob in 10 minutes")
+    # The clock catches up to the hand edit, then moves past it.
+    dialog.due_time_edit.set_time(time(9, 11))
+    input_clock.now += timedelta(minutes=1)
+    dialog._smart_input.get_parse_result()
+    input_clock.now += timedelta(minutes=1)
+    assert accepted(dialog).due_time == time(9, 11)
+
+
+def test_time_unticked_by_hand_stays_off_at_ok(qtbot, input_clock):
+    dialog = open_advanced(qtbot, "call Bob in 10 minutes")
+    dialog.due_time_checkbox.setChecked(False)
+    input_clock.now += timedelta(minutes=1)
+    assert accepted(dialog).due_time is None
+
+
+@pytest.mark.parametrize("text", ["call Bob tomorrow", "gym weekly", "call Bob in 10 minutes"])
+def test_date_set_by_hand_survives_midnight(qtbot, input_clock, text):
+    input_clock.now = input_clock.now.replace(hour=23, minute=45)
+    dialog = open_advanced(qtbot, text)
+    set_date_by_hand(dialog, HAND_DATE)
+    input_clock.now += timedelta(minutes=20)
+    item = accepted(dialog)
+    assert item.due_date == HAND_DATE
+    if "minutes" in text:
+        assert item.due_time == time(0, 15)
+
+
+def test_new_date_and_time_take_back_hand_edits_after_a_tick(qtbot, input_clock):
+    dialog = open_advanced(qtbot, "call Bob tomorrow in 10 minutes")
+    set_date_by_hand(dialog, HAND_DATE)
+    dialog.due_time_edit.set_time(time(15))
+    input_clock.now += timedelta(minutes=1)
+    type_line(dialog, "call Bob tomorrow in 10 minutes @work")
+    assert dialog.due_time_edit.get_time() == time(15)
+    type_line(dialog, "call Bob today in 20 minutes @work")
+    input_clock.now += timedelta(minutes=1)
+    item = accepted(dialog)
+    assert (item.due_date, item.due_time) == (input_clock.now.date(), time(9, 22))
+
+
+def test_changing_only_the_length_keeps_the_first_day(qtbot):
+    dialog = open_advanced(qtbot, "gym weekly for 2 weeks")
+    set_date_by_hand(dialog, HAND_DATE)
+    type_line(dialog, "gym weekly for 3 weeks")
+    assert field_date(dialog) == HAND_DATE
+
+
+def test_reopening_advanced_resumes_clock_updates(qtbot, input_clock):
+    dialog = open_advanced(qtbot, "call Bob in 10 minutes")
+    dialog.due_time_edit.set_time(time(15))
+    dialog._advanced_toggle.setChecked(False)
+    dialog._advanced_toggle.setChecked(True)
+    input_clock.now += timedelta(minutes=1)
+    assert accepted(dialog).due_time == time(9, 11)
+
+
 def test_relative_time_in_the_dialog_moves_with_the_minute(qtbot, input_clock):
     dialog = open_advanced(qtbot)
     widget = dialog._smart_input
