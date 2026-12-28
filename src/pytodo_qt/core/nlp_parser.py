@@ -138,6 +138,7 @@ class _DateTimeResult(NamedTuple):
     event_date: date | None
     recurrence_day: int | None
     yearly_prefix: _Token | None
+    relative_date: date | None
 
 
 # ---------------------------------------------------------------------------
@@ -2249,6 +2250,7 @@ def _extract_dates_and_times(
     tracker: _SpanTracker,
     today: date,
     *,
+    now: _datetime,
     every_year: bool = False,
     allow_yearly_prefix: bool = True,
     repeats: bool = False,
@@ -2271,6 +2273,8 @@ def _extract_dates_and_times(
     month_names = _month_numbers()
 
     yearly_prefix: _Token | None = None
+    relative_date: date | None = None
+    current_time = time(now.hour, now.minute)
 
     title_moments: set[int] = set()
     date_prefixes = intents["date_prefixes"]
@@ -2346,14 +2350,22 @@ def _extract_dates_and_times(
             short_leap_day = d
         _set_date(d, start, end, every)
 
-    def _set_time(t: time, start: int, end: int) -> None:
-        nonlocal due_time
+    def _set_time(t: time, start: int, end: int, *, day: date | None = None) -> None:
+        nonlocal due_time, relative_date
         if tracker.is_free(start, end):
             tracker.unreserve_kind(EntityKind.TIME)
             due_time = t
+            relative_date = day
             tracker.reserve(
                 EntitySpan(start, end, EntityKind.TIME, t.strftime("%I:%M %p").lstrip("0"))
             )
+
+    def _set_relative_time(delay: timedelta, start: int, end: int) -> None:
+        # Keep the day with the time. A later clock time can replace both,
+        # and an explicit date still takes precedence.
+        future = now + delay
+        day = today + (future.date() - now.date())
+        _set_time(time(future.hour, future.minute), start, end, day=day)
 
     # --- Event date: scheduling verb + "for" + date expression ---
     event_date: date | None = None
@@ -2498,13 +2510,8 @@ def _extract_dates_and_times(
             # always agree.
             frac = _fractional_hour_phrase(tokens, i + 1)
             if frac is not None:
-                from datetime import datetime as _dt_now
-
                 minutes, end_idx = frac
-                now = _dt_now.now()
-                future = now + timedelta(minutes=minutes)
-                _set_time(time(future.hour, future.minute), tok.start, tokens[end_idx].end)
-                due_date = today  # Set directly — span already reserved for time
+                _set_relative_time(timedelta(minutes=minutes), tok.start, tokens[end_idx].end)
                 i = end_idx + 1
                 continue
 
@@ -2548,18 +2555,10 @@ def _extract_dates_and_times(
                     _set_date(_add_months(today, num), tok.start, unit_tok.end)
                     i += 2
                 elif unit in ("minute", "minutes"):
-                    from datetime import datetime as _dt_now
-
-                    now = _dt_now.now()
-                    future = now + timedelta(minutes=num)
-                    _set_time(time(future.hour, future.minute), tok.start, unit_tok.end)
+                    _set_relative_time(timedelta(minutes=num), tok.start, unit_tok.end)
                     i += 2
                 elif unit in ("hour", "hours"):
-                    from datetime import datetime as _dt_now
-
-                    now = _dt_now.now()
-                    future = now + timedelta(hours=num)
-                    _set_time(time(future.hour, future.minute), tok.start, unit_tok.end)
+                    _set_relative_time(timedelta(hours=num), tok.start, unit_tok.end)
                     i += 2
 
             # "in a week", "in a month"
@@ -2572,11 +2571,7 @@ def _extract_dates_and_times(
                     _set_date(_add_months(today, 1), tok.start, tokens[i + 2].end)
                     i += 2
                 elif unit in ("hour",):
-                    from datetime import datetime as _dt_now
-
-                    now = _dt_now.now()
-                    future = now + timedelta(hours=1)
-                    _set_time(time(future.hour, future.minute), tok.start, tokens[i + 2].end)
+                    _set_relative_time(timedelta(hours=1), tok.start, tokens[i + 2].end)
                     i += 2
 
         # Nth weekday of month: "first Monday of April",
@@ -3131,10 +3126,6 @@ def _extract_dates_and_times(
         if idx >= len(tokens):
             return None, None, idx - 1
         t = tokens[idx]
-        # "now" — dynamic current time, already 24-hour
-        if t.text == "now":
-            _now = _datetime.now()
-            return _now.hour, _now.minute, idx
         h: int | None = None
         if t.text.isdecimal():
             h = int(t.text)
@@ -3238,9 +3229,9 @@ def _extract_dates_and_times(
         """
         if idx >= len(tokens):
             return None
-        moment = tod.get(tokens[idx].text)
+        moment = current_time if tokens[idx].text == "now" else tod.get(tokens[idx].text)
         if moment is not None:
-            # "noon", "midnight": a time that needs no am/pm.
+            # "now", "noon", "midnight": a time that needs no am/pm.
             return moment.hour, moment.minute, _EXACT, idx
         attached = _clock_text(tokens[idx].text)
         if attached is not None and attached[2] is not None:
@@ -3372,12 +3363,23 @@ def _extract_dates_and_times(
             if span.start < end and span.end > start
         )
 
-    def _set_time_range(t_start: time, t_end: time, span_start: int, span_end: int) -> None:
-        nonlocal due_time, due_time_end
+    def _set_time_range(
+        t_start: time, t_end: time, first: int, last: int, *, opener: bool = False
+    ) -> None:
+        nonlocal due_time, due_time_end, relative_date
+        span_start = tokens[first - 1].start if opener else _with_lead_in(first)
+        span_end = tokens[last].end
         if _only_times_in(span_start, span_end):
             tracker.unreserve_kind(EntityKind.TIME)
             due_time = t_start
             due_time_end = t_end
+            # "now" fixes one end of the range to today. A range ending
+            # now may have begun yesterday.
+            relative_date = None
+            if tokens[first].text == "now":
+                relative_date = today
+            elif tokens[last].text == "now":
+                relative_date = today if t_start <= t_end else today - timedelta(days=1)
             d_s = t_start.strftime("%I:%M %p").lstrip("0")
             d_e = t_end.strftime("%I:%M %p").lstrip("0")
             tracker.reserve(EntitySpan(span_start, span_end, EntityKind.TIME, f"{d_s}\u2013{d_e}"))
@@ -3403,7 +3405,7 @@ def _extract_dates_and_times(
                 continue
             eh, em, e_ampm, ee = second
             sh_adj, eh_adj = _resolve_range(sh, s_ampm, eh, e_ampm, sm, em)
-            _set_time_range(time(sh_adj, sm), time(eh_adj, em), tok.start, tokens[ee].end)
+            _set_time_range(time(sh_adj, sm), time(eh_adj, em), j + 1, ee, opener=True)
             continue
 
         # Dash pattern in one word: "2-4" [am/pm], "2-4pm", "9am-10am",
@@ -3416,17 +3418,17 @@ def _extract_dates_and_times(
             if first_text is not None and second_text is not None:
                 sh, sm, s_ampm = first_text
                 eh, em, e_ampm = second_text
-                span_end_pos = tok.end
+                last = j
                 if e_ampm is None:
                     e_ampm, ampm_end = _check_ampm_at(j + 1)
                     if e_ampm:
-                        span_end_pos = tokens[ampm_end].end
+                        last = ampm_end
                 sh_adj, eh_adj = _resolve_range(sh, s_ampm, eh, e_ampm, sm, em)
                 t_start, t_end = time(sh_adj, sm), time(eh_adj, em)
                 bare = s_ampm is None and e_ampm is None and ":" not in dashed
                 if bare and not _bare_pair_is_a_time_range(j, t_start, t_end):
                     continue
-                _set_time_range(t_start, t_end, _with_lead_in(j), span_end_pos)
+                _set_time_range(t_start, t_end, j, last)
                 continue
 
         # Bare connector: "3 to 5", "six till eight pm", "9am to 10am"
@@ -3448,7 +3450,7 @@ def _extract_dates_and_times(
                     )
                     if bare and not _bare_pair_is_a_time_range(j, t_start, t_end):
                         continue
-                    _set_time_range(t_start, t_end, _with_lead_in(j), tokens[ee].end)
+                    _set_time_range(t_start, t_end, j, ee)
                     continue
 
     # --- "now" / "right now" (after ranges so "from now to X" works) ---
@@ -3457,22 +3459,20 @@ def _extract_dates_and_times(
             if not tracker.is_free(tok.start, tok.end):
                 continue
             if tok.text == "now":
-                _now = _datetime.now()
-                _set_time(time(_now.hour, _now.minute), tok.start, tok.end)
-                if due_date is None:
-                    due_date = today
-                break
-            if (
+                end = tok.end
+            elif (
                 tok.text == "right"
                 and j + 1 < len(tokens)
                 and tokens[j + 1].text == "now"
                 and tracker.is_free(tokens[j + 1].start, tokens[j + 1].end)
             ):
-                _now = _datetime.now()
-                _set_time(time(_now.hour, _now.minute), tok.start, tokens[j + 1].end)
-                if due_date is None:
-                    due_date = today
-                break
+                end = tokens[j + 1].end
+            else:
+                continue
+            _set_time(current_time, tok.start, end)
+            if due_date is None:
+                due_date = today
+            break
 
     def _day_part_hint() -> str | None:
         """ "am" or "pm" from a word naming a part of the day, if any."""
@@ -3763,6 +3763,7 @@ def _extract_dates_and_times(
         event_date,
         29 if due_date is not None and due_date == short_leap_day else None,
         yearly_prefix,
+        relative_date,
     )
 
 
@@ -4398,8 +4399,8 @@ def parse(
     Args:
         text: Raw user input, e.g. "Buy groceries tomorrow at 3pm @errands"
         today: Override for today's date (for testing). Defaults to date.today().
-        now: The current moment, used to date a clock time or time block
-            given without a date. Defaults to the current time, or to
+        now: The reference for relative times and for dating a clock time
+            or time block without a date. Defaults to the current time, or to
             the start of ``today`` when only ``today`` is given, so that
             a caller fixing the date gets that date back.
         time_blocks: Time block boundaries. Defaults to the configured ones.
@@ -4460,6 +4461,7 @@ def parse(
         tokens,
         tracker,
         today,
+        now=now,
         every_year=rec_type == "yearly" and rec_interval == 1,
         allow_yearly_prefix=frequency is None,
         repeats=rec_type is not None,
@@ -4496,6 +4498,12 @@ def parse(
     if rec_time is not None and due_time is None:
         due_time = rec_time
 
+    # A relative time fixes the day too. A calendar cell must not
+    # move "in 30 minutes" back to today when it crosses midnight.
+    due_date_inferred = False
+    if due_date is None and dt_result.relative_date is not None:
+        due_date = dt_result.relative_date
+
     # A weekly repeat can start today if its time has not passed.
     # Align the first occurrence before measuring any length.
     if weekday is not None:
@@ -4514,7 +4522,6 @@ def parse(
     # A clock time or time block given without a date means its next
     # occurrence. Without a date the item would appear in no date-based
     # view and get no reminder.
-    due_date_inferred = False
     if due_date is None and (due_time is not None or due_time_block is not None):
         due_date = _next_occurrence_date(due_time_block, due_time, now, time_blocks)
         due_date_inferred = True

@@ -12,7 +12,7 @@ Failures are the gap map — the work list for parser improvements.
 
 from __future__ import annotations
 
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 from pytodo_qt.core.nlp_parser import parse
 
@@ -418,31 +418,30 @@ class TestRelativeFractionalHour:
     extractor, and the latter is guarded by a 4-token lookback for
     "in" so the same tokens never get counted as a duration estimate.
 
-    These tests assert the negative invariant (estimated_minutes is
-    None) and verify due_time is set. We don't pin due_time to an
-    exact value because the parser uses datetime.now() at call time,
-    so the test just checks that due_time is populated.
+    Each phrase advances the clock without setting an estimate.
     """
 
+    NOW = datetime.combine(TODAY, time(9, 30))
+
     def test_110_in_half_an_hour_is_relative(self) -> None:
-        r = parse("lunch in half an hour", today=TODAY)
+        r = parse("lunch in half an hour", now=self.NOW)
         assert r.estimated_minutes is None
-        assert r.due_time is not None
+        assert r.due_time == time(10)
 
     def test_111_in_a_quarter_of_an_hour_is_relative(self) -> None:
-        r = parse("lunch in a quarter of an hour", today=TODAY)
+        r = parse("lunch in a quarter of an hour", now=self.NOW)
         assert r.estimated_minutes is None
-        assert r.due_time is not None
+        assert r.due_time == time(9, 45)
 
     def test_112_in_three_quarters_of_an_hour_is_relative(self) -> None:
-        r = parse("lunch in three quarters of an hour", today=TODAY)
+        r = parse("lunch in three quarters of an hour", now=self.NOW)
         assert r.estimated_minutes is None
-        assert r.due_time is not None
+        assert r.due_time == time(10, 15)
 
     def test_113_in_a_half_hour_is_relative(self) -> None:
-        r = parse("lunch in a half hour", today=TODAY)
+        r = parse("lunch in a half hour", now=self.NOW)
         assert r.estimated_minutes is None
-        assert r.due_time is not None
+        assert r.due_time == time(10)
 
     def test_114_bare_fractional_still_duration(self) -> None:
         """Counter-test: without "in", the same phrase is still a
