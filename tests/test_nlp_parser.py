@@ -3874,6 +3874,21 @@ class TestLabelsAreNotSubtaskLists:
     """A colon after a label word says what the text is about. It does
     not start a list of subtasks."""
 
+    @pytest.mark.parametrize("prefix", ["remind me", "remind me to", "don't forget"])
+    def test_filler_alone_before_a_colon(self, prefix: str) -> None:
+        r = parse(f"{prefix}: call bob at 9", now=datetime(2026, 3, 11, 9, 30))
+        assert r.reminder == "call bob"
+        assert r.due_date == TODAY + timedelta(days=1)
+        assert r.due_time == time(9)
+        assert not r.subtask_reminders
+        assert not any(span.kind is EntityKind.SUBTASK for span in r.spans)
+
+    def test_list_after_a_filler_colon(self) -> None:
+        r = parse("p1 remind me: groceries: milk, bread", today=TODAY)
+        assert r.reminder == "groceries"
+        assert r.priority == 1
+        assert r.subtask_reminders == ["milk", "bread"]
+
     def test_re(self) -> None:
         r = parse("email re: budget", today=TODAY)
         assert r.reminder == "email re: budget"

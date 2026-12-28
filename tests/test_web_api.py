@@ -2102,6 +2102,29 @@ class TestCreateItemExtended:
         assert data["estimated_minutes"] == 45
 
     @pytest.mark.asyncio
+    async def test_quick_add_after_a_filler_colon(self):
+        data, lst = await self._quick_add("remind me: buy milk tomorrow")
+        assert data["reminder"] == "buy milk"
+        assert not any(item.parent_id == UUID(data["id"]) for item in lst.items.values())
+
+    @pytest.mark.asyncio
+    async def test_quick_add_rejects_an_empty_parsed_name(self):
+        db = _make_db_with_data()
+        lst = next(iter(db.lists.values()))
+        before = set(lst.items)
+        client = await _make_client(db)
+        await client.start_server()
+        try:
+            resp = await client.post(
+                f"/api/lists/{lst.id}/items",
+                json={"reminder": "tomorrow p1", "parse_nlp": True},
+            )
+            assert resp.status == 400
+            assert set(lst.items) == before
+        finally:
+            await client.close()
+
+    @pytest.mark.asyncio
     async def test_quick_add_creates_inline_subtasks(self):
         data, lst = await self._quick_add("Tomorrow p1 pack: socks, charger")
         assert data["reminder"] == "pack"
