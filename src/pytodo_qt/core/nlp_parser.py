@@ -4435,12 +4435,11 @@ def parse(
     if rec_time is not None and due_time is None:
         due_time = rec_time
 
-    # A relative time already has a day. Keep it separate from a written
-    # date so a calendar cell can still supply its own.
+    # A relative time fixes the day too. A calendar cell must not
+    # move "in 30 minutes" back to today when it crosses midnight.
     due_date_inferred = False
     if due_date is None and dt_result.relative_date is not None:
         due_date = dt_result.relative_date
-        due_date_inferred = rec_type is None
 
     # A weekly repeat can start today if its time has not passed.
     # Align the first occurrence before measuring any length.

@@ -470,6 +470,36 @@ class TestAddTodoDialogToggle:
         assert item.due_date == date(2030, 5, 13)
         assert item.due_time == time(9, 0)
 
+    @pytest.mark.parametrize(
+        ("clock", "cell", "when", "day", "start", "end"),
+        [
+            (time(23, 30), 4, "in 30 minutes", 5, time(0), None),
+            (time(9, 30), 8, "in half an hour", 4, time(10), None),
+            (time(9, 30), 8, "now", 4, time(9, 30), None),
+            (time(9, 30), 8, "from now to 5pm", 4, time(9, 30), time(17)),
+            (time(1), 8, "from 8pm to now", 3, time(20), time(1)),
+            (time(9, 30), 8, "at 5pm", 8, time(17), None),
+        ],
+    )
+    def test_calendar_cell_and_relative_times(
+        self, app, monkeypatch, clock, cell, when, day, start, end
+    ):
+        """A relative time fixes the day. A bare clock time leaves it to the cell."""
+        from datetime import datetime
+        from functools import partial
+
+        from pytodo_qt.gui.widgets import smart_input
+
+        now = datetime.combine(date(2027, 1, 4), clock)
+        monkeypatch.setattr(smart_input, "parse", partial(smart_input.parse, now=now))
+        dialog = AddTodoDialog(default_due_date=date(2027, 1, cell))
+        dialog._smart_input.set_text(f"Call {when}")
+        dialog._on_accept()
+        item = dialog.get_item()
+        assert item is not None
+        assert item.due_date == date(2027, 1, day)
+        assert (item.due_time, item.due_time_end) == (start, end)
+
     def test_cell_date_wins_over_a_date_inferred_from_a_block(self, app):
         """A time block typed in a cell launch lands on the cell's day,
         and stands in place of the cell's hour."""

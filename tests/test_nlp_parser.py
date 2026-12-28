@@ -964,7 +964,7 @@ class TestVoiceTimePhrases:
     def test_relative_times_near_midnight(self, when, days, clock):
         r = parse(f"Call back {when}", now=datetime.combine(TODAY, time(23, 30)))
         assert (r.due_date, r.due_time) == (TODAY + timedelta(days=days), clock)
-        assert r.due_date_inferred
+        assert not r.due_date_inferred
 
     def test_explicit_date_beats_relative_time(self) -> None:
         r = parse("Call back tomorrow in half an hour", now=NOW)
