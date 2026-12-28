@@ -55,6 +55,52 @@ class TestDateParsing:
         r = parse("meeting Fri", today=TODAY)
         assert r.due_date == date(2026, 3, 13)
 
+    @pytest.mark.parametrize(
+        ("text", "reminder"),
+        [
+            ("we have to buy milk", "buy milk"),
+            ("we need to call bob", "call bob"),
+            ("we should go", "go"),
+            ("Do we need milk?", "Do we need milk?"),
+            ("call (We)", "call (We)"),
+        ],
+    )
+    def test_we_is_not_wednesday(self, text: str, reminder: str) -> None:
+        result = parse(text, now=NOW)
+        assert result.reminder == reminder
+        assert result.due_date is None
+        assert not any(span.kind == EntityKind.DATE for span in result.spans)
+
+    @pytest.mark.parametrize("word", ["mo", "tu", "we", "th", "fr", "sa", "su"])
+    def test_two_letters_do_not_name_a_weekday(self, word: str) -> None:
+        text = f"call {word}"
+        result = parse(text, now=NOW)
+        assert result.reminder == text
+        assert result.due_date is None
+
+    def test_we_beside_a_fallback_date_stays_in_the_name(self) -> None:
+        text = "tickets for WE 5.4.2027"
+        result = parse(text, now=NOW)
+        assert result.reminder == "tickets for WE"
+        assert result.due_date == date(2027, 5, 4)
+        (span,) = result.spans
+        assert span.kind == EntityKind.DATE
+        assert text[span.start : span.end] == "5.4.2027"
+
+    @pytest.mark.parametrize(
+        ("text", "reminder", "due", "clock"),
+        [
+            ("we should go Wed", "go", date(2026, 3, 18), None),
+            ("we meet at 3pm", "we meet", TODAY, time(15)),
+            ("meet in 2 mo", "meet", date(2026, 5, 11), None),
+        ],
+    )
+    def test_short_words_leave_real_dates_and_times_intact(
+        self, text: str, reminder: str, due: date, clock: time | None
+    ) -> None:
+        result = parse(text, now=NOW)
+        assert (result.reminder, result.due_date, result.due_time) == (reminder, due, clock)
+
     def test_next_day_name(self) -> None:
         # "next Friday" = Friday after the upcoming one
         r = parse("meet Sarah next Friday", today=TODAY)
