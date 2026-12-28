@@ -5,7 +5,7 @@ Dialog for adding a new to-do item.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import QDate, Qt
@@ -47,6 +47,22 @@ if TYPE_CHECKING:
 
 
 logger = Logger(__name__)
+
+
+def _recurrence_start(
+    due_date: date | None, due_time: time | None, kind: str, interval: int
+) -> tuple[date, time | None]:
+    """Choose the first occurrence the same way with or without Advanced."""
+    if kind != "minutely" or due_time is not None:
+        return due_date or date.today(), due_time
+
+    now = datetime.now()
+    first = now + timedelta(minutes=interval)
+    # The parser defaults a recurrence to today. Carry the time across
+    # midnight with its date, but keep a different day chosen by the user.
+    if due_date is None or due_date == now.date():
+        due_date = first.date()
+    return due_date, first.time().replace(second=0, microsecond=0)
 
 
 class AddTodoDialog(QDialog):
@@ -737,6 +753,8 @@ class AddTodoDialog(QDialog):
             if values["recurrence"] is not None:
                 rec_type, interval, end_date, end_count = values["recurrence"]
                 self.recurrence_checkbox.setChecked(True)
+                # Hours are stored as minutes, so even two hours exceed 99.
+                self.interval_spin.setMaximum(max(99, interval))
                 self.interval_spin.setValue(interval)
                 type_idx = self.type_combo.findData(rec_type)
                 if type_idx >= 0:
@@ -1011,15 +1029,10 @@ class AddTodoDialog(QDialog):
                 and not result.due_time_block
             ):
                 due_time = self._default_due_time
-            if result.recurrence_type is not None and due_date is None:
-                due_date = date.today()
-            # Minutely recurrence needs a due_time — auto-set to now + interval
-            if result.recurrence_type == "minutely" and due_time is None:
-                from datetime import datetime as _dt
-                from datetime import timedelta as _td
-
-                next_dt = _dt.now() + _td(minutes=result.recurrence_interval)
-                due_time = next_dt.time().replace(second=0, microsecond=0)
+            if result.recurrence_type is not None:
+                due_date, due_time = _recurrence_start(
+                    due_date, due_time, result.recurrence_type, result.recurrence_interval
+                )
 
             # An advance reminder counts back from the due date, so one
             # asked for in the text is kept only when there is a date.
@@ -1040,7 +1053,7 @@ class AddTodoDialog(QDialog):
                 tags=result.tags,
                 recurrence_type=result.recurrence_type,
                 recurrence_interval=result.recurrence_interval,
-                recurrence_end_date=result.recurrence_end_date,
+                recurrence_end_date=result.recurrence_end_for(due_date),
                 recurrence_end_count=result.recurrence_end_count,
                 recurrence_day=result.recurrence_day,
                 estimated_pomodoros=result.pomodoro_estimate or 0,
@@ -1081,19 +1094,17 @@ class AddTodoDialog(QDialog):
             if self.recurrence_checkbox.isChecked():
                 recurrence_type = self.type_combo.currentData()
                 recurrence_interval = self.interval_spin.value()
-                # Auto-set due date to today when recurrence is set without one
-                if due_date is None:
-                    due_date = date.today()
-                # Minutely needs a due_time
-                if recurrence_type == "minutely" and due_time is None:
-                    from datetime import datetime as _dt
-                    from datetime import timedelta as _td
-
-                    next_dt = _dt.now() + _td(minutes=recurrence_interval)
-                    due_time = next_dt.time().replace(second=0, microsecond=0)
+                due_date, due_time = _recurrence_start(
+                    due_date, due_time, recurrence_type, recurrence_interval
+                )
                 if self.end_date_radio.isChecked():
                     qd = self.end_date_edit.date()
                     recurrence_end_date = date(qd.year(), qd.month(), qd.day())
+                    if (
+                        recurrence_type == result.recurrence_type == "minutely"
+                        and recurrence_end_date == result.recurrence_end_date
+                    ):
+                        recurrence_end_date = result.recurrence_end_for(due_date)
                 elif self.end_count_radio.isChecked():
                     recurrence_end_count = self.end_count_spin.value()
 

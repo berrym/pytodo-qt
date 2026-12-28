@@ -112,6 +112,15 @@ class ParseResult:
     # each with the level it would set. Passing the span's text to
     # parse() in ``priority_words`` as True sets it.
     priority_suggestions: list[EntitySpan] = field(default_factory=list)
+    # "for two days" follows the first occurrence if it moves past
+    # midnight. An explicit "until" date stays put.
+    _recurrence_length: _Days | None = None
+
+    def recurrence_end_for(self, first: date | None) -> date | None:
+        """Return the last day for the actual start chosen by the dialog."""
+        if self._recurrence_length is not None and first is not None:
+            return self._recurrence_length.after(first) - timedelta(days=1)
+        return self.recurrence_end_date
 
 
 # ---------------------------------------------------------------------------
@@ -4430,7 +4439,9 @@ def parse(
 
     # "daily for 2 weeks" ends on the last of the 14 days. An "until"
     # beside it says the day itself.
-    if rec_length is not None and rec_end_date is None:
+    if rec_end_date is not None:
+        rec_length = None
+    elif rec_length is not None:
         rec_end_date = rec_length.after(due_date or today) - timedelta(days=1)
         for span in tracker.spans:
             if span.end == tokens[rec_length.last].end:
@@ -4483,6 +4494,7 @@ def parse(
         recurrence_type=rec_type,
         recurrence_interval=rec_interval,
         recurrence_end_date=rec_end_date,
+        _recurrence_length=rec_length,
         recurrence_end_count=rec_end_count,
         recurrence_day=recurrence_day,
         pomodoro_estimate=pomodoro,
