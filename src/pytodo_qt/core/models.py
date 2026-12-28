@@ -1151,6 +1151,22 @@ def has_just_moved_on(item: TodoItem) -> bool:
     return item.updated_at == int(datetime.combine(item.due_date, time(0, 0)).timestamp() * 1000)
 
 
+def was_moved_by_hand(item: TodoItem, occurrence: datetime, at: datetime, missed: int) -> bool:
+    """Whether somebody gave an item another time than ``occurrence``.
+
+    ``at`` and ``missed`` are as for ``went_by_undone``. A recurring item
+    that left the occurrence by itself was not moved by hand, also where
+    another device's count of the missed ones came with a sync and does
+    not fit the one given.
+    """
+    if at == occurrence:
+        return False
+    if not occurrences_since(item, occurrence, at):
+        return True
+    by_itself = has_just_moved_on(item) or item.updated_at == int(at.timestamp() * 1000)
+    return not by_itself and item.missed_recurrences <= missed
+
+
 def occurrences_since(item: TodoItem, earlier: datetime, at: datetime) -> int:
     """How many occurrences a recurring item, now at the one of ``at``, is
     past the one of ``earlier``; 0 where that is not an earlier one of its.

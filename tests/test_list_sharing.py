@@ -489,11 +489,14 @@ class TestEveryWayToSync:
             announced.port = there.port
             dialog = kind(None, world.database, world.storage, DeviceApprovals(world.storage))
             qtbot.addWidget(dialog)
+            came_from = []
+            dialog.sync_data_received.connect(lambda _data, name: came_from.append(name))
             dialog.peer_table.selectRow(0)
             if kind is DeviceManagerDialog:
                 dialog.device_table.selectRow(0)
                 dialog.group_table.selectRow(0)
             await run_slot(dialog, slot)
+        assert came_from == ["Laptop"]
         assert_only_its_lists_changed(world, before)
         (sent,) = there.received
         assert names_in(sent) == {f"{name} (changed)" for name in GIVEN} | {"New there"}
@@ -614,8 +617,14 @@ class TestEveryWayToSync:
     def pushing(self, world, window, here, announced):
         """The window with its own push, and changes made as a person does."""
         window._sync_queue = SyncQueue(AsyncClient(may_sync=lambda _fingerprint: True))
-        window._push_due = window._shutting_down = False
-        for method in ("_on_auto_push", "_async_auto_push", "_auto_sync_with_device"):
+        window._push_due = window._pushing = window._shutting_down = False
+        for method in (
+            "_on_auto_push",
+            "_push_and_follow",
+            "_push_if_due",
+            "_async_auto_push",
+            "_auto_sync_with_device",
+        ):
             setattr(window, method, getattr(MainWindow, method).__get__(window))
 
         def change(name: str, text: str = "Changed") -> None:
@@ -704,6 +713,29 @@ class TestEveryWayToSync:
             announced.port = port
             await pushing.push()
         assert len(there.received) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_push_due_during_a_push_follows_it_once(self, pushing):
+        """Each task ticked off after its reminder is pushed at once (#199)."""
+        received = []
+
+        def taken(payload: bytes, _fingerprint: str) -> None:
+            received.append(payload)
+            if len(received) == 1:
+                for text in ("Two", "Three"):
+                    pushing.change("Shared", text)
+                    pushing.window._on_auto_push()
+
+        async with pushing.laptop(on_sync_received=taken):
+            pushing.change("Shared", "One")
+            for _ in range(3):
+                pushing.window._on_auto_push()
+            for _ in range(30):
+                await asyncio.sleep(0.02)
+        assert len(received) == 2
+        assert b"One" in received[0]
+        assert b"Three" in received[1]
+        assert (pushing.window._pushing, pushing.window._push_due) == (False, False)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("quitting", [False, True])

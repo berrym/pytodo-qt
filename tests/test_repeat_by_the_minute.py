@@ -335,6 +335,7 @@ class TestSeveralAtOnce:
             _notification_manager=MagicMock(),
             _actionable=[],
             _arriving=[],
+            _task_notifier=SimpleNamespace(is_unanswered=lambda _item_id: True),
             _ACTIONABLE_KEPT=MainWindow._ACTIONABLE_KEPT,
             _OS_BUTTONS=MainWindow._OS_BUTTONS,
             _on_notification_action=MagicMock(),

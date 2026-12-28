@@ -17,6 +17,7 @@ import sqlite3
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from typing import NamedTuple
 from uuid import UUID
 
 from PyQt6.QtCore import QObject
@@ -40,10 +41,12 @@ from ..core.notification_policy import (
     TimedItem,
     evaluate,
     forecast_snooze,
+    in_quiet_hours,
+    is_event,
     standing_of,
 )
 from ..core.reminder_outcomes import OUTCOME_WINDOW, to_ms
-from .completion_report import for_time
+from .completion_report import for_time, short_name
 
 logger = Logger(__name__)
 
@@ -57,6 +60,9 @@ _MAX_LINES = 5
 _MAX_SUMMARY_MISSED = 3
 # Advance reminders named inline in the daily summary.
 _MAX_SUMMARY_COMING_UP = 3
+# The name of a task in the title of a notice that says what became of it.
+# A title is one line and is cut at its end, which is where that is said.
+_MAX_NOTICE_NAME = 20
 # Log entries older than this are deleted. Nothing looks further back
 # than the current day, so the margin only bounds the table's size.
 _LOG_RETENTION = timedelta(days=30)
@@ -86,6 +92,17 @@ class ReminderTarget:
     def occurrence(self) -> datetime:
         """When the task was due, or its time block began."""
         return datetime.fromisoformat(self.key.occurrence)
+
+
+class Settled(NamedTuple):
+    """A task that was dealt with after its reminder was given (#199)."""
+
+    item_id: UUID
+    title: str
+    """What became of it, as the title of a notice: '"Lock up" is done'."""
+    details: tuple[str, ...]
+    """The lines under it: the whole of a name too long for the title, and
+    when a task that was moved is due now."""
 
 
 class TaskNotifier(QObject):
@@ -119,6 +136,10 @@ class TaskNotifier(QObject):
         self._focus_active = focus_active
         self._clock = clock
         self._last_pruned: date | None = None
+        # The last reminder given of each task that nobody has dealt with
+        # yet, and the task's name in it. For as long as the application
+        # runs, as the notifications are.
+        self._unanswered: dict[UUID, tuple[ReminderTarget, str]] = {}
 
     def evaluate(self, *, leaving: bool = False) -> Evaluation:
         """Deliver every notification due now and record it as fired.
@@ -157,6 +178,8 @@ class TaskNotifier(QObject):
             self._storage.forget_snoozed_reminders(result.snoozes_done)
         self._prune(now)
 
+        for reminder in result.reminders:
+            self._unanswered[reminder.item_id] = (self.target_of(reminder), reminder.title)
         if len(result.reminders) > MAX_SEPARATE:
             self._deliver(*self.format_reminders(result.reminders), None)
         else:
@@ -193,6 +216,52 @@ class TaskNotifier(QObject):
         return standing_of(
             item, target.occurrence, target.completions, target.missed, self._time_blocks()
         )
+
+    def is_unanswered(self, item_id: UUID) -> bool:
+        """Whether a reminder of the task was given, and nobody has dealt
+        with the task since, as far as ``settle`` has seen."""
+        return item_id in self._unanswered
+
+    def settle(self) -> list[Settled]:
+        """The tasks that were dealt with since their reminder was given:
+        done, deleted, or given another date or time, in whatever way.
+
+        Each is returned once. A repeating task that moved on by itself is
+        not among them: nobody has answered its reminder.
+        """
+        if not self._unanswered:
+            return []
+        items = {
+            item.id: item
+            for todo_list in self._lists()
+            if not todo_list.deleted
+            for item in todo_list.items.values()
+            if item.id in self._unanswered and not item.deleted
+        }
+        settled = []
+        for item_id, (target, title) in list(self._unanswered.items()):
+            item = items.get(item_id)
+            standing = None if item is None else self.standing_of(target, item)
+            if standing in (Standing.CURRENT, Standing.UNDONE):
+                continue
+            del self._unanswered[item_id]
+            whole = self._title(title)
+            name = short_name(whole, _MAX_NOTICE_NAME)
+            details = [] if name == whole else [whole]
+            if item is None:
+                said = self.tr('"{title}" was deleted')
+            elif standing is Standing.DONE:
+                said = self.tr('"{title}" is done')
+            else:
+                said = self.tr('"{title}" was moved')
+                details.append(self._due_now(item))
+            settled.append(Settled(item_id, said.format(title=name), tuple(details)))
+        return settled
+
+    def may_interrupt(self) -> bool:
+        """Whether a notice that nobody waits for may be shown now: not in
+        quiet hours, and not while a focus session runs."""
+        return not (in_quiet_hours(self._clock().time(), self._settings()) or self._focus_active())
 
     def snooze(
         self, target: ReminderTarget, todo_list: TodoList, item: TodoItem, minutes: int
@@ -450,6 +519,34 @@ class TaskNotifier(QObject):
         }
         phrases = within_line if inline else standalone
         return phrases.get(block, _block_label(block))
+
+    def _due_now(self, item: TodoItem) -> str:
+        """The date or time a task has now that it was moved."""
+        if item.due_date is None:
+            return self.tr("No due date now")
+        if item.due_time is not None:
+            when = self.tr("{day} at {time}").format(
+                day=self._day(item.due_date), time=_format_time(item.due_time, self._time_format())
+            )
+        elif item.due_time_block:
+            when = self.tr("{day}, {block}").format(
+                day=self._day(item.due_date), block=_block_label(item.due_time_block).lower()
+            )
+        else:
+            when = self._day(item.due_date)
+        if item.due_time is not None and is_event(item):
+            return self.tr("Now starts {when}").format(when=when)
+        return self.tr("Now due {when}").format(when=when)
+
+    def _day(self, day: date) -> str:
+        """A day within a line: "today", "tomorrow", "on Tue, Jan 05"."""
+        today = self._clock().date()
+        if day == today:
+            return self.tr("today")
+        if day == today + timedelta(days=1):
+            return self.tr("tomorrow")
+        shown = day.strftime("%a, %b %d" if day.year == today.year else "%b %d, %Y")
+        return self.tr("on {day}").format(day=shown)
 
     def _capped(self, lines: list[str]) -> str:
         if len(lines) > _MAX_LINES:

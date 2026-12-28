@@ -371,7 +371,10 @@ class TestThePageIsTold:
     def _window(world, active):
         world.db.set_active_list(active.id)
         return SimpleNamespace(
-            _database=world.db, _auto_scheduler=MagicMock(), _web_server=MagicMock()
+            _database=world.db,
+            _auto_scheduler=MagicMock(),
+            _web_server=MagicMock(),
+            _after_change_here=MagicMock(),
         )
 
     def test_with_a_private_list_open(self, world):

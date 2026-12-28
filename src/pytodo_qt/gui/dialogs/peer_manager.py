@@ -44,8 +44,9 @@ logger = Logger(__name__)
 class PeerManagerDialog(QDialog):
     """Dialog for managing discovered peers and connections."""
 
-    # Signal emitted when sync data is received (data bytes)
-    sync_data_received = pyqtSignal(bytes)
+    # Emitted when sync data was received and merged: the data, and the name
+    # of the device it came from
+    sync_data_received = pyqtSignal(bytes, str)
 
     def __init__(
         self,
@@ -283,7 +284,7 @@ class PeerManagerDialog(QDialog):
                 return
             if pull_success:
                 counts = self._merge_sync_data(data, peer.fingerprint, peer.name)
-                self.sync_data_received.emit(data)
+                self.sync_data_received.emit(data, peer.name)
             took = counted.taken(counts.merged, counts.lists, counts.sessions)
 
             # Then, push to peer
