@@ -52,7 +52,7 @@ class EditRecurrenceDialog(QDialog):
         recurrence_layout.addWidget(QLabel(self.tr("Every")))
 
         self.interval_spin = QSpinBox()
-        self.interval_spin.setRange(1, 99)
+        self.interval_spin.setRange(1, 99999)
         self.interval_spin.setValue(item.recurrence_interval)
         recurrence_layout.addWidget(self.interval_spin)
 
