@@ -364,3 +364,9 @@ class TestYearlyOnFeb29:
         dialog.type_combo.setCurrentIndex(dialog.type_combo.findData("monthly"))
         item = accepted(dialog)
         assert (item.recurrence_type, item.recurrence_day) == ("monthly", None)
+
+
+def test_a_length_in_hours_gives_many_times(qtbot):
+    """ "for 20 hours" of a task that repeats every minute (#203)."""
+    item = accepted(open_advanced(qtbot, "stretch every minute for 20 hours"))
+    assert (item.recurrence_type, item.recurrence_end_count) == ("minutely", 1200)

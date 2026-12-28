@@ -1459,6 +1459,124 @@ class TestDurationRecurrence:
         assert r.recurrence_end_count == 5
 
 
+class TestHoursAndMinutesAfterFor:
+    """ "for 2 hours" says how long a task takes. It does not make the task
+    repeat by the minute (#203)."""
+
+    @pytest.mark.parametrize(
+        ("length", "minutes"),
+        [
+            ("for 2 hours", 120),
+            ("for 45 minutes", 45),
+            ("for 45 min", 45),
+            ("for 45m", 45),
+            ("for 2h", 120),
+            ("for 2h30", 150),
+            ("for 2h 30m", 150),
+            ("for 1h30m", 90),
+            ("for an hour", 60),
+            ("for an hour and a half", 90),
+            ("for half an hour", 30),
+            ("for three quarters of an hour", 45),
+            ("for 1.5 hours", 90),
+            ("for 1,5 hours", 90),
+            ("for two and a half hours", 150),
+            ("for 2 hours 30 minutes", 150),
+            ("for 2 hours and 30 minutes", 150),
+            ("for forty five minutes", 45),
+            ("for a couple of hours", 120),
+            ("for about 2 hours", 120),
+            ("for the next 2 hours", 120),
+            ("for a period of 2 hours", 120),
+            ("over the next 3 hours", 180),
+            ("until 2 hours are up", 120),
+            ("until an hour is up", 60),
+            ("until half an hour is over", 30),
+        ],
+    )
+    def test_it_is_the_estimate(self, length: str, minutes: int) -> None:
+        for text in (f"study {length}", f"{length} study"):
+            r = parse(text, today=TODAY)
+            assert (r.reminder, r.estimated_minutes) == ("study", minutes)
+            assert (r.recurrence_type, r.recurrence_end_count) == (None, None)
+            assert (r.due_date, r.due_time, r.recurrence_end_date) == (None, None, None)
+
+    def test_an_appointment(self) -> None:
+        r = parse("meeting tomorrow at 3pm for 2 hours", today=TODAY)
+        assert (r.reminder, r.estimated_minutes, r.recurrence_type) == ("meeting", 120, None)
+        assert (r.due_date, r.due_time) == (TODAY + timedelta(days=1), time(15, 0))
+
+    @pytest.mark.parametrize("when", ["in the evening", "in 3 days"])
+    def test_an_in_before_it_belongs_to_something_else(self, when: str) -> None:
+        r = parse(f"meeting {when} for 2 hours", today=TODAY)
+        assert (r.reminder, r.estimated_minutes) == ("meeting", 120)
+
+    @pytest.mark.parametrize(
+        ("frequency", "kind"),
+        [("every day", "daily"), ("every monday", "weekly"), ("monthly", "monthly")],
+    )
+    def test_a_repeating_task_takes_so_long_each_time(self, frequency: str, kind: str) -> None:
+        for text in (f"study {frequency} for 2 hours", f"study for 2 hours {frequency}"):
+            r = parse(text, today=TODAY)
+            assert (r.reminder, r.recurrence_type, r.estimated_minutes) == ("study", kind, 120)
+            assert (r.recurrence_end_count, r.recurrence_end_date) == (None, None)
+
+    @pytest.mark.parametrize(
+        ("frequency", "length", "times"),
+        [
+            ("every 30 minutes", "for 8 hours", 16),
+            ("every hour", "for 8 hours", 8),
+            ("every 5 minutes", "for half an hour", 6),
+            ("every 5 minutes", "for 1h30m", 18),
+            ("every 45 minutes", "for 2 hours", 3),  # At 0:00, 0:45 and 1:30
+            ("every hour", "for an hour", 1),
+        ],
+    )
+    def test_it_says_how_long_a_task_repeats_within_it(
+        self, frequency: str, length: str, times: int
+    ) -> None:
+        for text in (f"stretch {frequency} {length}", f"stretch {length} {frequency}"):
+            r = parse(text, today=TODAY)
+            assert (r.reminder, r.recurrence_type) == ("stretch", "minutely")
+            assert (r.recurrence_end_count, r.estimated_minutes) == (times, None)
+
+    def test_a_length_shorter_than_the_interval_is_that_of_each_time(self) -> None:
+        r = parse("take a break every hour for 10 minutes", today=TODAY)
+        assert (r.recurrence_interval, r.recurrence_end_count) == (60, None)
+        assert (r.reminder, r.estimated_minutes) == ("take a break", 10)
+        r = parse("stretch every hour for 5 minutes for 8 hours", today=TODAY)
+        assert (r.reminder, r.estimated_minutes, r.recurrence_end_count) == ("stretch", 5, 8)
+
+    def test_it_comes_before_an_amount_without_for(self) -> None:
+        r = parse("remind me 10 minutes before meeting for 2 hours", today=TODAY)
+        assert (r.reminder, r.estimated_minutes) == ("10 minutes before meeting", 120)
+        assert (r.due_date, r.due_time) == (None, None)
+
+    @pytest.mark.parametrize(
+        ("text", "name", "minutes"),
+        [
+            ("read ~30m for 2 hours", "read for 2 hours", 30),
+            ("gym for 2 hours and run for 30 minutes", "gym and run for 30 minutes", 120),
+            ("swim for 400m", "swim for 400m", None),
+        ],
+    )
+    def test_what_is_left_in_the_name_is_no_time_of_day(
+        self, text: str, name: str, minutes: int | None
+    ) -> None:
+        r = parse(text, today=TODAY)
+        assert (r.reminder, r.estimated_minutes) == (name, minutes)
+        assert (r.due_date, r.due_time, r.recurrence_type) == (None, None, None)
+
+    def test_until_and_hours_name_no_end_date(self) -> None:
+        r = parse("wait until 2 hours", today=TODAY)
+        assert (r.recurrence_type, r.recurrence_end_date) == (None, None)
+
+    def test_other_things_after_for_are_left(self) -> None:
+        for text in ("buy food for 2 people", "ride for 100 km", "gift for mom"):
+            r = parse(text, today=TODAY)
+            assert (r.reminder, r.estimated_minutes, r.recurrence_type) == (text, None, None)
+
+
 # ---------------------------------------------------------------------------
 # TestApproximationSynonyms
 # ---------------------------------------------------------------------------

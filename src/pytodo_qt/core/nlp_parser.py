@@ -15,6 +15,7 @@ Pure Python — no Qt dependency. The only regex is for @/# tag syntax detection
 from __future__ import annotations
 
 import calendar
+import math
 import re
 import unicodedata
 from collections.abc import Mapping
@@ -1103,39 +1104,6 @@ def _extract_recurrence(
                 i += 2
                 continue
 
-        # Duration recurrence: "over/for/until ... N days/weeks/months"
-        # Approximation prefixes ("about", "approximately") are quantity modifiers,
-        # not duration triggers. The unit determines meaning — days/weeks = recurrence,
-        # hours/minutes = time estimate. Approximation prefixes are handled separately
-        # in _extract_estimated_minutes and _extract_pomodoro.
-        if tok.text in ("over", "for", "until") and rec_type is None:
-            _FILLER = {"the", "next", "a", "an", "period", "of"}
-            j = i + 1
-            while j < len(tokens) and tokens[j].text in _FILLER:
-                j += 1
-            if j < len(tokens):
-                num = _token_to_number(tokens[j].text)
-                if num is not None:
-                    # Skip optional "of" after couple/few
-                    unit_j = j + 1
-                    if unit_j < len(tokens) and tokens[unit_j].text == "of":
-                        unit_j += 1
-                    if unit_j < len(tokens) and tokens[unit_j].text in unit_map:
-                        rec_type = unit_map[tokens[unit_j].text]
-                        rec_interval = 1
-                        rec_end_count = num
-                        rec_span_start = tok.start
-                        rec_span_end = tokens[unit_j].end
-                        # Consume trailing "is over/done/up" for "until" pattern
-                        end_j = unit_j + 1
-                        if end_j + 1 < len(tokens):
-                            tail = f"{tokens[end_j].text} {tokens[end_j + 1].text}"
-                            if tail in intents["duration_end_phrases"]:
-                                rec_span_end = tokens[end_j + 1].end
-                                end_j += 2
-                        i = end_j
-                        continue
-
         # Single-token frequency words: "daily", "weekly", etc.
         if tok.text in rec_tokens:
             entry = rec_tokens[tok.text]
@@ -1252,28 +1220,39 @@ def _extract_recurrence(
             )
         )
 
-    # Look for "for N <unit>" suffix — consumes tokens but doesn't create separate span
-    # If no rec_type set yet, infer it: "for 5 days" → daily, "for 3 weeks" → weekly
-    for i in range(len(tokens) - 2):
-        if tokens[i].text != "for":
+    # How long it goes on: "for 5 days", "over the next 3 weeks". Where no
+    # frequency was written the unit gives it: "for 5 days" is daily.
+    # Hours and minutes say how long the task takes and are left to the
+    # estimate step, unless the task repeats within them: "every 30
+    # minutes for 8 hours".
+    for i, tok in enumerate(tokens):
+        if tok.text not in intents["lengths"]["leads"]:
             continue
-        if not tracker.is_free(tokens[i].start, tokens[i].end):
+        days = _read_led_days(tokens, i, end_phrase_needed=rec_type is not None)
+        if days is not None:
+            if not tracker.is_free(tok.start, tokens[days.last].end):
+                continue
+            rec_end_count = days.number
+            if rec_type is None:
+                rec_type = unit_map[days.unit]
+                rec_interval = 1
+            assert rec_type is not None
+            display = f"{rec_type.capitalize()} for {days.number}"
+            tracker.reserve(
+                EntitySpan(tok.start, tokens[days.last].end, EntityKind.RECURRENCE, display)
+            )
+            break
+        length = _read_led_length(tokens, i, tracker) if rec_type == "minutely" else None
+        if length is None or not tracker.is_free(tok.start, tokens[length.last].end):
             continue
-        num = _token_to_number(tokens[i + 1].text)
-        if num is not None and i + 2 < len(tokens):
-            unit_tok = tokens[i + 2]
-            if unit_tok.text in unit_map:
-                start = tokens[i].start
-                end = unit_tok.end
-                if tracker.is_free(start, end):
-                    rec_end_count = num
-                    if rec_type is None:
-                        rec_type = unit_map[unit_tok.text]
-                        rec_interval = 1
-                    assert rec_type is not None
-                    display = f"{rec_type.capitalize()} for {num}"
-                    tracker.reserve(EntitySpan(start, end, EntityKind.RECURRENCE, display))
-                    break
+        # A shorter one is that of each time: "every hour for 10 minutes".
+        if length.minutes >= rec_interval:
+            rec_end_count = math.ceil(length.minutes / rec_interval)
+            display = "Once" if rec_end_count == 1 else f"{rec_end_count} times"
+            tracker.reserve(
+                EntitySpan(tok.start, tokens[length.last].end, EntityKind.RECURRENCE, display)
+            )
+            break
 
     # Look for "until <date>" suffix
     for i in range(len(tokens) - 1):
@@ -1306,6 +1285,9 @@ def _extract_recurrence(
         # weeks are up").
         hour = None if following in intents["quantity_words"] else _token_to_number(following)
         if hour is not None and 1 <= hour <= 12 and after not in intents["time_estimate_units"]:
+            continue
+        # "until 2 hours" names no day.
+        if hour is not None and after in _clock_units():
             continue
         # "until the 5th": the day of this month, or of the next once it
         # has passed. Left to the date parser, a bare ordinal is read as
@@ -1527,34 +1509,232 @@ def _fractional_hour_phrase(tokens: list[_Token], start: int) -> tuple[int, int]
     return None
 
 
+class _Length(NamedTuple):
+    """How long something takes or goes on, as the text has it."""
+
+    minutes: int
+    last: int  # Index of its last token
+
+
+class _Days(NamedTuple):
+    """A number of days, weeks, months or years, as the text has it."""
+
+    number: int
+    unit: str
+    last: int  # Index of its last token
+
+
+def _read_amount(tokens: list[_Token], i: int) -> tuple[int | float | None, int]:
+    """Read the number of an amount: "3", "forty five", "two and a half",
+    "a couple of". Returns it and the index of its last token."""
+    amount_words = _get_intents()["amounts"]
+    couple_few: dict[str, int] = _get_intents()["couple_few"]
+    num, num_end = _tokens_to_number(tokens, i)
+    # "a couple of hours", "a few minutes": the article belongs to
+    # the amount, and so does an "of" after it.
+    if (
+        i + 1 < len(tokens)
+        and tokens[i].text in amount_words["articles"]
+        and tokens[i + 1].text in couple_few
+    ):
+        num, num_end = couple_few[tokens[i + 1].text], i + 1
+    if (
+        num is not None
+        and tokens[num_end].text in couple_few
+        and num_end + 1 < len(tokens)
+        and tokens[num_end + 1].text in amount_words["partitives"]
+    ):
+        num_end += 1
+    return num, num_end
+
+
+def _and_a_half(tokens: list[_Token], i: int) -> bool:
+    """Whether the three tokens from ``i`` on are "and a half"."""
+    words = [tok.text for tok in tokens[i : i + 3]]
+    return words in (["and", "a", "half"], ["and", "an", "half"])
+
+
+def _read_length(tokens: list[_Token], i: int, tracker: _SpanTracker) -> _Length | None:
+    """Read an amount and its unit: "30 minutes", "one hour and thirty
+    minutes", "two and a half hours", "an hour and a half", "2 hours 15"."""
+    time_units: dict[str, int] = _get_intents()["time_estimate_units"]
+    num, num_end = _read_amount(tokens, i)
+    unit_idx = num_end + 1
+    if num is None or num <= 0 or unit_idx >= len(tokens):
+        return None
+    unit = tokens[unit_idx].text
+    if unit not in time_units:
+        return None
+    start = tokens[i].start
+    if not tracker.is_free(start, tokens[unit_idx].end):
+        return None
+    total = int(num * time_units[unit])
+    last = unit_idx
+
+    # Compound forms after "N unit":
+    #   (a) "N unit and a half" → + half the unit value
+    #   (b) "N unit and M unit2" → + M * unit2
+    #   (c) "N hour(s) M [minutes]"
+    after = unit_idx + 1
+    if _and_a_half(tokens, after):
+        half_minutes = time_units[unit] // 2
+        if half_minutes > 0 and tracker.is_free(start, tokens[after + 2].end):
+            total += half_minutes
+            last = after + 2
+    elif after + 2 < len(tokens) and tokens[after].text == "and":
+        num2, num2_end = _tokens_to_number(tokens, after + 1)
+        if num2 is not None and num2_end + 1 < len(tokens):
+            unit2 = tokens[num2_end + 1]
+            if unit2.text in time_units and tracker.is_free(start, unit2.end):
+                total += int(num2 * time_units[unit2.text])
+                last = num2_end + 1
+    elif unit in ("hour", "hours", "hr", "hrs") and after < len(tokens):
+        # "one hour thirty" → 90, "two hours fifteen minutes" → 135
+        num2, num2_end = _tokens_to_number(tokens, after)
+        if num2 is not None and 0 < int(num2) < 60 and tracker.is_free(start, tokens[num2_end].end):
+            total += int(num2)
+            last = num2_end
+            minutes_idx = num2_end + 1
+            if (
+                minutes_idx < len(tokens)
+                and time_units.get(tokens[minutes_idx].text) == 1
+                and tracker.is_free(start, tokens[minutes_idx].end)
+            ):
+                last = minutes_idx
+    return _Length(total, last)
+
+
+def _clock_units() -> dict[str, int]:
+    """The words for hours and minutes, with their number of minutes."""
+    units: dict[str, int] = _get_intents()["time_estimate_units"]
+    return {unit: minutes for unit, minutes in units.items() if minutes in (1, 60)}
+
+
+def _inline_minutes(text: str, units: Mapping[str, int]) -> int | None:
+    """Parse NhNm / Nm / Nh from a string like '90m', '2h', '1h30m', '2h30'."""
+    total = 0
+    pos = 0
+    found = False
+    unit_str = ""
+    while pos < len(text):
+        num_str = ""
+        while pos < len(text) and text[pos].isdecimal():
+            num_str += text[pos]
+            pos += 1
+        if not num_str:
+            break
+        if pos == len(text) and units.get(unit_str) == 60 and int(num_str) < 60:
+            total += int(num_str)
+            break
+        unit_str = ""
+        while pos < len(text) and text[pos].isalpha():
+            unit_str += text[pos]
+            pos += 1
+        if unit_str in units:
+            total += int(num_str) * units[unit_str]
+            found = True
+        else:
+            break
+    return total if found and total > 0 else None
+
+
+def _after_lead(tokens: list[_Token], i: int) -> int:
+    """The index of the amount after a lead word at ``i``: past "the next"
+    and "a period of"."""
+    fillers = _get_intents()["lengths"]["fillers"]
+    i += 1
+    while i < len(tokens) and (
+        tokens[i].text in fillers
+        or (tokens[i].text == "a" and i + 1 < len(tokens) and tokens[i + 1].text in fillers)
+    ):
+        i += 1
+    return i
+
+
+def _end_phrase_after(tokens: list[_Token], last: int) -> int | None:
+    """The index of the last token of an "is over" after ``last``."""
+    phrase = " ".join(tok.text for tok in tokens[last + 1 : last + 3])
+    return last + 2 if phrase in _get_intents()["duration_end_phrases"] else None
+
+
+def _read_led_days(tokens: list[_Token], i: int, *, end_phrase_needed: bool) -> _Days | None:
+    """Read "for 5 days", "over the next few weeks" or "until 3 days are
+    over", with the lead word at ``i``.
+
+    With ``end_phrase_needed``, "until 3 days" alone is not read as one: it
+    may go on with "before friday".
+    """
+    intents = _get_intents()
+    num, num_end = _read_amount(tokens, _after_lead(tokens, i))
+    unit_idx = num_end + 1
+    if num is None or num <= 0 or num != int(num) or unit_idx >= len(tokens):
+        return None
+    unit = tokens[unit_idx].text
+    if intents["unit_map"].get(unit, "minutely") == "minutely":
+        return None
+    if _and_a_half(tokens, unit_idx + 1):
+        return None
+    end = _end_phrase_after(tokens, unit_idx)
+    if end is None and end_phrase_needed and tokens[i].text in intents["lengths"]["end_leads"]:
+        return None
+    return _Days(int(num), unit, unit_idx if end is None else end)
+
+
+def _decimal(word: str) -> float | None:
+    """The number written as "1.5" or "1,5"."""
+    whole, _, part = word.replace(",", ".").partition(".")
+    if not (whole.isdecimal() and part.isdecimal() and len(part) <= 2):
+        return None
+    return float(f"{whole}.{part}")
+
+
+def _read_led_length(tokens: list[_Token], i: int, tracker: _SpanTracker) -> _Length | None:
+    """Read "for 2 hours", "over the next 30 minutes", "for half an hour",
+    "for about 1.5 hours", "for 1h30m" or "until 2 hours are up", with the
+    lead word at ``i``."""
+    intents = _get_intents()
+    if tokens[i].text not in intents["lengths"]["leads"]:
+        return None
+    first = _after_lead(tokens, i)
+    if first < len(tokens) and tokens[first].text in intents["approximation_prefixes"]:
+        first += 1
+    if first >= len(tokens):
+        return None
+    word = tokens[first].text
+    following = tokens[first + 1].text if first + 1 < len(tokens) else ""
+    clock_units = _clock_units()
+    length: _Length | None = None
+    if (inline := _inline_minutes(word, clock_units)) is not None:
+        length = _Length(inline, first)
+        # "2h 30m"
+        more = _inline_minutes(following, clock_units)
+        if inline % 60 == 0 and more is not None and more < 60:
+            length = _Length(inline + more, first + 1)
+    elif (fraction := _fractional_hour_phrase(tokens, first)) is not None:
+        length = _Length(*fraction)
+    elif (hours := _decimal(word)) is not None:
+        if following in clock_units:
+            length = _Length(round(hours * clock_units[following]), first + 1)
+    else:
+        length = _read_length(tokens, first, tracker)
+    if length is None or length.minutes <= 0:
+        return None
+    end = _end_phrase_after(tokens, length.last)
+    if end is not None:
+        return length._replace(last=end)
+    return None if tokens[i].text in intents["lengths"]["end_leads"] else length
+
+
+def _is_distance(word: str) -> bool:
+    """Whether "400m" is meters: nobody writes so many minutes that way."""
+    return word.endswith("m") and word[:-1].isdecimal() and int(word[:-1]) >= 100
+
+
 def _extract_estimated_minutes(tokens: list[_Token], tracker: _SpanTracker) -> int | None:
-    """Extract time estimate: ~90m, ~2h, ~1h30m, approximately 2 hours, about 90 min."""
+    """Extract time estimate: ~90m, ~2h, for 2 hours, approximately 2 hours, 90 min."""
     intents = _get_intents()
     time_units = intents["time_estimate_units"]
     approx_prefixes = intents["approximation_prefixes"]
-
-    def _parse_inline_estimate(text: str) -> int | None:
-        """Parse NhNm / Nm / Nh from a string like '90m', '2h', '1h30m'."""
-        total = 0
-        pos = 0
-        found = False
-        while pos < len(text):
-            num_str = ""
-            while pos < len(text) and text[pos].isdecimal():
-                num_str += text[pos]
-                pos += 1
-            if not num_str:
-                break
-            unit_str = ""
-            while pos < len(text) and text[pos].isalpha():
-                unit_str += text[pos]
-                pos += 1
-            if unit_str in time_units:
-                total += int(num_str) * time_units[unit_str]
-                found = True
-            else:
-                break
-        return total if found and total > 0 else None
 
     def _make_display(minutes: int) -> str:
         return format_duration(minutes)
@@ -1569,7 +1749,7 @@ def _extract_estimated_minutes(tokens: list[_Token], tracker: _SpanTracker) -> i
         if not rest:
             continue
 
-        result = _parse_inline_estimate(rest)
+        result = _inline_minutes(rest, time_units)
         if result is not None:
             tracker.reserve(
                 EntitySpan(tok.start, tok.end, EntityKind.ESTIMATE, _make_display(result))
@@ -1586,6 +1766,25 @@ def _extract_estimated_minutes(tokens: list[_Token], tracker: _SpanTracker) -> i
                     EntitySpan(tok.start, next_tok.end, EntityKind.ESTIMATE, _make_display(total))
                 )
                 return total
+
+    # A length with its lead word: "for 2 hours", "over the next 30
+    # minutes". Before the amounts without one, which may be something
+    # else: "remind me 10 minutes before the meeting for 2 hours".
+    for i, tok in enumerate(tokens):
+        length = _read_led_length(tokens, i, tracker)
+        if length is None or not tracker.is_free(tok.start, tokens[length.last].end):
+            continue
+        if _is_distance(tokens[length.last].text):
+            continue
+        tracker.reserve(
+            EntitySpan(
+                tok.start,
+                tokens[length.last].end,
+                EntityKind.ESTIMATE,
+                _make_display(length.minutes),
+            )
+        )
+        return length.minutes
 
     # Pattern 3: approximation prefix + N + unit ("approximately 2 hours", "about 90 min")
     for i, tok in enumerate(tokens):
@@ -1656,8 +1855,6 @@ def _extract_estimated_minutes(tokens: list[_Token], tracker: _SpanTracker) -> i
     # "in three quarters of an hour" matching at "an hour", where the
     # immediate prev is "of".
     _ESTIMATE_SKIP_PREV = {"length", "session", "half", "every"}
-    amount_words = _get_intents()["amounts"]
-    couple_few: dict[str, int] = _get_intents()["couple_few"]
     for i, tok in enumerate(tokens):
         if not tracker.is_free(tok.start, tok.end):
             continue
@@ -1672,74 +1869,18 @@ def _extract_estimated_minutes(tokens: list[_Token], tracker: _SpanTracker) -> i
             and tokens[i - 2].text in _ESTIMATE_SKIP_PREV
         ):
             continue
-        num, num_end = _tokens_to_number(tokens, i)
-        # "a couple of hours", "a few minutes": the article belongs to
-        # the amount, and so does an "of" after it.
-        if (
-            tok.text in amount_words["articles"]
-            and i + 1 < len(tokens)
-            and tokens[i + 1].text in couple_few
-        ):
-            num, num_end = couple_few[tokens[i + 1].text], i + 1
-        if (
-            num is not None
-            and tokens[num_end].text in couple_few
-            and num_end + 1 < len(tokens)
-            and tokens[num_end + 1].text in amount_words["partitives"]
-        ):
-            num_end += 1
-        if num is None or num <= 0:
-            continue
-        unit_idx = num_end + 1
-        if unit_idx >= len(tokens):
-            continue
-        unit_tok = tokens[unit_idx]
-        if unit_tok.text not in time_units:
+        length = _read_length(tokens, i, tracker)
+        if length is None:
             continue
         # Guard: "a m" after a number word 1-12 is likely am/pm, not "1 minute"
-        if tok.text == "a" and unit_tok.text == "m" and i > 0:
+        if tok.text == "a" and tokens[i + 1].text == "m" and i > 0:
             prev_num = _token_to_number(tokens[i - 1].text)
             if prev_num is not None and 1 <= prev_num <= 12:
                 continue
-        if not tracker.is_free(tok.start, unit_tok.end):
-            continue
-        total = int(num * time_units[unit_tok.text])
-        span_end = unit_tok.end
-
-        # Check for compound forms after "N unit":
-        #   (a) "N unit and a half" → + half the unit value
-        #   (b) "N unit and M unit2" → + M * unit2
-        #   (c) "N hour(s) M" (bare number, implies minutes)
-        if (
-            unit_idx + 3 < len(tokens)
-            and tokens[unit_idx + 1].text == "and"
-            and tokens[unit_idx + 2].text in ("a", "an")
-            and tokens[unit_idx + 3].text == "half"
-        ):
-            half_minutes = time_units[unit_tok.text] // 2
-            if half_minutes > 0 and tracker.is_free(tok.start, tokens[unit_idx + 3].end):
-                total += half_minutes
-                span_end = tokens[unit_idx + 3].end
-        elif unit_idx + 3 < len(tokens) and tokens[unit_idx + 1].text == "and":
-            num2, num2_end = _tokens_to_number(tokens, unit_idx + 2)
-            if num2 is not None and num2_end + 1 < len(tokens):
-                unit2_tok = tokens[num2_end + 1]
-                if unit2_tok.text in time_units and tracker.is_free(tok.start, unit2_tok.end):
-                    total += int(num2 * time_units[unit2_tok.text])
-                    span_end = unit2_tok.end
-        elif unit_tok.text in ("hour", "hours", "hr", "hrs") and unit_idx + 1 < len(tokens):
-            # "one hour thirty" → 90, "two hours fifteen" → 135
-            num2, num2_end = _tokens_to_number(tokens, unit_idx + 1)
-            if (
-                num2 is not None
-                and 0 < int(num2) < 60
-                and tracker.is_free(tok.start, tokens[num2_end].end)
-            ):
-                total += int(num2)
-                span_end = tokens[num2_end].end
-
-        tracker.reserve(EntitySpan(tok.start, span_end, EntityKind.ESTIMATE, _make_display(total)))
-        return total
+        span_end = tokens[length.last].end
+        display = _make_display(length.minutes)
+        tracker.reserve(EntitySpan(tok.start, span_end, EntityKind.ESTIMATE, display))
+        return length.minutes
 
     return None
 
@@ -3350,9 +3491,20 @@ def _extract_dates_and_times(
                 and ":" in tok.text
                 and tracker.is_free(tok.start, tok.end)
             }
+            # A second length ("for 2 hours and run for 30 minutes") and
+            # a distance ("for 400m") are in the name, and are no time.
+            lengths = [
+                (tok.start, tokens[length.last].end)
+                for i, tok in enumerate(tokens)
+                if (length := _read_led_length(tokens, i, tracker)) is not None
+            ]
             if results:
                 for hit in results:
                     matched_text, dt = hit[0], hit[1]
+                    # "10 minutes before" says before what in the words
+                    # after it, and is no time by itself.
+                    if matched_text.lower().split()[-1:] == ["before"]:
+                        continue
                     search_start = 0
                     while True:
                         pos = readable.lower().find(matched_text.lower(), search_start)
@@ -3367,7 +3519,9 @@ def _extract_dates_and_times(
                             continue
                         # Nor make a date of a part of one that does not
                         # exist: of "feb 30" it reads the month alone.
-                        if any(pos < end and start < end_pos for start, end in no_such_days):
+                        if any(
+                            pos < end and start < end_pos for start, end in no_such_days + lengths
+                        ):
                             search_start = pos + 1
                             continue
                         prefix_start = pos

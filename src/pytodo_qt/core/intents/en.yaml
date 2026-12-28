@@ -342,6 +342,27 @@ approximation_prefixes:
   - circa
 
 # ---------------------------------------------------------------------------
+# Lengths — the words before an amount that says how long a task takes or
+# goes on: "for 2 hours", "over the next 3 weeks", "for a period of a few
+# days", "until 3 days are over".
+# ---------------------------------------------------------------------------
+
+lengths:
+  leads:
+    - for
+    - over
+    - until
+  # Of these, the ones that name an end. They need an end phrase, see
+  # below, where the amount alone would not say enough.
+  end_leads:
+    - until
+  fillers:
+    - the
+    - next
+    - period
+    - of
+
+# ---------------------------------------------------------------------------
 # Duration end phrases — consumed after "until N days ..."
 # ---------------------------------------------------------------------------
 

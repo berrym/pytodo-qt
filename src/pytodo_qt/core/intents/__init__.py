@@ -81,6 +81,12 @@ def load_intents(lang: str = "en") -> dict[str, Any]:
     result["day_first_lead_ins"] = _word_set(raw.get("day_first_lead_ins"))
     result["approximation_prefixes"] = set(raw["approximation_prefixes"])
     result["duration_end_phrases"] = set(raw["duration_end_phrases"])
+    lengths = raw.get("lengths") or {}
+    result["lengths"] = {
+        "leads": _word_set(lengths.get("leads")),
+        "end_leads": _word_set(lengths.get("end_leads")),
+        "fillers": _word_set(lengths.get("fillers")),
+    }
 
     # --- Simple mappings ---
     result["time_estimate_units"] = dict(raw["time_estimate_units"])
