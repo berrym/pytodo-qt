@@ -127,6 +127,7 @@ class _DateTimeResult(NamedTuple):
     due_time_block: str | None
     event_date: date | None
     recurrence_day: int | None
+    yearly_prefix: _Token | None
 
 
 # ---------------------------------------------------------------------------
@@ -1989,6 +1990,7 @@ def _extract_dates_and_times(
     today: date,
     *,
     every_year: bool = False,
+    allow_yearly_prefix: bool = True,
 ) -> _DateTimeResult:
     """Extract dates and times: token-based for common patterns, dateparser for complex ones.
 
@@ -2011,8 +2013,10 @@ def _extract_dates_and_times(
 
     month_names = _month_numbers()
 
-    def _set_date(d: date, start: int, end: int) -> None:
-        nonlocal due_date
+    yearly_prefix: _Token | None = None
+
+    def _set_date(d: date, start: int, end: int, every: _Token | None = None) -> None:
+        nonlocal due_date, yearly_prefix
         # Check for prefix word(s) before the date tokens
         prefix_start = start
         # Single-word prefixes: "due", "by", "on", "before". One that
@@ -2046,6 +2050,7 @@ def _extract_dates_and_times(
         if tracker.is_free(prefix_start, end):
             tracker.unreserve_kind(EntityKind.DATE)
             due_date = d
+            yearly_prefix = every
             tracker.reserve(EntitySpan(prefix_start, end, EntityKind.DATE, d.strftime("%b %d, %Y")))
 
     # Where the text names a day that does not exist ("feb 30"): it
@@ -2054,16 +2059,28 @@ def _extract_dates_and_times(
     # The Feb 28 that stands for Feb 29 in "every year on feb 29".
     short_leap_day: date | None = None
 
-    def _set_month_day(found: _MonthDay, first: int) -> None:
+    def _set_month_day(found: _MonthDay, first: int, *, named: bool = True) -> None:
         nonlocal short_leap_day
         start, end = tokens[first].start, tokens[found.last].end
-        d = found.next_date(today, every_year=every_year)
+        # "every mar 15" repeats only if the date wins. The number in
+        # "every march 15 minutes" already belongs to the estimate.
+        every = None
+        if (
+            allow_yearly_prefix
+            and named
+            and first > 0
+            and tokens[first - 1].text == "every"
+            and found.year is None
+            and tracker.is_free(tokens[first - 1].start, end)
+        ):
+            every = tokens[first - 1]
+        d = found.next_date(today, every_year=every_year or every is not None)
         if d is None:
             no_such_days.append((start, end))
             return
         if d.day != found.day:
             short_leap_day = d
-        _set_date(d, start, end)
+        _set_date(d, start, end, every)
 
     def _set_time(t: time, start: int, end: int) -> None:
         nonlocal due_time
@@ -3310,9 +3327,8 @@ def _extract_dates_and_times(
             # Two bare numbers with a hyphen are a date only after a
             # word that says so: "due 10-15", not "read pages 10-15".
             after_date_word = i > 0 and tokens[i - 1].text in intents["date_prefixes"]
-            found = _read_month_day(tokens, i) or _read_numeric_date(
-                tokens, i, hyphen=after_date_word
-            )
+            named_date = _read_month_day(tokens, i)
+            found = named_date or _read_numeric_date(tokens, i, hyphen=after_date_word)
             if found is not None and tracker.is_free(tokens[i].start, tokens[found.last].end):
                 # "from 28 feb": the word before it goes with the date.
                 joined = (
@@ -3320,7 +3336,9 @@ def _extract_dates_and_times(
                     and tokens[i - 1].text in intents["day_first_lead_ins"]
                     and tracker.is_free(tokens[i - 1].start, tokens[i - 1].end)
                 )
-                _set_month_day(found, i - 1 if joined else i)
+                _set_month_day(
+                    found, i - 1 if joined else i, named=named_date is not None and not joined
+                )
                 i = found.last
             i += 1
 
@@ -3460,6 +3478,7 @@ def _extract_dates_and_times(
         due_time_block,
         event_date,
         29 if due_date is not None and due_date == short_leap_day else None,
+        yearly_prefix,
     )
 
 
@@ -4151,13 +4170,21 @@ def parse(
 
     # 7. Dates and times
     dt_result = _extract_dates_and_times(
-        text, tokens, tracker, today, every_year=rec_type == "yearly" and rec_interval == 1
+        text,
+        tokens,
+        tracker,
+        today,
+        every_year=rec_type == "yearly" and rec_interval == 1,
+        allow_yearly_prefix=rec_type is None,
     )
     due_date = dt_result.due_date
     due_time = dt_result.due_time
     due_time_end = dt_result.due_time_end
     due_time_block = dt_result.due_time_block
     event_date = dt_result.event_date
+    if (every := dt_result.yearly_prefix) is not None:
+        tracker.reserve(EntitySpan(every.start, every.end, EntityKind.RECURRENCE, "Yearly"))
+        rec_type, rec_interval = "yearly", 1
 
     # An amount written before the date moves it ("3 days before
     # friday"). If the amount had been taken as an estimate, look for
