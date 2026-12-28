@@ -39,7 +39,7 @@ from pytodo_qt.net import client as client_module
 from pytodo_qt.net import server as server_module
 from pytodo_qt.net.client import AsyncClient
 from pytodo_qt.net.server import AsyncServer
-from pytodo_qt.net.sync_queue import SyncQueue
+from pytodo_qt.net.sync_queue import SyncOperationType, SyncQueue, SyncResult, SyncStatus
 
 SOURCE = Path(__file__).parent.parent / "src" / "pytodo_qt"
 HERE, LAPTOP = IdentityKeyPair.generate(), IdentityKeyPair.generate()
@@ -453,7 +453,12 @@ def window(world):
     window._database, window._storage = world.database, world.storage
     window._approvals = DeviceApprovals(world.storage)
     window._auto_syncing_devices = set()
-    for method in ("_merge_sync_data_internal", "_merge_sync_data", "_get_sync_data"):
+    for method in (
+        "_take_from_device",
+        "_merge_sync_data_internal",
+        "_merge_sync_data",
+        "_get_sync_data",
+    ):
         bound = getattr(MainWindow, method).__get__(window)
         setattr(window, method, bound)
     return window
@@ -786,6 +791,47 @@ class TestEveryWayToSync:
         MainWindow._on_sync_received(window, self.sent(world, what), LAPTOPS)
         assert window._save_database.called is saved
         assert window._refresh_ui.called is saved
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("way", ["timer", "queued"])
+    @pytest.mark.parametrize("push", ["works", "fails", "raises"])
+    @pytest.mark.parametrize(("what", "taken"), [("a task", 1), ("nothing", 0)])
+    async def test_what_was_pulled_is_saved_and_shown_before_the_push(
+        self, world, window, announced, way, push, what, taken
+    ):
+        """And stays so, whatever becomes of the push (#201)."""
+        window._save_database.side_effect = lambda: world.storage.save_database(world.database)
+        list_id = world.lists["Shared"].id
+        at_the_push = []
+
+        async def execute(operation):
+            if operation.operation_type is SyncOperationType.PULL:
+                return SyncResult(success=True, data=self.sent(world, what))
+            stored = world.storage.load_database().lists[list_id]
+            at_the_push.append(
+                (
+                    "from laptop" in {item.reminder for item in stored.items.values()},
+                    window._refresh_ui.call_count,
+                    window._web_server.notify_clients.call_count,
+                )
+            )
+            if push == "raises":
+                raise OSError("gone")
+            return SyncResult(success=push == "works", status=SyncStatus.FAILED)
+
+        window._sync_queue.execute = execute
+        pending = MagicMock()
+        with patch("pytodo_qt.gui.main_window.asyncio.sleep", AsyncMock()):
+            if way == "timer":
+                went = await MainWindow._auto_sync_with_device(window, world.laptop, announced)
+                assert went is (push == "works")
+            else:
+                await MainWindow._process_pending_syncs(window, world.laptop, announced, [pending])
+                assert window._offline_queue.remove.called is (push == "works")
+        assert at_the_push == [(bool(taken), taken, taken)]
+        assert window._save_database.call_count == taken
+        said = "success" if push == "works" else "error"
+        assert window.status_bar_widget.set_sync_status.call_args.args[0] == said
 
     @pytest.mark.parametrize(
         ("what", "said"),

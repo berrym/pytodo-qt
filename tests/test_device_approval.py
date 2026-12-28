@@ -1167,7 +1167,7 @@ class TestTheMainWindow:
             _refresh_ui=MagicMock(),
             _move_repeating_on=MagicMock(),
         )
-        for name in ("_merge_sync_data_internal", "_record_unseen_changes"):
+        for name in ("_take_from_device", "_merge_sync_data_internal", "_record_unseen_changes"):
             setattr(window, name, getattr(MainWindow, name).__get__(window))
         await queue.start()
         async with serving(lambda _fingerprint: approved_there) as there:
@@ -1193,7 +1193,7 @@ class TestTheMainWindow:
             _auto_syncing_devices=set(),
             _unseen_changes=set(),
         )
-        for name in ("_merge_sync_data_internal", "_record_unseen_changes"):
+        for name in ("_take_from_device", "_merge_sync_data_internal", "_record_unseen_changes"):
             setattr(window, name, getattr(MainWindow, name).__get__(window))
         with patch("pytodo_qt.gui.main_window.asyncio.sleep", AsyncMock()):
             went = await MainWindow._auto_sync_with_device(window, device, announce("Laptop"))
@@ -1225,6 +1225,7 @@ class TestTheMainWindow:
         )
         for name in (
             "_auto_sync_with_device",
+            "_take_from_device",
             "_merge_sync_data_internal",
             "_record_unseen_changes",
         ):
@@ -1269,8 +1270,7 @@ class TestTheMainWindow:
         window = window_with(
             approvals,
             storage,
-            _merge_sync_data_internal=lambda *_what: MergeCounts(0, 0, 0, frozenset()),
-            _record_unseen_changes=lambda _changed: None,
+            _take_from_device=lambda *_what: MergeCounts(0, 0, 0, frozenset()),
             _sync_queue=MagicMock(),
         )
         parent = QWidget()

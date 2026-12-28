@@ -1947,10 +1947,9 @@ class MainWindow(QMainWindow):
             pull_result = await self._sync_queue.execute(pull_op)
             pull_ok = pull_result.success
             if pull_ok:
-                counts = self._merge_sync_data_internal(
+                self._take_from_device(
                     pull_result.data, device.fingerprint, device.name or peer.hostname
                 )
-                self._record_unseen_changes(counts.changed_lists)
 
             # Skip push if pull had a connection error (peer not ready), or
             # nobody approved this device there
@@ -1976,9 +1975,6 @@ class MainWindow(QMainWindow):
 
             if pull_ok and push_ok:
                 self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
-                self._move_repeating_on()
-                self._save_database()
-                self._refresh_ui(background=True)
                 self.status_bar_widget.set_sync_status("success", auto=True)
                 logger.log.info(
                     "Auto-sync completed with %s",
@@ -2166,10 +2162,9 @@ class MainWindow(QMainWindow):
                 pull_result = await self._sync_queue.execute(pull_op)
                 pull_ok = pull_result.success
                 if pull_ok:
-                    counts = self._merge_sync_data_internal(
+                    self._take_from_device(
                         pull_result.data, device.fingerprint, device.name or peer.hostname
                     )
-                    self._record_unseen_changes(counts.changed_lists)
 
                 # Skip push if pull had a connection error (peer not ready), or
                 # nobody approved this device there
@@ -2197,8 +2192,6 @@ class MainWindow(QMainWindow):
                     # Success - remove from queue
                     self._offline_queue.remove(sync.id)
                     self._approvals.seen(device.fingerprint, f"{peer.address}:{peer.port}")
-                    self._save_database()
-                    self._refresh_ui(background=True)
                     self.status_bar_widget.set_sync_status("success", auto=True)
                     logger.log.info(
                         "Processed queued sync for %s",
@@ -2284,16 +2277,9 @@ class MainWindow(QMainWindow):
                 device = self._storage.get_device_by_fingerprint(peer_fingerprint)
                 if device:
                     peer_name = device.name
-            counts = self._merge_sync_data_internal(data, peer_fingerprint, peer_name)
+            counts = self._take_from_device(data, peer_fingerprint, peer_name)
             self._sync_queue.exchanged.received(peer_fingerprint, data)
-            self._record_unseen_changes(counts.changed_lists)
-            # A new list without items is a change, though no item was merged.
             if counts.anything:
-                self._move_repeating_on()
-                self._save_database()
-                self._refresh_ui(background=True)
-                if self._web_server is not None:
-                    self._web_server.notify_clients()
                 logger.log.info(
                     "Received and merged from remote push: %d items, %d lists, %d focus sessions",
                     counts.merged,
@@ -2311,6 +2297,24 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.status_bar_widget.set_sync_status("error")
             logger.log.exception("Error processing sync data: %s", e)
+
+    def _take_from_device(self, data: bytes, fingerprint: str, peer_name: str) -> MergeCounts:
+        """Merge what a device sent in a sync nobody asked for here, save it
+        and show it.
+
+        At once, and not when the sync has ended: the push that follows a
+        pull may fail, and what was pulled is here all the same (#201).
+        """
+        counts = self._merge_sync_data_internal(data, fingerprint, peer_name)
+        self._record_unseen_changes(counts.changed_lists)
+        # A new list without items is a change, though no item was merged.
+        if counts.anything:
+            self._move_repeating_on()
+            self._save_database()
+            self._refresh_ui(background=True)
+            if self._web_server is not None:
+                self._web_server.notify_clients()
+        return counts
 
     def _record_unseen_changes(self, changed_list_ids: frozenset[UUID]) -> None:
         """Record lists with unviewed sync changes, excluding the active list."""

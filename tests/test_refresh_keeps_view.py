@@ -793,6 +793,6 @@ class TestMainWindowMarksBackgroundRefreshes:
         window = MagicMock()
         window._merge_sync_data_internal.return_value = MergeCounts(merged=1)
 
-        MainWindow._on_sync_received(window, b"{}")
+        MainWindow._take_from_device(window, b"{}", "", "")
 
         window._refresh_ui.assert_called_once_with(background=True)
