@@ -4412,6 +4412,29 @@ class TestEveryMonthAndDay:
         assert (r.reminder, r.due_date) == ("shop", date(2027, 3, 15))
         assert (r.recurrence_type, r.estimated_minutes) == ("yearly", 30)
 
+    @pytest.mark.parametrize("unit", ["years", "days", "hours"])
+    def test_a_length_limits_the_number_of_yearly_occurrences(self, unit: str) -> None:
+        r = parse(f"party every mar 15 for 3 {unit}", today=date(2026, 12, 27))
+        assert (r.reminder, r.due_date) == ("party", date(2027, 3, 15))
+        assert (r.recurrence_type, r.recurrence_interval, r.recurrence_end_count) == (
+            "yearly",
+            1,
+            3,
+        )
+        assert [s.display for s in r.spans if s.kind == EntityKind.RECURRENCE] == [
+            "Yearly",
+            "Yearly for 3",
+        ]
+
+    @pytest.mark.parametrize("frequency", ["weekly", "every monday"])
+    def test_a_length_does_not_override_a_written_frequency(self, frequency: str) -> None:
+        r = parse(f"party every mar 15 {frequency} for 3 days", today=WINTER)
+        assert (r.reminder, r.recurrence_type, r.recurrence_end_count) == (
+            "party every",
+            "weekly",
+            3,
+        )
+
     @pytest.mark.parametrize(
         ("frequency", "due"), [("weekly", date(2028, 2, 29)), ("yearly", date(2027, 2, 28))]
     )

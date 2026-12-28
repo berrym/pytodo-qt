@@ -1013,10 +1013,20 @@ class _PriorityReader:
 # ---------------------------------------------------------------------------
 
 
+class _RecurrenceResult(NamedTuple):
+    frequency: str | None
+    interval: int
+    end_date: date | None
+    end_count: int | None
+    times_anno: str | None
+    time_hint: time | None
+    # The length that supplied the frequency when none was written.
+    inferred_from: EntitySpan | None
+
+
 def _extract_recurrence(
     text: str, tokens: list[_Token], tracker: _SpanTracker, today: date
-) -> tuple[str | None, int, date | None, int | None, str | None, time | None]:
-    """Extract recurrence pattern. Returns (type, interval, end_date, end_count, times_anno, time_hint)."""
+) -> _RecurrenceResult:
     intents = _get_intents()
     rec_tokens = intents["recurrence_tokens"]
     unit_map = intents["unit_map"]
@@ -1030,6 +1040,8 @@ def _extract_recurrence(
     time_hint: time | None = None
     rec_span_start: int | None = None
     rec_span_end: int | None = None
+    length_start: int | None = None
+    inferred_from: EntitySpan | None = None
     rec_confidence: float = 1.0
     rec_matched: str = ""
 
@@ -1125,6 +1137,7 @@ def _extract_recurrence(
                         rec_type = unit_map[tokens[unit_j].text]
                         rec_interval = 1
                         rec_end_count = num
+                        length_start = tok.start
                         rec_span_start = tok.start
                         rec_span_end = tokens[unit_j].end
                         # Consume trailing "is over/done/up" for "until" pattern
@@ -1223,6 +1236,8 @@ def _extract_recurrence(
         and rec_span_end is not None
         and tracker.is_free(rec_span_start, rec_span_end)
     ):
+        # A later frequency ("weekly") may have replaced the length.
+        from_length = rec_span_start == length_start
         # Check for prefix word before recurrence
         for ptok in tokens:
             if (
@@ -1242,16 +1257,17 @@ def _extract_recurrence(
                 display_parts.append(rec_type.capitalize())
         display = display_parts[0]
 
-        tracker.reserve(
-            EntitySpan(
-                rec_span_start,
-                rec_span_end,
-                EntityKind.RECURRENCE,
-                display,
-                rec_confidence,
-                rec_matched,
-            )
+        span = EntitySpan(
+            rec_span_start,
+            rec_span_end,
+            EntityKind.RECURRENCE,
+            display,
+            rec_confidence,
+            rec_matched,
         )
+        tracker.reserve(span)
+        if from_length:
+            inferred_from = span
 
     # Look for "for N <unit>" suffix — consumes tokens but doesn't create separate span
     # If no rec_type set yet, infer it: "for 5 days" → daily, "for 3 weeks" → weekly
@@ -1268,12 +1284,16 @@ def _extract_recurrence(
                 end = unit_tok.end
                 if tracker.is_free(start, end):
                     rec_end_count = num
-                    if rec_type is None:
+                    infer_frequency = rec_type is None
+                    if infer_frequency:
                         rec_type = unit_map[unit_tok.text]
                         rec_interval = 1
                     assert rec_type is not None
                     display = f"{rec_type.capitalize()} for {num}"
-                    tracker.reserve(EntitySpan(start, end, EntityKind.RECURRENCE, display))
+                    span = EntitySpan(start, end, EntityKind.RECURRENCE, display)
+                    tracker.reserve(span)
+                    if infer_frequency:
+                        inferred_from = span
                     break
 
     # Look for "until <date>" suffix
@@ -1353,7 +1373,9 @@ def _extract_recurrence(
             pass
         break
 
-    return rec_type, rec_interval, rec_end_date, rec_end_count, times_anno, time_hint
+    return _RecurrenceResult(
+        rec_type, rec_interval, rec_end_date, rec_end_count, times_anno, time_hint, inferred_from
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -4155,9 +4177,8 @@ def parse(
     priority = priority_reader.read_explicit()
 
     # 3. Recurrence (before dates — "every Monday" contains a day name)
-    rec_type, rec_interval, rec_end_date, rec_end_count, times_anno, rec_time = _extract_recurrence(
-        text, tokens, tracker, today
-    )
+    recurrence = _extract_recurrence(text, tokens, tracker, today)
+    rec_type, rec_interval = recurrence.frequency, recurrence.interval
 
     # 4. Pomodoro estimate
     pomodoro = _extract_pomodoro(tokens, tracker)
@@ -4175,7 +4196,7 @@ def parse(
         tracker,
         today,
         every_year=rec_type == "yearly" and rec_interval == 1,
-        allow_yearly_prefix=rec_type is None,
+        allow_yearly_prefix=rec_type is None or recurrence.inferred_from is not None,
     )
     due_date = dt_result.due_date
     due_time = dt_result.due_time
@@ -4185,6 +4206,8 @@ def parse(
     if (every := dt_result.yearly_prefix) is not None:
         tracker.reserve(EntitySpan(every.start, every.end, EntityKind.RECURRENCE, "Yearly"))
         rec_type, rec_interval = "yearly", 1
+        if recurrence.inferred_from is not None:
+            recurrence.inferred_from.display = f"Yearly for {recurrence.end_count}"
 
     # An amount written before the date moves it ("3 days before
     # friday"). If the amount had been taken as an estimate, look for
@@ -4197,8 +4220,8 @@ def parse(
         estimated_minutes = _extract_estimated_minutes(tokens, tracker)
 
     # Apply recurrence time hint (e.g., "every morning" → 9:00)
-    if rec_time is not None and due_time is None:
-        due_time = rec_time
+    if recurrence.time_hint is not None and due_time is None:
+        due_time = recurrence.time_hint
 
     # Rule 4: Recurrence implies due date today
     if rec_type is not None and due_date is None:
@@ -4238,6 +4261,7 @@ def parse(
     reminder = _build_reminder(text, tracker.spans)
 
     # Append times_annotation if present (e.g. "3 times a day" -> "(3x/day)")
+    times_anno = recurrence.times_anno
     if times_anno and reminder:
         reminder = f"{reminder} {times_anno}"
     elif times_anno:
@@ -4258,8 +4282,8 @@ def parse(
         tags=tags,
         recurrence_type=rec_type,
         recurrence_interval=rec_interval,
-        recurrence_end_date=rec_end_date,
-        recurrence_end_count=rec_end_count,
+        recurrence_end_date=recurrence.end_date,
+        recurrence_end_count=recurrence.end_count,
         recurrence_day=recurrence_day,
         pomodoro_estimate=pomodoro,
         estimated_minutes=estimated_minutes,
