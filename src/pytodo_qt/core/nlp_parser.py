@@ -1014,24 +1014,6 @@ class _PriorityReader:
 # ---------------------------------------------------------------------------
 
 
-def _hold_weekday_lists(tokens: list[_Token], tracker: _SpanTracker) -> list[EntitySpan]:
-    """A weekly task has one weekday. Keep "every Monday and Thursday" in
-    the name rather than silently scheduling just one of the two days.
-    """
-    held = []
-    for i, tok in enumerate(tokens):
-        if tok.text != "every" or i + 3 >= len(tokens) or tokens[i + 2].text != "and":
-            continue
-        if not _is_day_name(tokens[i + 1].text) or not _is_day_name(tokens[i + 3].text):
-            continue
-        end = tokens[i + 3].end
-        if tracker.is_free(tok.start, end):
-            span = EntitySpan(tok.start, end, EntityKind.RECURRENCE, "")
-            tracker.reserve(span)
-            held.append(span)
-    return held
-
-
 def _extract_frequency(
     tokens: list[_Token], tracker: _SpanTracker
 ) -> tuple[str | None, int, str | None, time | None, int | None]:
@@ -2208,11 +2190,13 @@ def _extract_dates_and_times(
     *,
     every_year: bool = False,
     allow_yearly_prefix: bool = True,
+    weekday_named: bool = False,
 ) -> _DateTimeResult:
     """Extract dates and times: token-based for common patterns, dateparser for complex ones.
 
     ``every_year`` is for a task that repeats each year, see
-    ``_MonthDay.next_date``.
+    ``_MonthDay.next_date``. With a named weekly repeat, another bare weekday
+    stays in the task name unless a date prefix introduces it.
     """
     intents = _get_intents()
     due_date: date | None = None
@@ -2223,6 +2207,13 @@ def _extract_dates_and_times(
     month_names = _month_numbers()
 
     yearly_prefix: _Token | None = None
+
+    title_moments: set[int] = set()
+    date_prefixes = intents["date_prefixes"]
+    constraint_keywords = intents.get("constraint_keywords", [])
+    if weekday_named:
+        date_prefixes = date_prefixes | {"from"}
+        constraint_keywords = [*constraint_keywords, "starting on", "starting from"]
 
     def _set_date(d: date, start: int, end: int, every: _Token | None = None) -> None:
         nonlocal due_date, yearly_prefix
@@ -2235,13 +2226,13 @@ def _extract_dates_and_times(
             if (
                 ptok.end <= start
                 and start - ptok.end <= 1
-                and ptok.text in intents["date_prefixes"]
+                and ptok.text in date_prefixes
                 and tracker.is_free(ptok.start, ptok.end)
             ):
                 prefix_start = ptok.start
                 break
         # Multi-word constraint prefixes: "no later than", "prior to", etc.
-        for phrase in intents.get("constraint_keywords", []):
+        for phrase in constraint_keywords:
             phrase_words = phrase.split()
             phrase_len = len(phrase_words)
             for ti in range(len(tokens)):
@@ -2607,7 +2598,12 @@ def _extract_dates_and_times(
 
         # Day name (bare): "Friday", "Monday" etc.
         elif tok.text in day_names:
-            _set_date(_resolve_day_name(tok.text, today), tok.start, tok.end)
+            # "every Monday and Thursday" repeats on Monday. Keep Thursday
+            # in the name unless a word like "starting" gives it a role.
+            if weekday_named and (i == 0 or tokens[i - 1].text not in date_prefixes):
+                title_moments.add(tok.start)
+            else:
+                _set_date(_resolve_day_name(tok.text, today), tok.start, tok.end)
 
         # "the 15th" / "the first" / "the fifteenth" / "the twenty first" or "... of <month>"
         elif tok.text == "the" and i + 1 < len(tokens):
@@ -2857,7 +2853,6 @@ def _extract_dates_and_times(
 
     # Track whether Phase 2 skipped "morning"/"evening" for AM/PM context in Phase 3
     _skipped_tod_context: str | None = None
-    title_moments: set[int] = set()
 
     for j, tok in enumerate(tokens):
         if not tracker.is_free(tok.start, tok.end):
@@ -3535,7 +3530,7 @@ def _extract_dates_and_times(
         while i < len(tokens):
             # Two bare numbers with a hyphen are a date only after a
             # word that says so: "due 10-15", not "read pages 10-15".
-            after_date_word = i > 0 and tokens[i - 1].text in intents["date_prefixes"]
+            after_date_word = i > 0 and tokens[i - 1].text in date_prefixes
             named_date = _read_month_day(tokens, i)
             found = named_date or _read_numeric_date(tokens, i, hyphen=after_date_word)
             if found is not None and tracker.is_free(tokens[i].start, tokens[found.last].end):
@@ -3597,9 +3592,8 @@ def _extract_dates_and_times(
                         if pos == -1:
                             break
                         end_pos = pos + len(matched_text)
-                        # The fallback also knows "noon" and "tonight"; do
-                        # not let it reinterpret a time word already left
-                        # in the name.
+                        # Keep a weekday or time word already left in the
+                        # name out of the fallback date search too.
                         if any(pos <= start < end_pos for start in title_moments):
                             search_start = pos + 1
                             continue
@@ -3615,7 +3609,7 @@ def _extract_dates_and_times(
                             if (
                                 ptok.end <= pos
                                 and pos - ptok.end <= 1
-                                and ptok.text in intents["date_prefixes"]
+                                and ptok.text in date_prefixes
                             ):
                                 prefix_start = ptok.start
                                 break
@@ -4375,7 +4369,6 @@ def parse(
     priority = priority_reader.read_explicit()
 
     # 3. Recurrence (before dates — "every Monday" contains a day name)
-    weekday_lists = _hold_weekday_lists(tokens, tracker)
     frequency, rec_interval, times_anno, rec_time, weekday = _extract_frequency(tokens, tracker)
     rec_type, rec_end_date, rec_end_count, rec_length = _extract_recurrence_end(
         text, tokens, tracker, today, frequency, rec_interval
@@ -4398,6 +4391,7 @@ def parse(
         today,
         every_year=rec_type == "yearly" and rec_interval == 1,
         allow_yearly_prefix=frequency is None,
+        weekday_named=weekday is not None,
     )
     due_date = dt_result.due_date
     due_time = dt_result.due_time
@@ -4430,10 +4424,10 @@ def parse(
     if rec_time is not None and due_time is None:
         due_time = rec_time
 
-    # Weekly repeats advance from the first due date. Unlike a bare "Monday",
-    # "every Monday" includes today. Align before measuring any length.
+    # A weekly repeat can start today if its time has not passed.
+    # Align the first occurrence before measuring any length.
     if weekday is not None:
-        start = due_date or today
+        start = due_date or _next_occurrence_date(due_time_block, due_time, now, time_blocks)
         due_date = start + timedelta(days=(weekday - start.weekday()) % 7)
         for span in tracker.spans:
             if span.kind == EntityKind.DATE:
@@ -4480,8 +4474,6 @@ def parse(
     _extract_fillers(text, tracker)
 
     # Build reminder from unclaimed text
-    for span in weekday_lists:
-        tracker.release(span.start, span.end)
     reminder = _build_reminder(text, tracker.spans)
 
     # Append times_annotation if present (e.g. "3 times a day" -> "(3x/day)")
