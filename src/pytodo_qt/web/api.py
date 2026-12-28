@@ -964,6 +964,8 @@ async def handle_create_item(request: web.Request) -> web.Response:
         from ..core.nlp_parser import parse as nlp_parse
 
         result = nlp_parse(reminder, priority_words=priority_words)
+        if not result.reminder.strip():
+            return _error(400, "Item reminder text is required")
         item = create_todo_item(result.reminder)
         if result.due_date is not None:
             item.due_date = result.due_date

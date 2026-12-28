@@ -4042,6 +4042,15 @@ def _find_subtask_list(text: str, tracker: _SpanTracker) -> tuple[int, int]:
     _delimiters = [": ", " with tasks ", " with subtasks ", " including "]
     label_words: set[str] = _get_intents()["label_words"]
 
+    # A filler like "remind me" will not be part of the name. Check
+    # against a copy so filler words in the items still belong to the list.
+    if ": " in text:
+        names = _SpanTracker()
+        for span in tracker.spans:
+            names.reserve(span)
+        _extract_fillers(text, names)
+        tracker = names
+
     def starts_no_list(colon: int) -> bool:
         before = lower[:colon].split()
         if before and before[-1] in label_words:
