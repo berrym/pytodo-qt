@@ -398,10 +398,16 @@ class TestDueDateSetByHand:
         type_line(dialog, "Dentist tomorrow")
         assert field_date(dialog) == TOMORROW
 
-    def test_date_from_the_line_goes_when_its_words_go(self, qtbot):
+    def test_comes_back_when_the_words_of_the_line_go(self, qtbot):
         dialog = open_advanced(qtbot, "Dentist")
         set_date_by_hand(dialog, HAND_DATE)
         type_line(dialog, "Dentist tomorrow")
+        assert field_date(dialog) == TOMORROW
+        type_line(dialog, "Dentist")
+        assert field_date(dialog) == HAND_DATE
+
+    def test_date_from_the_line_goes_when_its_words_go(self, qtbot):
+        dialog = open_advanced(qtbot, "Dentist tomorrow")
         type_line(dialog, "Dentist")
         assert field_date(dialog) is None
 
@@ -455,6 +461,15 @@ class TestOpeningAndClosing:
         dialog._advanced_toggle.setChecked(False)
         dialog._advanced_toggle.setChecked(True)
         assert dialog.priority_combo.currentData() == 2
+
+    def test_reopening_forgets_a_date_set_by_hand(self, qtbot):
+        dialog = open_advanced(qtbot, "Dentist")
+        set_date_by_hand(dialog, HAND_DATE)
+        dialog._advanced_toggle.setChecked(False)
+        dialog._advanced_toggle.setChecked(True)
+        assert field_date(dialog) is None
+        type_line(dialog, "Dentist p1")
+        assert field_date(dialog) is None
 
     def test_typing_after_reopening_changes_only_what_it_changes(self, qtbot):
         dialog = open_advanced(qtbot, "Buy milk")
@@ -567,3 +582,332 @@ def test_date_only_waits_for_midnight_and_no_date_needs_no_timer(qtbot, input_cl
 
     type_line(dialog, "")
     assert not widget._clock_timer.isActive()
+
+
+# ---------------------------------------------------------------------------
+# Fields set by hand, and the clock (#221)
+# ---------------------------------------------------------------------------
+
+
+def set_time_by_hand(dialog: AddTodoDialog, clock: time) -> None:
+    dialog.due_time_checkbox.setChecked(True)
+    dialog.due_time_edit.set_time(clock)
+
+
+def set_end_by_hand(dialog: AddTodoDialog, day: date) -> None:
+    dialog.end_date_radio.click()
+    dialog.end_date_edit.setDate(QDate(day.year, day.month, day.day))
+
+
+def field_end(dialog: AddTodoDialog) -> date | None:
+    if not dialog.end_date_radio.isChecked():
+        return None
+    qdate = dialog.end_date_edit.date()
+    return date(qdate.year(), qdate.month(), qdate.day())
+
+
+class TestSetByHandWhileTheClockMovesOn:
+    MINUTE = timedelta(minutes=1)
+    DAY = timedelta(days=1)
+
+    @pytest.mark.parametrize(
+        ("typed_later", "due"),
+        [
+            ("call Bob today in 10 minutes", time(15)),
+            ("call Bob today in 10 minutes p1", time(15)),
+            ("call Bob today in 20 minutes", time(9, 21)),
+            ("call Bob today at 5pm", time(17)),
+        ],
+    )
+    def test_a_time_gives_way_to_the_line_only(self, qtbot, input_clock, typed_later, due):
+        dialog = open_advanced(qtbot, "call Bob today in 10 minutes")
+        set_time_by_hand(dialog, time(15))
+        input_clock.now += self.MINUTE
+        type_line(dialog, typed_later)
+        assert dialog.due_time_edit.get_time() == due
+        assert accepted(dialog).due_time == due
+
+    def test_a_time_not_set_by_hand_follows_the_clock(self, qtbot, input_clock):
+        dialog = open_advanced(qtbot, "call Bob today in 10 minutes")
+        dialog.priority_combo.setCurrentIndex(dialog.priority_combo.findData(1))
+        input_clock.now += self.MINUTE
+        item = accepted(dialog)
+        assert (item.due_time, item.priority) == (time(9, 11), 1)
+
+    def test_a_time_the_line_took_back_follows_the_clock_again(self, qtbot, input_clock):
+        dialog = open_advanced(qtbot, "call Bob today in 10 minutes")
+        set_time_by_hand(dialog, time(15))
+        type_line(dialog, "call Bob today in 20 minutes")
+        input_clock.now += self.MINUTE
+        assert accepted(dialog).due_time == time(9, 21)
+
+    def test_a_time_unticked_stays_unticked(self, qtbot, input_clock):
+        dialog = open_advanced(qtbot, "call Bob today in 10 minutes")
+        dialog.due_time_checkbox.setChecked(False)
+        input_clock.now += self.MINUTE
+        assert accepted(dialog).due_time is None
+
+    @pytest.mark.parametrize("line", ["call Bob tomorrow", "gym weekly"])
+    @pytest.mark.parametrize("added", ["", " p1"])
+    def test_a_date_stays_over_midnight(self, qtbot, input_clock, line, added):
+        dialog = open_advanced(qtbot, line)
+        by_hand = input_clock.now.date() + timedelta(days=9)
+        set_date_by_hand(dialog, by_hand)
+        input_clock.now += self.DAY
+        type_line(dialog, line + added)
+        assert accepted(dialog).due_date == by_hand
+
+    def test_an_end_time_stays(self, qtbot, input_clock):
+        dialog = open_advanced(qtbot, "standup from 8 am to now")
+        assert dialog.due_time_end_edit.get_time() == time(9)
+        dialog.due_time_end_edit.set_time(time(11))
+        input_clock.now += self.MINUTE
+        assert accepted(dialog).due_time_end == time(11)
+
+    def test_an_event_date_stays(self, qtbot, input_clock):
+        dialog = open_advanced(qtbot, "schedule dentist for next month")
+        by_hand = input_clock.now.date() + timedelta(days=50)
+        dialog.event_date_edit.setDate(QDate(by_hand.year, by_hand.month, by_hand.day))
+        input_clock.now += self.DAY
+        assert accepted(dialog).event_date == by_hand
+
+    def test_the_end_of_a_repeat_stays(self, qtbot, input_clock):
+        dialog = open_advanced(qtbot, "gym daily until tomorrow")
+        assert field_end(dialog) == input_clock.now.date() + self.DAY
+        by_hand = input_clock.now.date() + timedelta(days=20)
+        set_end_by_hand(dialog, by_hand)
+        input_clock.now += self.DAY
+        assert accepted(dialog).recurrence_end_date == by_hand
+
+    def test_a_written_end_not_set_by_hand_follows_the_clock(self, qtbot, input_clock):
+        dialog = open_advanced(qtbot, "gym daily until tomorrow")
+        input_clock.now += self.DAY
+        assert accepted(dialog).recurrence_end_date == input_clock.now.date() + self.DAY
+
+
+# ---------------------------------------------------------------------------
+# The end of a repeat (#219)
+# ---------------------------------------------------------------------------
+
+
+class TestEndOfARepeat:
+    FIRST = date(2031, 2, 3)
+
+    @pytest.mark.parametrize(
+        ("line", "end"),
+        [
+            ("gym daily for 2 weeks", date(2031, 2, 16)),
+            ("gym every 8 hours for 3 days", date(2031, 2, 5)),
+            ("gym daily until 2031-01-20", date(2031, 1, 20)),
+        ],
+    )
+    def test_a_length_is_counted_from_a_first_day_set_by_hand(self, qtbot, line, end):
+        dialog = open_advanced(qtbot, line)
+        set_date_by_hand(dialog, self.FIRST)
+        assert field_end(dialog) == end
+        item = accepted(dialog)
+        assert (item.due_date, item.recurrence_end_date) == (self.FIRST, end)
+
+    def test_a_length_typed_after_the_first_day_was_set(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily for 2 weeks")
+        set_date_by_hand(dialog, self.FIRST)
+        type_line(dialog, "gym daily for 3 weeks")
+        assert field_end(dialog) == date(2031, 2, 23)
+
+    def test_an_end_set_by_hand_stays_when_the_first_day_moves(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily for 2 weeks")
+        set_end_by_hand(dialog, date(2031, 3, 31))
+        set_date_by_hand(dialog, self.FIRST)
+        assert accepted(dialog).recurrence_end_date == date(2031, 3, 31)
+
+    def test_an_end_set_by_hand_stays_when_another_first_day_is_typed(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily for 2 weeks")
+        set_end_by_hand(dialog, date(2031, 3, 31))
+        type_line(dialog, "gym daily for 2 weeks from tomorrow")
+        item = accepted(dialog)
+        assert (item.due_date, item.recurrence_end_date) == (TOMORROW, date(2031, 3, 31))
+
+    def test_a_first_day_that_moves_on_before_ok(self, qtbot, input_clock):
+        # Typed at 9:00 the first time is today at 17:00, and at 20:25
+        # it is tomorrow. The line is read again only at midnight.
+        dialog = open_advanced(qtbot, "Water plants every 8 hours for 1 day")
+        today = input_clock.now.date()
+        assert field_end(dialog) == today
+        input_clock.now = datetime.combine(today, time(20, 25))
+        item = accepted(dialog)
+        tomorrow = today + timedelta(days=1)
+        assert (item.due_date, item.recurrence_end_date) == (tomorrow, tomorrow)
+
+    def test_never_set_by_hand_stays_when_the_first_day_moves(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily for 2 weeks")
+        dialog.end_never_radio.click()
+        set_date_by_hand(dialog, self.FIRST)
+        assert accepted(dialog).recurrence_end_date is None
+
+    @pytest.mark.parametrize("on_the_way", [[], ["gym dail", "gym", "gym e", "gym every"]])
+    def test_an_end_set_by_hand_stays_when_another_interval_is_typed(self, qtbot, on_the_way):
+        dialog = open_advanced(qtbot, "gym daily")
+        set_end_by_hand(dialog, HAND_DATE)
+        for text in [*on_the_way, "gym every 2 days"]:
+            type_line(dialog, text)
+        assert dialog.end_date_edit.isEnabled()
+        item = accepted(dialog)
+        assert (item.recurrence_interval, item.recurrence_end_date) == (2, HAND_DATE)
+
+    def test_an_interval_set_by_hand_stays_when_a_length_is_typed(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily")
+        dialog.interval_spin.setValue(3)
+        type_line(dialog, "gym daily for 2 weeks")
+        item = accepted(dialog)
+        assert (item.recurrence_interval, item.recurrence_end_date) == (
+            3,
+            date.today() + timedelta(days=13),
+        )
+
+    def test_a_typed_end_replaces_one_set_by_hand(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily")
+        set_end_by_hand(dialog, HAND_DATE)
+        type_line(dialog, "gym daily until tomorrow")
+        assert accepted(dialog).recurrence_end_date == TOMORROW
+
+    def test_a_length_typed_ticks_a_repeat_unticked_by_hand(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily")
+        dialog.recurrence_checkbox.setChecked(False)
+        type_line(dialog, "gym daily p1")
+        assert not dialog.recurrence_checkbox.isChecked()
+        type_line(dialog, "gym daily for 2 weeks")
+        assert accepted(dialog).recurrence_end_date == date.today() + timedelta(days=13)
+
+    def test_an_end_from_the_line_goes_with_the_repeat(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily until tomorrow")
+        type_line(dialog, "gym")
+        type_line(dialog, "gym daily")
+        assert field_end(dialog) is None
+        assert not dialog.end_date_edit.isEnabled()
+
+    def test_unticking_the_repeat_drops_an_end_set_by_hand(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily")
+        set_end_by_hand(dialog, HAND_DATE)
+        dialog.recurrence_checkbox.setChecked(False)
+        assert field_end(dialog) is None
+
+
+# ---------------------------------------------------------------------------
+# Half-typed words
+# ---------------------------------------------------------------------------
+
+
+class TestAPauseWithinAWord:
+    """The line is read after every pause, also as "gym mon" on the way
+    to "gym monthly". What was set by hand is back with the whole word."""
+
+    @pytest.mark.parametrize(
+        ("line", "half", "whole"),
+        [
+            ("gym", "gym mon", "gym monthly"),
+            ("gym", "gym with fri", "gym with friends"),
+            ("gym daily", "gym every 2 d", "gym every 2 days"),
+            ("gym daily for 2 weeks", "gym daily for 2 d", "gym daily for 3 weeks"),
+        ],
+    )
+    def test_a_date(self, qtbot, line, half, whole):
+        dialog = open_advanced(qtbot, line)
+        set_date_by_hand(dialog, HAND_DATE)
+        type_line(dialog, half)
+        type_line(dialog, whole)
+        assert accepted(dialog).due_date == HAND_DATE
+
+    def test_a_time(self, qtbot):
+        dialog = open_advanced(qtbot, "call Bob tomorrow")
+        set_time_by_hand(dialog, time(15, 10))
+        type_line(dialog, "call Bob")
+        assert not dialog.due_time_checkbox.isChecked()
+        type_line(dialog, "call Bob next week")
+        assert accepted(dialog).due_time == time(15, 10)
+
+    def test_an_end_time(self, qtbot):
+        dialog = open_advanced(qtbot, "call Bob tomorrow at 2pm")
+        dialog.due_time_end_checkbox.setChecked(True)
+        dialog.due_time_end_edit.set_time(time(15, 10))
+        type_line(dialog, "call Bob tomorrow")
+        assert not dialog.due_time_end_checkbox.isChecked()
+        type_line(dialog, "call Bob tomorrow at 3pm")
+        item = accepted(dialog)
+        assert (item.due_time, item.due_time_end) == (time(15), time(15, 10))
+
+    def test_an_event_date(self, qtbot):
+        dialog = open_advanced(qtbot, "dentist")
+        dialog.event_date_checkbox.setChecked(True)
+        dialog.event_date_edit.setDate(QDate(HAND_DATE.year, HAND_DATE.month, HAND_DATE.day))
+        type_line(dialog, "schedule dentist for next month")
+        assert dialog._value_set("event_date")[1] != QDate(
+            HAND_DATE.year, HAND_DATE.month, HAND_DATE.day
+        )
+        type_line(dialog, "dentist")
+        assert accepted(dialog).event_date == HAND_DATE
+
+    def test_a_repeat(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily")
+        dialog.interval_spin.setValue(3)
+        dialog.type_combo.setCurrentIndex(dialog.type_combo.findData("weekly"))
+        type_line(dialog, "gym d")
+        assert not dialog.recurrence_checkbox.isChecked()
+        type_line(dialog, "gym daily p1")
+        item = accepted(dialog)
+        assert (item.recurrence_type, item.recurrence_interval) == ("weekly", 3)
+
+    def test_an_end_after_a_count(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily")
+        dialog.end_count_radio.click()
+        dialog.end_count_spin.setValue(7)
+        type_line(dialog, "gym daily until tomorrow")
+        assert field_end(dialog) == TOMORROW
+        type_line(dialog, "gym daily")
+        assert dialog.end_count_spin.isEnabled()
+        assert accepted(dialog).recurrence_end_count == 7
+
+    def test_no_end(self, qtbot):
+        dialog = open_advanced(qtbot, "gym daily for 2 weeks")
+        dialog.end_never_radio.click()
+        type_line(dialog, "gym daily for 1 week")
+        assert field_end(dialog) == date.today() + timedelta(days=6)
+        type_line(dialog, "gym daily for 2 weeks")
+        item = accepted(dialog)
+        assert (item.recurrence_type, item.recurrence_end_date) == ("daily", None)
+
+    def test_no_date_leaves_the_repeat_of_the_line(self, qtbot):
+        # Unticking the date unticks the repeat, which the line still asks for.
+        dialog = open_advanced(qtbot, "gym tomorrow")
+        dialog.due_date_checkbox.setChecked(False)
+        type_line(dialog, "gym weekly friday")
+        assert dialog.due_date_checkbox.isChecked()
+        dialog.recurrence_checkbox.setChecked(True)
+        type_line(dialog, "gym weekly tomorrow")
+        assert not dialog.due_date_checkbox.isChecked()
+        assert accepted(dialog).recurrence_type == "weekly"
+
+
+class TestARepeatWithoutADay:
+    @pytest.mark.parametrize("repeat", ["daily", "monthly", "every 2 weeks", "daily at 6pm"])
+    def test_leaves_a_date_set_by_hand(self, qtbot, repeat):
+        dialog = open_advanced(qtbot, "gym")
+        set_date_by_hand(dialog, HAND_DATE)
+        type_line(dialog, f"gym {repeat}")
+        item = accepted(dialog)
+        assert item.due_date == HAND_DATE
+        assert item.recurrence_type is not None
+
+    @pytest.mark.parametrize("hand_day", range(40, 47))
+    def test_one_that_names_a_day_replaces_it(self, qtbot, hand_day):
+        dialog = open_advanced(qtbot, "gym")
+        set_date_by_hand(dialog, date.today() + timedelta(days=hand_day))
+        type_line(dialog, "gym every monday")
+        first = accepted(dialog).due_date
+        assert first == date.today() + timedelta(days=-date.today().weekday() % 7)
+
+    @pytest.mark.parametrize("words", ["daily from tomorrow", "weekly tomorrow"])
+    def test_one_beside_a_date_replaces_it(self, qtbot, words):
+        dialog = open_advanced(qtbot, "gym")
+        set_date_by_hand(dialog, HAND_DATE)
+        type_line(dialog, f"gym {words}")
+        assert accepted(dialog).due_date == TOMORROW

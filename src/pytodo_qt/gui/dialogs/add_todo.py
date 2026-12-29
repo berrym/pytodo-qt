@@ -5,7 +5,7 @@ Dialog for adding a new to-do item.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import QDate, Qt
@@ -34,7 +34,7 @@ from PyQt6.QtWidgets import (
 from ...core.config import get_config
 from ...core.logger import Logger
 from ...core.models import TodoItem, recurrence_start
-from ...core.nlp_parser import EntityKind, ParseResult, replace_or_append_category
+from ...core.nlp_parser import EntityKind, ParseResult, parse, replace_or_append_category
 from .. import messages
 from ..dropdowns import ComboBox
 from ..styles.themes import border_color, font_px
@@ -47,6 +47,22 @@ if TYPE_CHECKING:
 
 
 logger = Logger(__name__)
+
+# The day lengths are counted from to compare them: "for 2 weeks" is the
+# same whatever day it starts on.
+_ANY_FIRST_DAY = date(2000, 1, 1)
+
+# The fields that keep what was set by hand until the line says something
+# else about them, in the order they are written: the time needs a date,
+# and the end of a repeat needs the repeat.
+_KEPT_FIELDS = (
+    "due_date",
+    "due_time",
+    "due_time_end",
+    "event_date",
+    "recurrence",
+    "recurrence_end",
+)
 
 
 class AddTodoDialog(QDialog):
@@ -76,12 +92,16 @@ class AddTodoDialog(QDialog):
         # when its entry here changes, so one set by hand is left alone
         # until the line says something new about it.
         self._parsed_values: dict[str, Any] = {}
-        # True once the due date has been changed in the Advanced
-        # section itself. Such a date gives way only to a date written
-        # in the line, not to one inferred from a time or to none. It
-        # is read only while Advanced is open, and opening it starts
-        # with every field set from the line, which clears it.
-        self._due_date_set_by_hand = False
+        self._parsed_result: ParseResult | None = None
+        # Those of _KEPT_FIELDS changed in the Advanced section itself,
+        # each with the line at that moment and what was set. The line
+        # is compared with that one, so a value replaced by a half-typed
+        # word ("mon" of "monthly") comes back with the whole word. Read
+        # only while Advanced is open: opening it sets every field from
+        # the line, which empties this.
+        self._set_by_hand: dict[str, tuple[str, tuple[Any, ...]]] = {}
+        # Those of them that show what was set, and not what the line says.
+        self._held: set[str] = set()
         self._columns: list[str] = list(columns) if columns else []
         self._selected_column: str | None = selected_column
         # When the dialog is launched by clicking an empty calendar cell,
@@ -234,6 +254,7 @@ class AddTodoDialog(QDialog):
         self.due_time_edit.setEnabled(False)
         self.due_time_edit.default_to_next_hour()
         self.due_time_edit.setAccessibleName(self.tr("Due time start"))
+        self.due_time_edit.currentTextChanged.connect(self._on_due_time_edited)
         due_time_layout.addWidget(self.due_time_checkbox)
         due_time_layout.addWidget(self.due_time_edit, 1)
         sched_form.addRow(self.tr("Due Time:"), due_time_layout)
@@ -251,6 +272,7 @@ class AddTodoDialog(QDialog):
         self.due_time_end_edit.setEnabled(False)
         self.due_time_end_edit.default_to_next_hour()
         self.due_time_end_edit.setAccessibleName(self.tr("Due time end"))
+        self.due_time_end_edit.currentTextChanged.connect(self._on_due_time_end_edited)
         due_time_end_layout.addWidget(self.due_time_end_checkbox)
         due_time_end_layout.addWidget(self.due_time_end_edit, 1)
         sched_form.addRow(self.tr("End Time:"), due_time_end_layout)
@@ -284,6 +306,7 @@ class AddTodoDialog(QDialog):
         self.event_date_edit.setDate(QDate.currentDate())
         self.event_date_edit.setEnabled(False)
         self.event_date_edit.setAccessibleName(self.tr("Event date"))
+        self.event_date_edit.dateChanged.connect(self._on_event_date_edited)
         event_date_layout.addWidget(self.event_date_checkbox)
         event_date_layout.addWidget(self.event_date_edit, 1)
         sched_form.addRow(self.tr("Event Date:"), event_date_layout)
@@ -458,6 +481,14 @@ class AddTodoDialog(QDialog):
         self.end_count_spin.setEnabled(False)
         self.end_count_spin.setAccessibleName(self.tr("End count"))
 
+        # Last, as the values above are not set by hand.
+        for radio in (self.end_never_radio, self.end_date_radio, self.end_count_radio):
+            radio.toggled.connect(self._on_recurrence_end_edited)
+        self.end_date_edit.dateChanged.connect(self._on_recurrence_end_edited)
+        self.end_count_spin.valueChanged.connect(self._on_recurrence_end_edited)
+        self.interval_spin.valueChanged.connect(self._on_recurrence_edited)
+        self.type_combo.currentIndexChanged.connect(self._on_recurrence_edited)
+
         end_layout = QHBoxLayout()
         end_layout.addWidget(self.end_never_radio)
         end_layout.addWidget(self.end_date_radio)
@@ -595,11 +626,11 @@ class AddTodoDialog(QDialog):
         results can be compared field by field.
         """
         recurrence = None
+        recurrence_end: tuple[date | None, int | None] = (None, None)
         if result.recurrence_type is not None:
-            recurrence = (
-                result.recurrence_type,
-                result.recurrence_interval,
-                result.recurrence_end_date,
+            recurrence = (result.recurrence_type, result.recurrence_interval)
+            recurrence_end = (
+                result.recurrence_end_for(_ANY_FIRST_DAY),
                 result.recurrence_end_count,
             )
         advance_reminder = (0, "none")
@@ -626,7 +657,54 @@ class AddTodoDialog(QDialog):
             "time_block": result.due_time_block,
             "event_date": result.event_date,
             "recurrence": recurrence,
+            "recurrence_end": recurrence_end,
         }
+
+    def _said_anew(self, before: str, text: str) -> set[str]:
+        """The fields about which ``text`` says something else than the
+        line ``before``.
+
+        Both are read at the same moment. "in 10 minutes" gives another
+        time a minute later, and says the same.
+        """
+        if text == before:
+            return set()
+        now = datetime.now()
+        old, new = (
+            self._parsed_field_values(
+                parse(line, now=now, default_recurrence_date=self._default_due_date)
+            )
+            for line in (before, text)
+        )
+        return {name for name, value in new.items() if old[name] != value}
+
+    @staticmethod
+    def _names_a_day(result: ParseResult, text: str) -> bool:
+        """Whether the due date is written in ``text``: not inferred from
+        a time, and not the day a repeat without one ("monthly") gets."""
+        if result.due_date is None or result.due_date_inferred:
+            return False
+        if result.recurrence_type is None:
+            return True
+        # Such a repeat starts on any day it is given. "every monday"
+        # starts on one of two days in a row at most.
+        days = (_ANY_FIRST_DAY, _ANY_FIRST_DAY + timedelta(days=1))
+        return any(parse(text, default_recurrence_date=day).due_date != day for day in days)
+
+    def _fields_held(self, result: ParseResult, text: str) -> set[str]:
+        """The fields set by hand about which the line says nothing else
+        than it did at that moment."""
+        said = {before: self._said_anew(before, text) for before, _ in self._set_by_hand.values()}
+        held = {name for name, (before, _) in self._set_by_hand.items() if name not in said[before]}
+        if "due_date" in self._set_by_hand and not self._names_a_day(result, text):
+            held.add("due_date")
+        if "recurrence" in held:
+            before, (ticked, *_) = self._set_by_hand["recurrence"]
+            ends = result.recurrence_end_date is not None or result.recurrence_end_count is not None
+            if not ticked and ends and "recurrence_end" in said[before]:
+                # "for 2 weeks" typed now asks for the repeat again.
+                held.discard("recurrence")
+        return held
 
     def _sync_parsed_fields(self, result: ParseResult, *, everything: bool) -> None:
         """Set the discrete fields from a parse result.
@@ -635,11 +713,15 @@ class AddTodoDialog(QDialog):
         value differs from the previous parse result are set, which
         leaves a field edited by hand as it is while the line is typed
         into, and lets the line take it back by saying something new.
+        One of _KEPT_FIELDS shows what was set by hand again when the
+        line no longer does.
         """
         if self._syncing:
             return
+        text = self._smart_input.get_text()
         values = self._parsed_field_values(result)
         if everything:
+            self._set_by_hand.clear()
             changed = set(values)
         else:
             changed = {
@@ -647,21 +729,23 @@ class AddTodoDialog(QDialog):
                 for name, value in values.items()
                 if name not in self._parsed_values or self._parsed_values[name] != value
             }
-            # A date set by hand is replaced by a date written in the
-            # line, not by one the parser inferred from a time, and not
-            # by the line ceasing to imply one.
-            written = result.due_date is not None and not result.due_date_inferred
-            if self._due_date_set_by_hand and not written:
-                changed.discard("due_date")
+        self._held = self._fields_held(result, text)
+        # All that are not held, as one can have been unticked together
+        # with the due date.
+        changed = changed.union(_KEPT_FIELDS) - self._held
         self._parsed_values = values
+        self._parsed_result = result
 
         self._syncing = True
         try:
+            # First, as unticking the date unticks the time and the repeat.
+            self._show_what_was_set("due_date")
             self._apply_parsed_fields(values, changed)
+            for name in _KEPT_FIELDS[1:]:
+                self._show_what_was_set(name)
         finally:
             self._syncing = False
-        if "due_date" in changed:
-            self._due_date_set_by_hand = False
+        self._show_end_from_first_day()
         self._update_due_date_supplied()
 
     def _apply_parsed_fields(self, values: dict[str, Any], changed: set[str]) -> None:
@@ -746,24 +830,121 @@ class AddTodoDialog(QDialog):
 
         if "recurrence" in changed:
             if values["recurrence"] is not None:
-                rec_type, interval, end_date, end_count = values["recurrence"]
+                rec_type, interval = values["recurrence"]
                 self.recurrence_checkbox.setChecked(True)
                 self.interval_spin.setValue(interval)
                 type_idx = self.type_combo.findData(rec_type)
                 if type_idx >= 0:
                     self.type_combo.setCurrentIndex(type_idx)
-                if end_date is not None:
-                    self.end_date_radio.setChecked(True)
-                    self.end_date_edit.setDate(QDate(end_date.year, end_date.month, end_date.day))
-                    self.end_date_edit.setEnabled(True)
-                elif end_count is not None:
-                    self.end_count_radio.setChecked(True)
-                    self.end_count_spin.setValue(end_count)
-                    self.end_count_spin.setEnabled(True)
-                else:
-                    self.end_never_radio.setChecked(True)
             else:
                 self.recurrence_checkbox.setChecked(False)
+
+        # Apart from the repeat, so that "every 2 days" typed for "daily"
+        # leaves an end set by hand. The date itself depends on the first
+        # day: _show_end_from_first_day.
+        if "recurrence_end" in changed:
+            end_date, end_count = values["recurrence_end"]
+            if end_date is not None:
+                self.end_date_radio.setChecked(True)
+            elif end_count is not None:
+                self.end_count_radio.setChecked(True)
+                self.end_count_spin.setValue(end_count)
+            else:
+                self.end_never_radio.setChecked(True)
+            self._on_end_condition_changed()
+
+    def _value_set(self, field: str) -> tuple[Any, ...]:
+        """What one of _KEPT_FIELDS shows now, for _show_what_was_set."""
+        if field == "due_date":
+            return self.due_date_checkbox.isChecked(), self.due_date_edit.date()
+        if field == "due_time":
+            return self.due_time_checkbox.isChecked(), self.due_time_edit.currentText()
+        if field == "due_time_end":
+            return self.due_time_end_checkbox.isChecked(), self.due_time_end_edit.currentText()
+        if field == "event_date":
+            return self.event_date_checkbox.isChecked(), self.event_date_edit.date()
+        if field == "recurrence":
+            return (
+                self.recurrence_checkbox.isChecked(),
+                self.interval_spin.value(),
+                self.type_combo.currentIndex(),
+            )
+        return (
+            self.end_date_radio.isChecked(),
+            self.end_count_radio.isChecked(),
+            self.end_date_edit.date(),
+            self.end_count_spin.value(),
+        )
+
+    def _show_what_was_set(self, field: str) -> None:
+        """Show again what was set by hand in a field that is held."""
+        if field not in self._held or self._value_set(field) == self._set_by_hand[field][1]:
+            return
+        _, value = self._set_by_hand[field]
+        if field == "due_date":
+            self.due_date_checkbox.setChecked(value[0])
+            self.due_date_edit.setDate(value[1])
+        elif field == "due_time" and self.due_date_checkbox.isChecked():
+            self.due_time_checkbox.setChecked(value[0])
+            self.due_time_edit.setCurrentText(value[1])
+        elif field == "due_time_end" and self.due_time_checkbox.isChecked():
+            self.due_time_end_checkbox.setChecked(value[0])
+            self.due_time_end_edit.setCurrentText(value[1])
+        elif field == "event_date":
+            self.event_date_checkbox.setChecked(value[0])
+            self.event_date_edit.setDate(value[1])
+        elif field == "recurrence":
+            self.recurrence_checkbox.setChecked(value[0])
+            self.interval_spin.setValue(value[1])
+            self.type_combo.setCurrentIndex(value[2])
+        elif field == "recurrence_end" and self.recurrence_checkbox.isChecked():
+            on_date, after_count, end_date, end_count = value
+            self.end_date_edit.setDate(end_date)
+            self.end_count_spin.setValue(end_count)
+            if on_date:
+                self.end_date_radio.setChecked(True)
+            elif after_count:
+                self.end_count_radio.setChecked(True)
+            else:
+                self.end_never_radio.setChecked(True)
+            self._on_end_condition_changed()
+
+    def _end_date_is_from_the_line(self) -> bool:
+        """Whether the repeat ends on the date the line gives, or on the
+        last day of the length it gives."""
+        return (
+            self._parsed_result is not None
+            and self._parsed_result.recurrence_end_date is not None
+            and "recurrence_end" not in self._held
+            and self.recurrence_checkbox.isChecked()
+            and self.end_date_radio.isChecked()
+        )
+
+    def _show_end_from_first_day(self) -> None:
+        """Show the last day of "for 2 weeks", counted from the first day
+        in the fields. A date written in the line stays as it is."""
+        if self._syncing or not self._end_date_is_from_the_line():
+            return
+        assert self._parsed_result is not None
+        first, _ = recurrence_start(
+            *self._due_from_fields(), self.type_combo.currentData(), self.interval_spin.value()
+        )
+        end = self._parsed_result.recurrence_end_for(first)
+        if end is None:
+            return
+        self._syncing = True
+        try:
+            self.end_date_edit.setDate(QDate(end.year, end.month, end.day))
+        finally:
+            self._syncing = False
+
+    def _due_from_fields(self) -> tuple[date | None, time | None]:
+        """The due date and time as the discrete fields have them."""
+        if not self.due_date_checkbox.isChecked():
+            return None, None
+        qdate = self.due_date_edit.date()
+        due_time = self.due_time_edit.get_time() if self.due_time_checkbox.isChecked() else None
+        return date(qdate.year(), qdate.month(), qdate.day()), due_time
 
     def _update_due_date_supplied(self) -> None:
         """Tell the input line whether a task with no date in its text
@@ -774,10 +955,36 @@ class AddTodoDialog(QDialog):
             or (self._advanced_shown and self.due_date_checkbox.isChecked())
         )
 
-    def _on_due_date_edited(self) -> None:
-        """Note a due date changed in the Advanced section itself."""
+    def _note_set_by_hand(self, field: str) -> None:
+        """Note a field changed in the Advanced section itself."""
         if not self._syncing:
-            self._due_date_set_by_hand = True
+            self._set_by_hand[field] = (self._smart_input.get_text(), self._value_set(field))
+            self._held.add(field)
+            self._show_end_from_first_day()
+
+    def _on_due_date_edited(self) -> None:
+        """Handle a change of the due date."""
+        self._note_set_by_hand("due_date")
+
+    def _on_due_time_edited(self) -> None:
+        """Handle a change of the due time."""
+        self._note_set_by_hand("due_time")
+
+    def _on_due_time_end_edited(self) -> None:
+        """Handle a change of the end time."""
+        self._note_set_by_hand("due_time_end")
+
+    def _on_event_date_edited(self) -> None:
+        """Handle a change of the event date."""
+        self._note_set_by_hand("event_date")
+
+    def _on_recurrence_edited(self) -> None:
+        """Handle a change of the repeat."""
+        self._note_set_by_hand("recurrence")
+
+    def _on_recurrence_end_edited(self) -> None:
+        """Handle a change of when the repeat ends."""
+        self._note_set_by_hand("recurrence_end")
 
     def _on_due_date_toggled(self, state: int) -> None:
         """Handle due date checkbox toggle."""
@@ -786,8 +993,8 @@ class AddTodoDialog(QDialog):
         self.due_time_checkbox.setEnabled(enabled)
         self.advance_reminder_editor.setEnabled(enabled)
         self._advance_reminder_label.setEnabled(enabled)
+        self._on_due_date_edited()
         if not self._syncing:
-            self._due_date_set_by_hand = True
             self._update_due_date_supplied()
         # Recurrence is always available — auto-sets today if no date
         if not enabled:
@@ -803,14 +1010,17 @@ class AddTodoDialog(QDialog):
         self.due_time_end_checkbox.setEnabled(enabled)
         if not enabled:
             self.due_time_end_checkbox.setChecked(False)
+        self._on_due_time_edited()
 
     def _on_due_time_end_toggled(self, state: int) -> None:
         """Handle due time end checkbox toggle."""
         self.due_time_end_edit.setEnabled(state == Qt.CheckState.Checked.value)
+        self._on_due_time_end_edited()
 
     def _on_event_date_toggled(self, state: int) -> None:
         """Handle event date checkbox toggle."""
         self.event_date_edit.setEnabled(state == Qt.CheckState.Checked.value)
+        self._on_event_date_edited()
 
     def _set_duration_from_minutes(self, minutes: int) -> None:
         """Set duration value/unit widgets from a raw minutes count."""
@@ -853,6 +1063,7 @@ class AddTodoDialog(QDialog):
             self.end_never_radio.setChecked(True)
             self.end_date_edit.setEnabled(False)
             self.end_count_spin.setEnabled(False)
+        self._on_recurrence_edited()
 
     def _on_end_condition_changed(self) -> None:
         """Handle end condition radio button change."""
@@ -1053,16 +1264,14 @@ class AddTodoDialog(QDialog):
 
             priority = self.priority_combo.currentData()
 
-            due_date = None
-            due_time = None
+            due_date, due_time = self._due_from_fields()
             due_time_end = None
-            if self.due_date_checkbox.isChecked():
-                qdate = self.due_date_edit.date()
-                due_date = date(qdate.year(), qdate.month(), qdate.day())
-                if self.due_time_checkbox.isChecked():
-                    due_time = self.due_time_edit.get_time()
-                    if self.due_time_end_checkbox.isChecked():
-                        due_time_end = self.due_time_end_edit.get_time()
+            if (
+                due_date is not None
+                and self.due_time_checkbox.isChecked()
+                and self.due_time_end_checkbox.isChecked()
+            ):
+                due_time_end = self.due_time_end_edit.get_time()
 
             recurrence_type = None
             recurrence_interval = 1
@@ -1075,14 +1284,11 @@ class AddTodoDialog(QDialog):
                 due_date, due_time = recurrence_start(
                     due_date, due_time, recurrence_type, recurrence_interval
                 )
-                if self.end_date_radio.isChecked():
+                if self._end_date_is_from_the_line():
+                    recurrence_end_date = result.recurrence_end_for(due_date)
+                elif self.end_date_radio.isChecked():
                     qd = self.end_date_edit.date()
                     recurrence_end_date = date(qd.year(), qd.month(), qd.day())
-                    if (
-                        recurrence_type == result.recurrence_type == "minutely"
-                        and recurrence_end_date == result.recurrence_end_date
-                    ):
-                        recurrence_end_date = result.recurrence_end_for(due_date)
                 elif self.end_count_radio.isChecked():
                     recurrence_end_count = self.end_count_spin.value()
 
