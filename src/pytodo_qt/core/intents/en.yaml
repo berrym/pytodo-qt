@@ -747,9 +747,38 @@ fraction_units:
   - lbs
   - pound
   - pounds
+  - g
+  - gram
+  - grams
   - kg
+  - kilo
+  - kilos
+  - ml
   - litre
+  - litres
   - liter
+  - liters
+  - pint
+  - pints
+  - quart
+  - quarts
+  - gallon
+  - gallons
+  - inch
+  - inches
+  - foot
+  - feet
+  - yard
+  - yards
+  - mile
+  - miles
+  - km
+  - hour
+  - hours
+  - dozen
+  - dozens
+  - pill
+  - pills
 
 # ---------------------------------------------------------------------------
 # Amounts — a count and a unit, as in "3 days", "a week", "the day",

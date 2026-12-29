@@ -2127,6 +2127,10 @@ def _month_numbers() -> dict[str, int]:
     return months
 
 
+def _without_ordinal_suffix(word: str) -> str:
+    return word.removesuffix("st").removesuffix("nd").removesuffix("rd").removesuffix("th")
+
+
 def _ordinal_to_day(token_text: str, next_token_text: str | None = None) -> tuple[int | None, int]:
     """Convert token(s) to a day-of-month (1-31) from digit ordinals or ordinal words.
 
@@ -2139,9 +2143,7 @@ def _ordinal_to_day(token_text: str, next_token_text: str | None = None) -> tupl
     ordinals = intents["ordinal_words"]
 
     # Digit-based: strip suffix
-    stripped = (
-        token_text.removesuffix("st").removesuffix("nd").removesuffix("rd").removesuffix("th")
-    )
+    stripped = _without_ordinal_suffix(token_text)
     if stripped.isdecimal():
         num = int(stripped)
         if 1 <= num <= 31:
@@ -2244,6 +2246,32 @@ def _check_ampm_at(tokens: list[_Token], idx: int) -> tuple[str | None, int]:
     return None, idx - 1
 
 
+def _day_range(word: str) -> tuple[int, int] | None:
+    """Two day numbers in one word, as in "26-28", "1st–3rd" or "26-28th"."""
+    left, _, right = word.replace("\u2013", "-").partition("-")
+    left, right = _without_ordinal_suffix(left), _without_ordinal_suffix(right)
+    if left.isdecimal() and right.isdecimal() and len(left) <= 2 and len(right) <= 2:
+        return int(left), int(right)
+    return None
+
+
+def _day_range_tokens(tokens: list[_Token], months: dict[str, int]) -> list[_Token]:
+    """Leave the parentheses of "(feb 26-28)" and the priority of "feb 26-28!"
+    outside the date span, as for a single day.
+    """
+    result = tokens.copy()
+    for i, (a, b) in enumerate(pairwise(tokens)):
+        if not (a.text.startswith("(") or b.text.endswith((")", "!", "?"))):
+            continue
+        first, last = a.text.lstrip("("), b.text.rstrip(")!?")
+        if (first in months and _day_range(last)) or (last in months and _day_range(first)):
+            start = a.start + len(a.text) - len(first)
+            end = b.end - (len(b.text) - len(last))
+            result[i] = _Token(first, a.original.lstrip("("), start, a.end)
+            result[i + 1] = _Token(last, b.original.rstrip(")!?"), b.start, end)
+    return result
+
+
 def _read_month_day(tokens: list[_Token], i: int, *, spoken: bool = True) -> _MonthDay | None:
     """Read a month and a day that start at token ``i``, in either order:
     "feb 28", "february the 28th", "28 feb", "the 28th of february",
@@ -2263,12 +2291,10 @@ def _read_month_day(tokens: list[_Token], i: int, *, spoken: bool = True) -> _Mo
     if day is None:
         # A task has one due date. In "feb 26-28" it is the first day,
         # and 28 is not a year. Leave "3-5 pm" to the clock reader.
-        left, _, right = at(first).replace("\u2013", "-").partition("-")
-        if not (left.isdecimal() and right.isdecimal() and len(left) <= 2 and len(right) <= 2):
+        days = _day_range(at(first))
+        if days is None or _check_ampm_at(tokens, first + 1)[0] is not None:
             return None
-        if _check_ampm_at(tokens, first + 1)[0] is not None:
-            return None
-        day, end_day = int(left), int(right)
+        day, end_day = days
     if month is None:
         has_of = at(last + 1) == "of"
         last += 2 if has_of else 1
@@ -2341,6 +2367,8 @@ def _extract_dates_and_times(
 
     day_names = _weekday_numbers()
     month_names = _month_numbers()
+    if "-" in text or "\u2013" in text:
+        tokens = _day_range_tokens(tokens, month_names)
 
     yearly_prefix: _Token | None = None
     relative_date: date | None = None
