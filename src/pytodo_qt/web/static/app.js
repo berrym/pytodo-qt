@@ -4306,12 +4306,16 @@
   // Date formatting helpers
   // ====================================================================
 
-  function formatDueDate(dateStr, timeStr, complete, timeEndStr, timeBlock) {
-    if (!dateStr) return null;
-    var today = new Date();
+  function formatDueDate(item, now) {
+    var dateStr = item.due_date;
+    var timeStr = item.due_time;
+    var timeEndStr = item.due_time_end;
+    var timeBlock = item.due_time_block;
+    var today = new Date(now);
     today.setHours(0, 0, 0, 0);
     var due = new Date(dateStr + "T00:00:00");
-    var diff = Math.floor((due - today) / 86400000);
+    // Two local midnights can be 23 or 25 hours apart.
+    var diff = Math.round((due - today) / 86400000);
 
     // Build time suffix: block label, range, or specific time
     var timeSuffix = "";
@@ -4326,14 +4330,12 @@
       timeSuffix = " " + timeStr.substring(0, 5);
     }
 
-    if (complete) {
+    if (item.complete) {
       return { text: dateStr.substring(5) + timeSuffix, cls: "" };
     }
-    if (diff < 0) {
-      return {
-        text: "Overdue (" + Math.abs(diff) + "d)" + timeSuffix,
-        cls: "overdue",
-      };
+    if (dueIsPast(item, now)) {
+      var daysLate = diff < 0 ? " (" + Math.abs(diff) + "d)" : "";
+      return { text: "Overdue" + daysLate + timeSuffix, cls: "overdue" };
     }
     if (diff === 0) {
       return { text: "Today" + timeSuffix, cls: "today" };
@@ -4356,13 +4358,33 @@
     return { text: dateStr.substring(5) + timeSuffix, cls: "" };
   }
 
-  function isItemOverdue(item) {
-    if (!item.due_date || item.complete) return false;
-    var today = new Date();
-    today.setHours(0, 0, 0, 0);
-    var due = new Date(item.due_date + "T00:00:00");
-    return due < today;
+  function setDueDate(task, label, now) {
+    var info = formatDueDate(task.taskItem, now);
+    task.classList.toggle("overdue", info.cls === "overdue");
+    var cls = "item-due " + info.cls;
+    if (label.className !== cls) label.className = cls;
+    if (label.textContent !== info.text) label.textContent = info.text;
   }
+
+  function addDueDate(task, meta) {
+    if (!task.taskItem.due_date) return;
+    var label = document.createElement("span");
+    setDueDate(task, label, new Date());
+    meta.appendChild(label);
+  }
+
+  // A deadline can pass with no change to the list. Leave the rows
+  // and cards in place so the focus and any open subtasks stay put.
+  function refreshDueDates() {
+    if (document.hidden) return;
+    var now = new Date();
+    document.querySelectorAll(".item-due").forEach(function (label) {
+      var task = label.closest(".item, .board-card");
+      // The copy of a card under the pointer has no task of its own.
+      if (task && task.taskItem) setDueDate(task, label, now);
+    });
+  }
+  document.addEventListener("visibilitychange", refreshDueDates);
 
   // ====================================================================
   // Render: list view items
@@ -4606,7 +4628,6 @@
           : "priority-normal";
     div.className = "item " + pClass;
     if (item.complete) div.classList.add("completed");
-    if (isItemOverdue(item)) div.classList.add("overdue");
     div.dataset.id = item.id;
     standsForTask(div, item);
     markIfOpen(div);
@@ -4646,19 +4667,7 @@
 
     if (item.unsent) meta.appendChild(createUnsentLabel());
 
-    var dueInfo = formatDueDate(
-      item.due_date,
-      item.due_time,
-      item.complete,
-      item.due_time_end,
-      item.due_time_block,
-    );
-    if (dueInfo) {
-      var due = document.createElement("span");
-      due.className = "item-due " + dueInfo.cls;
-      due.textContent = dueInfo.text;
-      meta.appendChild(due);
-    }
+    addDueDate(div, meta);
 
     if (item.tags && item.tags.length > 0) {
       item.tags.forEach(function (tag) {
@@ -4934,19 +4943,7 @@
 
     if (item.unsent) meta.appendChild(createUnsentLabel());
 
-    var dueInfo = formatDueDate(
-      item.due_date,
-      item.due_time,
-      item.complete,
-      item.due_time_end,
-      item.due_time_block,
-    );
-    if (dueInfo) {
-      var due = document.createElement("span");
-      due.className = "item-due " + dueInfo.cls;
-      due.textContent = dueInfo.text;
-      meta.appendChild(due);
-    }
+    addDueDate(card, meta);
 
     if (item.tags && item.tags.length > 0) {
       item.tags.forEach(function (tag) {
@@ -11721,10 +11718,13 @@
     // moment as the first: its rows are still new to the person.
     drawnRows = { list: null, rows: {} };
     setViewMode(viewMode);
-    // Keep "last synced" text fresh. Once: the page starts again after
+    // Keep "last synced" and due dates fresh. Once: the page starts again after
     // each sign-in.
     if (lastSyncedTimer === null) {
-      lastSyncedTimer = setInterval(updateLastSyncedText, 15000);
+      lastSyncedTimer = setInterval(function () {
+        updateLastSyncedText();
+        refreshDueDates();
+      }, 15000);
     }
     appReady = true;
     tellOfflineUseOnce();
