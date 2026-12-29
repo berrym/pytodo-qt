@@ -39,7 +39,9 @@ def set_clock(monkeypatch):
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
-            return World.now
+            # With a time zone the real one gives it too. The library that
+            # reads "tomorrow" asks for it on Windows.
+            return World.now if tz is None else World.now.astimezone(tz)
 
     class Today(date):
         @classmethod
