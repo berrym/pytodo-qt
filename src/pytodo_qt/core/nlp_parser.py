@@ -2053,8 +2053,13 @@ def _date_search_text(text: str) -> str:
             continue
         if end - start == 2:
             word = text[start:end].lower()
-            # Keep the ordinal suffix in dates such as "4 th of July".
-            ordinal = word == "th" and text[:start].rstrip()[-1:].isdecimal()
+            # Keep the ordinal suffix in dates such as "4 th of July" or "4-th July".
+            ordinal = False
+            if word == "th":
+                before = start - 1
+                while before >= 0 and (text[before].isspace() or text[before] in ",-"):
+                    before -= 1
+                ordinal = before >= 0 and text[before].isdecimal()
             if word in {"tu", "we", "th", "fr", "sa", "su"} and not ordinal:
                 readable[start:end] = "xx"
         start = end + 1

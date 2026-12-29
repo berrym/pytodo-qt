@@ -97,6 +97,13 @@ class TestDateParsing:
             ("party 4 th july", "party", date(2026, 7, 4), None),
             ("dinner 25 th of december", "dinner", date(2026, 12, 25), None),
             ("rent 15 th april 2027", "rent", date(2027, 4, 15), None),
+            ("party 4-th of july", "party", date(2026, 7, 4), None),
+            ("party 4-th july", "party", date(2026, 7, 4), None),
+            ("dinner 25-th of december", "dinner", date(2026, 12, 25), None),
+            ("rent 15-th april 2027", "rent", date(2027, 4, 15), None),
+            ("party 4, th of july", "party", date(2026, 7, 4), None),
+            ("party 4\tth of july", "party", date(2026, 7, 4), None),
+            ("party 4\nth of july", "party", date(2026, 7, 4), None),
         ],
     )
     def test_short_words_leave_real_dates_and_times_intact(
