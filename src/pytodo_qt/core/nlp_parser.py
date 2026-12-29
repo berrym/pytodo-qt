@@ -2032,6 +2032,33 @@ def _extract_work_duration(tokens: list[_Token], tracker: _SpanTracker) -> int |
 # ---------------------------------------------------------------------------
 
 
+def _date_search_text(text: str) -> str:
+    """Hide parts of the name from dateparser without shifting any spans."""
+    # Some numeric characters in names would be read as ordinary digits.
+    readable = ["x" if ch.isnumeric() and not ch.isdecimal() else ch for ch in text]
+
+    # dateparser takes "we" for Wednesday, even in "we have to buy milk".
+    # Mask whole words before the search so "we" cannot join a real date
+    # beside it. "mo" means months in "in 2 mo" and is not a weekday here.
+    start = 0
+    for end, ch in enumerate(text + " "):
+        if ch.isalnum():
+            continue
+        if end - start == 2:
+            word = text[start:end].lower()
+            # Keep the ordinal suffix in dates such as "4 th of July" or "4-th July".
+            ordinal = False
+            if word == "th":
+                before = start - 1
+                while before >= 0 and (text[before].isspace() or text[before] in ",-"):
+                    before -= 1
+                ordinal = before >= 0 and text[before].isdecimal()
+            if word in {"tu", "we", "th", "fr", "sa", "su"} and not ordinal:
+                readable[start:end] = "xx"
+        start = end + 1
+    return "".join(readable)
+
+
 def _weekday_numbers() -> dict[str, int]:
     """Full and abbreviated day names, numbered like date.weekday()."""
     days = {}
@@ -3617,11 +3644,7 @@ def _extract_dates_and_times(
                 "PREFER_DATES_FROM": "future",
                 "STRICT_PARSING": False,
             }
-            # Keep offsets in the original text while preventing numeric name
-            # characters from being normalized into a date or time.
-            readable = "".join(
-                "x" if char.isnumeric() and not char.isdecimal() else char for char in text
-            )
+            readable = _date_search_text(text)
             results = search_dates(readable, languages=["en"], settings=settings)
             # Two numbers with a colon were for the steps above to read
             # as a clock time. One they left is not a time ("ratio 3:1",
