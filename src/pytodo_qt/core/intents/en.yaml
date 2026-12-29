@@ -730,6 +730,27 @@ counting_words:
   - odds
   - scale
 
+# A fraction before a unit stays in the name, as in "mix 1/2 cup".
+fraction_units:
+  - cup
+  - cups
+  - tsp
+  - teaspoon
+  - teaspoons
+  - tbsp
+  - tablespoon
+  - tablespoons
+  - oz
+  - ounce
+  - ounces
+  - lb
+  - lbs
+  - pound
+  - pounds
+  - kg
+  - litre
+  - liter
+
 # ---------------------------------------------------------------------------
 # Amounts — a count and a unit, as in "3 days", "a week", "the day",
 # "a couple of days". Used by advance reminders and relative dates, each

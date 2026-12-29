@@ -4661,6 +4661,63 @@ def _named_and_due(text: str, today: date = WINTER) -> tuple[str, date | None]:
     return r.reminder, r.due_date
 
 
+class TestFractionsAndDayRanges:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "ratio 1/2 cup",
+            "pay 1/2 of rent",
+            "read chapter 2/29",
+            "mix 3/4 cup",
+            "add 1/4 tsp salt",
+        ],
+    )
+    def test_a_fraction_or_count_stays_in_the_name(self, text: str) -> None:
+        result = parse(text, today=WINTER)
+        assert (result.reminder, result.due_date, result.spans) == (text, None, [])
+
+    def test_a_fraction_does_not_hide_a_date_from_the_search(self) -> None:
+        assert _named_and_due("mix 3/4 cup by 2027-02-01") == ("mix 3/4 cup", date(2027, 2, 1))
+
+    def test_numbers_with_a_slash_can_still_give_a_date(self) -> None:
+        assert _named_and_due("3/15 budget") == ("budget", date(2027, 3, 15))
+        assert _named_and_due("read chapter by 2/29") == ("read chapter", date(2028, 2, 29))
+        assert _named_and_due("read chapter 2/29/28") == ("read chapter", date(2028, 2, 29))
+
+    @pytest.mark.parametrize(
+        ("written", "due"),
+        [
+            ("feb 26-28", date(2027, 2, 26)),
+            ("feb 26–28", date(2027, 2, 26)),
+            ("feb 26-28, 2029", date(2029, 2, 26)),
+            ("march 3-5", date(2027, 3, 3)),
+            ("3-5 march", date(2027, 3, 3)),
+            ("feb 28-29", date(2028, 2, 28)),
+        ],
+    )
+    def test_a_range_of_days_gives_its_first_day(self, written: str, due: date) -> None:
+        result = parse(f"party on {written}", today=WINTER)
+        assert (result.reminder, result.due_date) == ("party", due)
+        assert result.due_time is result.due_time_end is None
+
+    @pytest.mark.parametrize("text", ["party on feb 28-30", "party on feb 28-29 2027"])
+    def test_both_days_have_to_exist(self, text: str) -> None:
+        assert _named_and_due(text) == (text, None)
+
+    def test_a_day_range_can_have_a_time(self) -> None:
+        result = parse("party on feb 26-28 at 5pm", today=WINTER)
+        assert (result.reminder, result.due_date, result.due_time) == (
+            "party",
+            date(2027, 2, 26),
+            time(17),
+        )
+
+    @pytest.mark.parametrize("suffix", ["pm", "p.m.", "p m"])
+    def test_a_range_marked_pm_is_still_a_time(self, suffix: str) -> None:
+        result = parse(f"party in march 3-5 {suffix}", today=WINTER)
+        assert (result.due_time, result.due_time_end) == (time(15), time(17))
+
+
 class TestMonthAndDay:
     @pytest.mark.parametrize(
         "written",

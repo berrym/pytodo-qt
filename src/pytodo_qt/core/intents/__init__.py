@@ -94,6 +94,7 @@ def load_intents(lang: str = "en") -> dict[str, Any]:
     result["couple_few"] = dict(raw["couple_few"])
     result["quantity_words"] = _word_set(raw.get("quantity_words"))
     result["counting_words"] = _word_set(raw.get("counting_words"))
+    result["fraction_units"] = _word_set(raw.get("fraction_units"))
     result["label_words"] = _word_set(raw.get("label_words"))
     result["night_words"] = _word_set(raw.get("night_words"))
     result["night_after"] = _word_set(raw.get("night_after"))
