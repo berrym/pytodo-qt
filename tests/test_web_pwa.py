@@ -2573,6 +2573,9 @@ class TestServerNotReached:
         start = js.split("async function init() {")[1].split("\n  }\n")[0]
         assert "if (lastSyncedTimer === null) {" in start
         assert start.count("setInterval(") == 1
+        timer, delay = start.split("lastSyncedTimer = setInterval(function () {")[1].split("}", 1)
+        assert "refreshDueDates();" in timer
+        assert delay.startswith(", 15000);")
 
     def test_no_request_is_left_to_the_browser_while_the_server_is_silent(self):
         """A request the page cannot give up waits a minute and more by
@@ -2591,6 +2594,7 @@ class TestServerNotReached:
     def test_the_view_handler_is_the_one_the_browser_calls(self):
         js = self._app()
         assert 'document.addEventListener("visibilitychange", pageViewChanged);' in js
+        assert 'document.addEventListener("visibilitychange", refreshDueDates);' in js
 
     def test_the_start_is_run(self):
         """tests/js/connection.test.js runs startPage by name."""

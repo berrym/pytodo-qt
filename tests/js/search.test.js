@@ -237,6 +237,27 @@ test("the due marks change in place as the time and then the day pass", () => {
   }
 });
 
+// The two local midnights are 23 hours apart in March and 25 in November.
+for (const [today, due, expected] of [
+  ["2026-03-08", "2026-03-09", "Tomorrow"],
+  ["2026-11-02", "2026-11-01", "Overdue (1d)"],
+]) {
+  test("due marks count local days in New York on " + today, () => {
+    const previous = process.env.TZ;
+    try {
+      process.env.TZ = "America/New_York";
+      const p = duePage(new Date(today + "T12:00:00"));
+      const item = { due_date: due };
+      for (const el of [p.row(item), p.card(item)]) {
+        assert.equal(el.querySelector(".item-due").textContent, expected);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
+  });
+}
+
 test("a block only goes overdue today if the task has a time", () => {
   const p = duePage(new Date(TABLE.now));
   const item = { due_date: "2026-03-10", due_time_block: "early_morning" };
