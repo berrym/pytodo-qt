@@ -20,6 +20,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const QueueRules = require("../../src/pytodo_qt/web/static/offline-queue.js");
+const { makePage } = require("./stand_in_page.js");
 
 // Lines end in a line feed here whatever the checkout gave them.
 const source = fs
@@ -142,6 +143,117 @@ test("a task's time is past by the device's clock, to the millisecond", () => {
   const short = { due_date: "2026-03-10", due_time: "14:30" };
   assert.equal(rules.past(short, new Date(2026, 2, 10, 14, 30, 0)), false);
   assert.equal(rules.past(short, new Date(2026, 2, 10, 14, 30, 1)), true);
+});
+
+// The rows of the list and of the search, and the cards of the board,
+// should agree with what the Overdue search finds (#172).
+function duePage(now) {
+  const document = makePage();
+  class Clock extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [now]));
+    }
+  }
+  return new Function(
+    "document",
+    "Date",
+    [
+      "function markIfOpen() {}",
+      "function attachLongPress() {}",
+      "function attachRightClick() {}",
+      "function attachSwipe() {}",
+      "function attachCardDrag() {}",
+      functionText("standsForTask"),
+      functionText("_dayKey"),
+      functionText("dueIsPast"),
+      functionText("formatDueDate"),
+      functionText("setDueDate"),
+      functionText("addDueDate"),
+      functionText("refreshDueDates"),
+      functionText("createItemCard"),
+      functionText("createBoardCard"),
+      "return { document, row: createItemCard, card: createBoardCard, refresh: refreshDueDates };",
+    ].join("\n"),
+  )(document, Clock);
+}
+
+for (const example of TABLE.cases) {
+  if (example.wanted.due !== "overdue" || example.wanted.status !== "all")
+    continue;
+  test("the rows and cards mark what the search finds: " + example.name, () => {
+    const p = duePage(new Date(example.now || TABLE.now));
+    for (const item of TABLE.items) {
+      const overdue = example.expected.includes(item.id);
+      const row = p.row(item);
+      assert.equal(row.classList.contains("overdue"), overdue, item.id);
+      for (const el of [row, p.card(item)]) {
+        const label = el.querySelector(".item-due");
+        assert.equal(!!label, !!item.due_date, item.id);
+        if (label) {
+          assert.equal(label.classList.contains("overdue"), overdue, item.id);
+          assert.equal(
+            label.textContent.startsWith("Overdue"),
+            overdue,
+            item.id,
+          );
+        }
+      }
+    }
+  });
+}
+
+test("the due marks change in place as the time and then the day pass", () => {
+  const now = new Date("2026-03-10T14:30:00.250");
+  const p = duePage(now);
+  const item = {
+    due_date: "2026-03-10",
+    due_time: "14:30:00.250000",
+    due_time_end: "16:00:00",
+  };
+  const row = p.row(item);
+  const card = p.card(item);
+  p.document.body.appendChild(row);
+  p.document.body.appendChild(card);
+  const labels = p.document.querySelectorAll(".item-due");
+  assert.equal(labels.length, 2);
+  const checkbox = row.querySelector("input");
+  checkbox.focus();
+  for (const label of labels) {
+    assert.equal(label.textContent, "Today 14:30-16:00");
+  }
+  now.setMilliseconds(251);
+  p.refresh();
+  assert.ok(row.classList.contains("overdue"));
+  assert.ok(p.document.activeElement === checkbox);
+  for (const label of labels) {
+    assert.ok(label.isConnected);
+    assert.ok(label.classList.contains("overdue"));
+    assert.equal(label.textContent, "Overdue 14:30-16:00");
+  }
+  now.setDate(11);
+  p.refresh();
+  for (const label of labels) {
+    assert.equal(label.textContent, "Overdue (1d) 14:30-16:00");
+  }
+});
+
+test("a block only goes overdue today if the task has a time", () => {
+  const p = duePage(new Date(TABLE.now));
+  const item = { due_date: "2026-03-10", due_time_block: "early_morning" };
+  const label = (task) => p.row(task).querySelector(".item-due").textContent;
+  assert.equal(label(item), "Today (Early morning)");
+  assert.equal(
+    label({ ...item, due_time: "08:00" }),
+    "Overdue (Early morning)",
+  );
+});
+
+test("a copy of the card being dragged has no task to update", () => {
+  const p = duePage(new Date(TABLE.now));
+  const copy = p.card(TABLE.items[0]);
+  delete copy.taskItem;
+  p.document.body.appendChild(copy);
+  p.refresh();
 });
 
 // ---------------------------------------------------------------------
