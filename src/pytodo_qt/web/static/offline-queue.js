@@ -307,11 +307,18 @@
     return boardColumns[0];
   }
 
-  // The short text for how often an item repeats, as the server words it.
+  // The short text for how often an item repeats, as the server words it
+  // (recurrence_label in core/models.py).
   function recurrenceLabel(type, interval) {
     if (!type) return "";
     var count = interval || 1;
-    if (type === "minutely") return "Every " + count + " min";
+    if (type === "minutely") {
+      var hours = Math.floor(count / 60);
+      var minutes = count % 60;
+      if (hours === 0) return "Every " + count + " min";
+      if (minutes > 0) return "Every " + hours + "h " + minutes + "m";
+      return "Every " + hours + (hours === 1 ? " hour" : " hours");
+    }
     var single = {
       daily: "Daily",
       weekly: "Weekly",

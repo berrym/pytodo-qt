@@ -1493,17 +1493,22 @@ def format_recurrence(item: TodoItem) -> str:
     return text
 
 
+def recurrence_label(recurrence_type: str, interval: int) -> str:
+    """How often a repeat comes: "Daily", "Every 2 days", "Every 2 hours"."""
+    if recurrence_type == "minutely":
+        return f"Every {_format_minutes_interval(interval)}"
+    labels = {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly", "yearly": "Yearly"}
+    if interval == 1:
+        return labels.get(recurrence_type, recurrence_type)
+    units = {"daily": "days", "weekly": "weeks", "monthly": "months", "yearly": "years"}
+    return f"Every {interval} {units.get(recurrence_type, '')}"
+
+
 def format_recurrence_short(item: TodoItem) -> str:
     """Compact recurrence display for cards and badges."""
     if not item.is_recurring or item.recurrence_type is None:
         return ""
-    if item.recurrence_type == "minutely":
-        return f"Every {_format_minutes_interval(item.recurrence_interval)}"
-    labels = {"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly", "yearly": "Yearly"}
-    if item.recurrence_interval == 1:
-        return labels.get(item.recurrence_type, item.recurrence_type)
-    units = {"daily": "days", "weekly": "weeks", "monthly": "months", "yearly": "years"}
-    return f"Every {item.recurrence_interval} {units.get(item.recurrence_type, '')}"
+    return recurrence_label(item.recurrence_type, item.recurrence_interval)
 
 
 def build_rich_tooltip(
@@ -1608,9 +1613,7 @@ def build_rich_tooltip(
 
     # Recurrence
     if item.recurrence_type:
-        rec_str = item.recurrence_type.capitalize()
-        if item.recurrence_interval > 1:
-            rec_str = f"Every {item.recurrence_interval} {item.recurrence_type}"
+        rec_str = recurrence_label(item.recurrence_type, item.recurrence_interval)
         if item.recurrence_end_date:
             rec_str += f" until {item.recurrence_end_date.strftime('%b %d, %Y')}"
         if item.recurrence_end_count is not None:

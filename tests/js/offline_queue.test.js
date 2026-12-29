@@ -528,22 +528,12 @@ test("withQueuedChanges: queued field updates are shown", () => {
 });
 
 test("withQueuedChanges: a queued recurrence is shown in the server's words", () => {
-  const cases = [
-    [{ recurrence_type: "daily", recurrence_interval: 1 }, true, "Daily"],
-    [{ recurrence_type: "weekly", recurrence_interval: 1 }, true, "Weekly"],
-    [
-      { recurrence_type: "monthly", recurrence_interval: 3 },
-      true,
-      "Every 3 months",
-    ],
-    [
-      { recurrence_type: "yearly", recurrence_interval: 2 },
-      true,
-      "Every 2 years",
-    ],
-    [{ recurrence_type: null, recurrence_interval: 1 }, false, ""],
-  ];
-  for (const [fields, repeating, label] of cases) {
+  // The server is held to the same cases in tests/test_recurrence.py.
+  const { cases } = require("../data/recurrence_label_cases.json");
+  assert.ok(cases.length > 0);
+  for (const [type, interval, label] of [...cases, [null, 1, ""]]) {
+    const fields = { recurrence_type: type, recurrence_interval: interval };
+    const repeating = type !== null;
     const before = task(ITEM_A, {
       is_recurring: true,
       recurrence_type: "daily",

@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ...core.models import TodoItem, TodoList, format_duration
+from ...core.models import TodoItem, TodoList, format_duration, recurrence_label
 from ..dropdowns import ComboBox
 from ..styles.themes import border_color, font_px
 from .advance_reminder import AdvanceReminderEditor
@@ -907,9 +907,7 @@ class TaskDetailPanel(QDockWidget):
         if item.recurrence_type:
             self._rec_type_value.setText(item.recurrence_type.capitalize())
             self._rec_interval_value.setText(
-                f"Every {item.recurrence_interval} "
-                f"{item.recurrence_type.rstrip('ly')}"
-                f"{'s' if item.recurrence_interval > 1 else ''}"
+                recurrence_label(item.recurrence_type, item.recurrence_interval)
                 if item.recurrence_interval > 1
                 else "Every cycle"
             )

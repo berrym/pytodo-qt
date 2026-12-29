@@ -6,26 +6,34 @@ undo/redo commands, schema migration, and filter integration.
 
 from __future__ import annotations
 
+import json
 import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
 from uuid import uuid4
 
+import pytest
+
 from pytodo_qt.core.database import SCHEMA_VERSION, DatabaseStorage
 from pytodo_qt.core.models import (
     Database,
     TodoItem,
+    build_rich_tooltip,
     compute_next_due_date,
     create_todo_item,
     create_todo_list,
     format_recurrence,
+    format_recurrence_short,
     is_recurrence_ended,
+    recurrence_label,
 )
+from pytodo_qt.core.nlp_parser import EntityKind, parse
 from pytodo_qt.gui.commands import (
     EditRecurrenceCommand,
     ToggleCompleteRecurringCommand,
 )
+from pytodo_qt.gui.widgets.detail_panel import TaskDetailPanel
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +336,52 @@ class TestFormatRecurrence:
         result = format_recurrence(item)
         assert "until" in result
         assert "Dec 31, 2026" in result
+
+
+class TestOneWordingEverywhere:
+    """The label in Add Todo, the tooltip, the detail panel and the web
+    interface name a repeat with the same words (#224)."""
+
+    @pytest.mark.parametrize(
+        ("line", "label"),
+        [
+            ("gym daily", "Daily"),
+            ("gym every 2 days", "Every 2 days"),
+            ("gym every other day", "Every 2 days"),
+            ("gym weekly", "Weekly"),
+            ("gym every 2 weeks", "Every 2 weeks"),
+            ("gym monthly", "Monthly"),
+            ("gym every 3 months", "Every 3 months"),
+            ("gym yearly", "Yearly"),
+            ("gym every 2 years", "Every 2 years"),
+            ("gym every minute", "Every 1 min"),
+            ("gym every 30 minutes", "Every 30 min"),
+            ("gym every 90 minutes", "Every 1h 30m"),
+            ("gym every 2 hours", "Every 2 hours"),
+            ("gym every 23 hours", "Every 23 hours"),
+        ],
+    )
+    def test_how_often(self, qtbot, line, label):
+        result = parse(line)
+        assert [s.display for s in result.spans if s.kind == EntityKind.RECURRENCE] == [label]
+        item = make_recurring_item(
+            recurrence_type=result.recurrence_type,
+            recurrence_interval=result.recurrence_interval,
+        )
+        assert format_recurrence_short(item) == label
+        assert f"Recurrence: {label}<" in build_rich_tooltip(item) + "<"
+        panel = TaskDetailPanel()
+        qtbot.addWidget(panel)
+        todo_list = create_todo_list("Home")
+        todo_list.add_item(item)
+        panel.set_item(item, todo_list)
+        once = item.recurrence_interval == 1
+        assert panel._rec_interval_value.text() == ("Every cycle" if once else label)
+
+    def test_the_cases_the_web_page_is_held_to(self):
+        table = Path(__file__).parent / "data" / "recurrence_label_cases.json"
+        cases = json.loads(table.read_text("utf-8"))["cases"]
+        assert [[kind, n, recurrence_label(kind, n)] for kind, n, _ in cases] == cases
 
 
 # ---------------------------------------------------------------------------

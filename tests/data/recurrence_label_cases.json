@@ -1,0 +1,21 @@
+{
+  "about": "How often a repeat comes, in words. The server has them from recurrence_label in src/pytodo_qt/core/models.py, and the web page words a change not yet sent itself (recurrenceLabel in src/pytodo_qt/web/static/offline-queue.js). tests/test_recurrence.py and tests/js/offline_queue.test.js hold both to every case: the kind of the repeat, its interval and the words.",
+  "cases": [
+    ["minutely", 1, "Every 1 min"],
+    ["minutely", 25, "Every 25 min"],
+    ["minutely", 59, "Every 59 min"],
+    ["minutely", 60, "Every 1 hour"],
+    ["minutely", 61, "Every 1h 1m"],
+    ["minutely", 90, "Every 1h 30m"],
+    ["minutely", 120, "Every 2 hours"],
+    ["minutely", 1380, "Every 23 hours"],
+    ["daily", 1, "Daily"],
+    ["daily", 2, "Every 2 days"],
+    ["weekly", 1, "Weekly"],
+    ["weekly", 2, "Every 2 weeks"],
+    ["monthly", 1, "Monthly"],
+    ["monthly", 3, "Every 3 months"],
+    ["yearly", 1, "Yearly"],
+    ["yearly", 2, "Every 2 years"]
+  ]
+}

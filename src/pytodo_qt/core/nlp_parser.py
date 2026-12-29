@@ -27,7 +27,7 @@ from itertools import pairwise
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .logger import Logger
-from .models import format_duration
+from .models import format_duration, recurrence_label
 from .notification_policy import ADVANCE_DAYS_RANGE, AdvanceCadence
 
 if TYPE_CHECKING:
@@ -1259,21 +1259,14 @@ def _extract_frequency(
                 rec_span_start = ptok.start
                 break
 
-        display_parts = []
         if named_day is not None and named_day[0] == rec_span_end:
             weekday = named_day[1]
             day_name = calendar.day_name[weekday]
-            display_parts.append(
+            display = (
                 f"Every {rec_interval} {day_name}s" if rec_interval > 1 else f"Every {day_name}"
             )
-        elif rec_type == "minutely":
-            display_parts.append(f"Every {rec_interval}m")
         else:
-            if rec_interval > 1:
-                display_parts.append(f"Every {rec_interval} {rec_type.replace('ly', '')}s")
-            else:
-                display_parts.append(rec_type.capitalize())
-        display = display_parts[0]
+            display = recurrence_label(rec_type, rec_interval)
 
         tracker.reserve(
             EntitySpan(
