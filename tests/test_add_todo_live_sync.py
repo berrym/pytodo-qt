@@ -879,7 +879,8 @@ class TestAPauseWithinAWord:
         # Unticking the date unticks the repeat, which the line still asks for.
         dialog = open_advanced(qtbot, "gym tomorrow")
         dialog.due_date_checkbox.setChecked(False)
-        type_line(dialog, "gym weekly friday")
+        # A day of the week by name would be tomorrow once a week.
+        type_line(dialog, f"gym weekly {date.today() + timedelta(days=3)}")
         assert dialog.due_date_checkbox.isChecked()
         dialog.recurrence_checkbox.setChecked(True)
         type_line(dialog, "gym weekly tomorrow")
