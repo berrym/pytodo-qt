@@ -4165,12 +4165,27 @@ def _split_list_items(text: str) -> list[str]:
 
 
 def _condition_limit(text: str, start: int) -> int:
-    """Find the first clause comma, leaving numbers like 1,000 intact."""
+    """Find the first clause comma outside numbers and named dates."""
     comma = text.find(",", start)
     while comma != -1:
-        if not (text[comma - 1].isdecimal() and text[comma + 1 : comma + 2].isdecimal()):
+        if text[comma - 1].isdecimal() and text[comma + 1 : comma + 2].isdecimal():
+            comma = text.find(",", comma + 1)
+            continue
+
+        # Stop before the next comma so "2027,call" yields a year token.
+        # Let the date reader handle the different ways of saying the day.
+        following = text.find(",", comma + 1)
+        words = _tokenize(text[start : following if following != -1 else len(text)])
+        for i, word in enumerate(words):
+            if start + word.start >= comma:
+                return comma
+            found = _read_month_day(words, i)
+            if found and found.year is not None and start + words[found.last - 1].end == comma:
+                break
+        else:
             return comma
-        comma = text.find(",", comma + 1)
+        start = comma + 1
+        comma = following
     return len(text)
 
 
@@ -4217,13 +4232,9 @@ def _extract_conditions(
                 if token.start >= limit or not tracker.is_free(token.start, token.end):
                     break
                 expr_end = min(token.end, limit)
-                # A later due date can leave "June 5, 2027" in the condition.
-                # Keep its comma and look for the separator after the year.
-                if token.end == limit < len(text):
-                    found = _read_month_day(tokens, k - 1)
-                    if found and found.year is not None and found.last == k + 1:
-                        expr_end += 1
-                        limit = _condition_limit(text, tokens[found.last].end)
+                # Restore an internal comma dropped by the tokenizer.
+                if leading and token.end < limit and text[token.end] == ",":
+                    expr_end += 1
                 expr_parts.append(text[token.start : expr_end])
 
             expression = " ".join(expr_parts).strip()

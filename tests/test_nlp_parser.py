@@ -2192,6 +2192,18 @@ class TestConditions:
         assert r.due_time == (time(15) if details else None)
         assert r.priority == (1 if details else None)
 
+    @pytest.mark.parametrize("keyword", ["when", "if", "unless"])
+    @pytest.mark.parametrize("day", ["June 5", "June the 5th"])
+    @pytest.mark.parametrize("separator", [",", ", "])
+    def test_leading_condition_date(self, keyword: str, day: str, separator: str) -> None:
+        expression = f"free {day}, 2027"
+        clause = f"{keyword} {expression}"
+        r = parse(f"{clause}{separator}call tomorrow", today=TODAY)
+        assert r.reminder == "call"
+        assert r.conditions == [{"type": keyword, "expression": expression}]
+        assert [s.text for s in r.spans if s.kind == EntityKind.CONDITION] == [clause]
+        assert r.due_date == TODAY + timedelta(days=1)
+
     def test_if_not_remains_a_fallback(self) -> None:
         r = parse("if not ready, wait", today=TODAY)
         assert r.reminder == ""
