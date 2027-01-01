@@ -1259,6 +1259,21 @@ def _item_work_mins(item, config_default: int) -> int:
     return item.work_duration if item.work_duration > 0 else config_default
 
 
+def _clear_timeline_legend(legend: QWidget) -> None:
+    """Remove the old labels and trailing stretch before rebuilding a legend."""
+    layout = legend.layout()
+    if layout is None:
+        return
+    while layout.count():
+        item = layout.takeAt(0)
+        if item is None:
+            continue
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.deleteLater()
+
+
 class _TimelineTasksWidget(QWidget):
     """Gantt-style horizontal timeline with task bars.
 
@@ -1335,7 +1350,6 @@ class _TimelineTasksWidget(QWidget):
         legend_layout = QHBoxLayout(self._legend_widget)
         legend_layout.setContentsMargins(160, 4, 10, 4)
         legend_layout.setSpacing(16)
-        self._legend_labels: list[QLabel] = []
         self._layout.addWidget(self._legend_widget)
 
     def _ensure_plot(self) -> None:
@@ -1548,9 +1562,7 @@ class _TimelineTasksWidget(QWidget):
         plot.setBackground(self._colors.get("base", "#252526"))
 
         # Clear legend
-        for lbl in self._legend_labels:
-            lbl.deleteLater()
-        self._legend_labels.clear()
+        _clear_timeline_legend(self._legend_widget)
 
         # Reset references
         self._span_bar = None
@@ -1852,7 +1864,6 @@ class _TimelineTasksWidget(QWidget):
             lbl.setStyleSheet(f"font-size: {font_px(11)}px;")
             if legend_layout is not None:
                 legend_layout.addWidget(lbl)
-            self._legend_labels.append(lbl)
         if legend_layout is not None:
             legend_layout.addStretch()
 
@@ -2043,7 +2054,6 @@ class _TimelineDailyWidget(QWidget):
         legend_layout = QHBoxLayout(self._legend_widget)
         legend_layout.setContentsMargins(10, 4, 10, 4)
         legend_layout.setSpacing(16)
-        self._legend_labels: list[QLabel] = []
         self._layout.addWidget(self._legend_widget)
 
     def _ensure_plot(self) -> None:
@@ -2247,9 +2257,7 @@ class _TimelineDailyWidget(QWidget):
         plot.setBackground(self._colors.get("base", "#252526"))
 
         # Clear legend
-        for lbl in self._legend_labels:
-            lbl.deleteLater()
-        self._legend_labels.clear()
+        _clear_timeline_legend(self._legend_widget)
 
         # Reset item references
         self._pom_bar = None
@@ -2393,7 +2401,6 @@ class _TimelineDailyWidget(QWidget):
             lbl.setStyleSheet(f"font-size: {font_px(11)}px;")
             if legend_layout is not None:
                 legend_layout.addWidget(lbl)
-            self._legend_labels.append(lbl)
         if legend_layout is not None:
             legend_layout.addStretch()
 
@@ -2461,7 +2468,6 @@ class _TimelineProductivityWidget(QWidget):
         legend_layout = QHBoxLayout(self._legend_widget)
         legend_layout.setContentsMargins(10, 4, 10, 4)
         legend_layout.setSpacing(16)
-        self._legend_labels: list[QLabel] = []
         self._layout.addWidget(self._legend_widget)
 
     def _ensure_plot(self) -> None:
@@ -2684,9 +2690,7 @@ class _TimelineProductivityWidget(QWidget):
         self._block_sw_bars = []
         self._base_blocks = None
 
-        for lbl in self._legend_labels:
-            lbl.deleteLater()
-        self._legend_labels.clear()
+        _clear_timeline_legend(self._legend_widget)
 
         if self._analytics is None:
             self._show_empty(
@@ -2778,7 +2782,6 @@ class _TimelineProductivityWidget(QWidget):
             lbl.setStyleSheet(f"font-size: {font_px(11)}px;")
             if legend_layout is not None:
                 legend_layout.addWidget(lbl)
-            self._legend_labels.append(lbl)
         note = QLabel(
             f'<span style="color:{c.get("completed_text", "#8c8c8c")};">'
             f"{_tr('CalendarViewWidget', '% = sessions finished without interruption')}</span>"
@@ -2786,7 +2789,6 @@ class _TimelineProductivityWidget(QWidget):
         note.setStyleSheet(f"font-size: {font_px(10)}px;")
         if legend_layout is not None:
             legend_layout.addWidget(note)
-        self._legend_labels.append(note)
         if legend_layout is not None:
             legend_layout.addStretch()
 
@@ -2857,7 +2859,6 @@ class _TimelineAccuracyWidget(QWidget):
         legend_layout = QHBoxLayout(self._legend_widget)
         legend_layout.setContentsMargins(10, 4, 10, 4)
         legend_layout.setSpacing(16)
-        self._legend_labels: list[QLabel] = []
         self._layout.addWidget(self._legend_widget)
 
     def _ensure_plot(self) -> None:
@@ -3059,9 +3060,7 @@ class _TimelineAccuracyWidget(QWidget):
         self._base_actual = None
         self._item_ids = []
 
-        for lbl in self._legend_labels:
-            lbl.deleteLater()
-        self._legend_labels.clear()
+        _clear_timeline_legend(self._legend_widget)
 
         # Legend (always visible)
         self._build_legend()
@@ -3149,7 +3148,6 @@ class _TimelineAccuracyWidget(QWidget):
             lbl.setStyleSheet(f"font-size: {font_px(11)}px;")
             if legend_layout is not None:
                 legend_layout.addWidget(lbl)
-            self._legend_labels.append(lbl)
         if legend_layout is not None:
             legend_layout.addStretch()
 
