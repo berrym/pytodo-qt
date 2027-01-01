@@ -2156,6 +2156,54 @@ class TestEventDate:
 class TestConditions:
     """Conditional expression extraction."""
 
+    @pytest.mark.parametrize(
+        ("keyword", "expression", "name"),
+        [
+            ("when", "i get home", "call mom"),
+            ("if", "it rains", "take the bus"),
+            ("unless", "it rains", "water the garden"),
+        ],
+    )
+    def test_leading_condition(self, keyword: str, expression: str, name: str) -> None:
+        clause = f"{keyword} {expression}"
+        r = parse(f"{clause}, {name}", today=TODAY)
+        assert r.reminder == name
+        assert r.conditions == [{"type": keyword, "expression": expression}]
+        assert [s.text for s in r.spans if s.kind == EntityKind.CONDITION] == [clause]
+
+    @pytest.mark.parametrize("separator", [",", " , "])
+    def test_condition_comma_spacing(self, separator: str) -> None:
+        r = parse(f"If sales reach 1,000{separator}call Bob.", today=TODAY)
+        assert r.reminder == "call Bob."
+        assert r.conditions == [{"type": "if", "expression": "sales reach 1,000"}]
+        assert [s.text for s in r.spans if s.kind == EntityKind.CONDITION] == [
+            "If sales reach 1,000"
+        ]
+
+    def test_if_not_remains_a_fallback(self) -> None:
+        r = parse("if not ready, wait", today=TODAY)
+        assert r.reminder == ""
+        assert r.conditions == [{"type": "fallback", "expression": "ready wait"}]
+
+    def test_leading_condition_with_task_details(self) -> None:
+        r = parse("When Bob calls, buy milk, eggs and bread tomorrow p1", today=TODAY)
+        assert r.reminder == "buy milk, eggs and bread"
+        assert r.conditions == [{"type": "when", "expression": "Bob calls"}]
+        assert r.due_date == TODAY + timedelta(days=1)
+        assert r.priority == 1
+
+    @pytest.mark.parametrize("keyword", ["when", "if", "unless"])
+    def test_condition_alone_keeps_its_name(self, keyword: str) -> None:
+        text = f"{keyword} Bob calls."
+        r = parse(text, today=TODAY)
+        assert r.reminder == text
+        assert r.conditions == [{"type": keyword, "expression": "Bob calls"}]
+
+    def test_trailing_condition_keeps_its_full_expression(self) -> None:
+        r = parse("call mom when I get home, after work", today=TODAY)
+        assert r.reminder == "call mom"
+        assert r.conditions == [{"type": "when", "expression": "I get home after work"}]
+
     def test_if_condition(self) -> None:
         r = parse("book hotel if calendar is open", today=TODAY)
         assert len(r.conditions) >= 1
