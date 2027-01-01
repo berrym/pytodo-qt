@@ -2032,10 +2032,32 @@ def _extract_work_duration(tokens: list[_Token], tracker: _SpanTracker) -> int |
 # ---------------------------------------------------------------------------
 
 
-def _date_search_text(text: str) -> str:
+def _fraction_or_count(tokens: list[_Token], i: int) -> bool:
+    """A slash in "1/2 of rent", "1/2 cup" or "chapter 2/29" gives no date."""
+    left, _, right = tokens[i].text.partition("/")
+    if not left.isdecimal() or not right.isdecimal():
+        return False
+    intents = _get_intents()
+    before = tokens[i - 1].text if i else ""
+    after = tokens[i + 1].text if i + 1 < len(tokens) else ""
+    if before in intents["date_prefixes"]:
+        return False
+    return (
+        before in intents["counting_words"]
+        or after in intents["amounts"]["partitives"]
+        or after in intents["fraction_units"]
+    )
+
+
+def _date_search_text(text: str, tokens: list[_Token]) -> str:
     """Hide parts of the name from dateparser without shifting any spans."""
     # Some numeric characters in names would be read as ordinary digits.
     readable = ["x" if ch.isnumeric() and not ch.isdecimal() else ch for ch in text]
+
+    # Leave a fraction out of the search, even beside a real date.
+    for i, tok in enumerate(tokens):
+        if "/" in tok.text and _fraction_or_count(tokens, i):
+            readable[tok.start : tok.end] = "x" * (tok.end - tok.start)
 
     # dateparser takes "we" for Wednesday, even in "we have to buy milk".
     # Mask whole words before the search so "we" cannot join a real date
@@ -2105,6 +2127,10 @@ def _month_numbers() -> dict[str, int]:
     return months
 
 
+def _without_ordinal_suffix(word: str) -> str:
+    return word.removesuffix("st").removesuffix("nd").removesuffix("rd").removesuffix("th")
+
+
 def _ordinal_to_day(token_text: str, next_token_text: str | None = None) -> tuple[int | None, int]:
     """Convert token(s) to a day-of-month (1-31) from digit ordinals or ordinal words.
 
@@ -2117,9 +2143,7 @@ def _ordinal_to_day(token_text: str, next_token_text: str | None = None) -> tupl
     ordinals = intents["ordinal_words"]
 
     # Digit-based: strip suffix
-    stripped = (
-        token_text.removesuffix("st").removesuffix("nd").removesuffix("rd").removesuffix("th")
-    )
+    stripped = _without_ordinal_suffix(token_text)
     if stripped.isdecimal():
         num = int(stripped)
         if 1 <= num <= 31:
@@ -2147,6 +2171,7 @@ class _MonthDay(NamedTuple):
     day: int
     year: int | None  # Where the text gives one
     last: int  # Index of the last token that belongs to it
+    end_day: int | None = None  # Last day of a range within the month
 
     def next_date(self, today: date, *, every_year: bool = False) -> date | None:
         """The date meant: the next one, today included, or the one of the
@@ -2166,6 +2191,11 @@ class _MonthDay(NamedTuple):
                 day = 29 if calendar.isleap(year) else 28
             try:
                 found = date(year, self.month, day)
+                if (
+                    self.end_day is not None
+                    and not day <= self.end_day <= calendar.monthrange(year, self.month)[1]
+                ):
+                    continue
             except ValueError:
                 continue
             if self.year is not None or found >= today:
@@ -2200,6 +2230,48 @@ def _day_number(tokens: list[_Token], i: int, *, spoken: bool) -> tuple[int | No
     return number, i
 
 
+def _check_ampm_at(tokens: list[_Token], idx: int) -> tuple[str | None, int]:
+    """Check for am/pm at token index. Returns (ampm, last_consumed_idx)."""
+    if idx >= len(tokens):
+        return None, idx - 1
+    t = tokens[idx].text
+    if t in ("am", "a.m."):
+        return "am", idx
+    if t in ("pm", "p.m."):
+        return "pm", idx
+    if t == "a" and idx + 1 < len(tokens) and tokens[idx + 1].text == "m":
+        return "am", idx + 1
+    if t == "p" and idx + 1 < len(tokens) and tokens[idx + 1].text == "m":
+        return "pm", idx + 1
+    return None, idx - 1
+
+
+def _day_range(word: str) -> tuple[int, int] | None:
+    """Two day numbers in one word, as in "26-28", "1st–3rd" or "26-28th"."""
+    left, _, right = word.replace("\u2013", "-").partition("-")
+    left, right = _without_ordinal_suffix(left), _without_ordinal_suffix(right)
+    if left.isdecimal() and right.isdecimal() and len(left) <= 2 and len(right) <= 2:
+        return int(left), int(right)
+    return None
+
+
+def _day_range_tokens(tokens: list[_Token], months: dict[str, int]) -> list[_Token]:
+    """Leave the parentheses of "(feb 26-28)" and the priority of "feb 26-28!"
+    outside the date span, as for a single day.
+    """
+    result = tokens.copy()
+    for i, (a, b) in enumerate(pairwise(tokens)):
+        if not (a.text.startswith("(") or b.text.endswith((")", "!", "?"))):
+            continue
+        first, last = a.text.lstrip("("), b.text.rstrip(")!?")
+        if (first in months and _day_range(last)) or (last in months and _day_range(first)):
+            start = a.start + len(a.text) - len(first)
+            end = b.end - (len(b.text) - len(last))
+            result[i] = _Token(first, a.original.lstrip("("), start, a.end)
+            result[i + 1] = _Token(last, b.original.rstrip(")!?"), b.start, end)
+    return result
+
+
 def _read_month_day(tokens: list[_Token], i: int, *, spoken: bool = True) -> _MonthDay | None:
     """Read a month and a day that start at token ``i``, in either order:
     "feb 28", "february the 28th", "28 feb", "the 28th of february",
@@ -2211,16 +2283,19 @@ def _read_month_day(tokens: list[_Token], i: int, *, spoken: bool = True) -> _Mo
 
     months = _month_numbers()
     month = months.get(at(i))
-    if month is not None:
-        first = i + 2 if at(i + 1) == "the" else i + 1
-        day, last = _day_number(tokens, first, spoken=spoken)
-        if day is None:
+    first = i + 1 if month is not None else i
+    if at(first) == "the":
+        first += 1
+    day, last = _day_number(tokens, first, spoken=spoken)
+    end_day = None
+    if day is None:
+        # A task has one due date. In "feb 26-28" it is the first day,
+        # and 28 is not a year. Leave "3-5 pm" to the clock reader.
+        days = _day_range(at(first))
+        if days is None or _check_ampm_at(tokens, first + 1)[0] is not None:
             return None
-    else:
-        first = i + 1 if at(i) == "the" else i
-        day, last = _day_number(tokens, first, spoken=spoken)
-        if day is None:
-            return None
+        day, end_day = days
+    if month is None:
         has_of = at(last + 1) == "of"
         last += 2 if has_of else 1
         month = months.get(at(last))
@@ -2234,7 +2309,7 @@ def _read_month_day(tokens: list[_Token], i: int, *, spoken: bool = True) -> _Mo
     if at(last + 1).isdecimal() and len(at(last + 1)) == 4:
         last += 1
         year = int(at(last))
-    return _MonthDay(month, day, year, last)
+    return _MonthDay(month, day, year, last, end_day)
 
 
 def _read_numeric_date(tokens: list[_Token], i: int, *, hyphen: bool = True) -> _MonthDay | None:
@@ -2251,6 +2326,7 @@ def _read_numeric_date(tokens: list[_Token], i: int, *, hyphen: bool = True) -> 
         or not all(part.isdecimal() for part in parts)
         or any(len(part) > 2 for part in parts[:2])
         or (mark == "-" and len(parts) == 2 and not hyphen)
+        or (mark == "/" and _fraction_or_count(tokens, i))
     ):
         return None
     month, day = int(parts[0]), int(parts[1])
@@ -2291,6 +2367,8 @@ def _extract_dates_and_times(
 
     day_names = _weekday_numbers()
     month_names = _month_numbers()
+    if "-" in text or "\u2013" in text:
+        tokens = _day_range_tokens(tokens, month_names)
 
     yearly_prefix: _Token | None = None
     relative_date: date | None = None
@@ -3169,21 +3247,6 @@ def _extract_dates_and_times(
                 return h, mv, idx + 1
         return h, 0, idx
 
-    def _check_ampm_at(idx: int) -> tuple[str | None, int]:
-        """Check for am/pm at token index. Returns (ampm, last_consumed_idx)."""
-        if idx >= len(tokens):
-            return None, idx - 1
-        t = tokens[idx].text
-        if t in ("am", "a.m."):
-            return "am", idx
-        if t in ("pm", "p.m."):
-            return "pm", idx
-        if t == "a" and idx + 1 < len(tokens) and tokens[idx + 1].text == "m":
-            return "am", idx + 1
-        if t == "p" and idx + 1 < len(tokens) and tokens[idx + 1].text == "m":
-            return "pm", idx + 1
-        return None, idx - 1
-
     def _apply_range_ampm(hour: int, ampm: str | None) -> int:
         """Apply AM/PM to a raw hour, falling back to skipped time-of-day context."""
         effective = ampm
@@ -3259,7 +3322,7 @@ def _extract_dates_and_times(
         hour, minute, last = _range_hour(idx)
         if hour is None or minute is None:
             return None
-        ampm, ampm_end = _check_ampm_at(last + 1)
+        ampm, ampm_end = _check_ampm_at(tokens, last + 1)
         return hour, minute, ampm, ampm_end if ampm else last
 
     def _resolve_range(
@@ -3440,12 +3503,20 @@ def _extract_dates_and_times(
                 eh, em, e_ampm = second_text
                 last = j
                 if e_ampm is None:
-                    e_ampm, ampm_end = _check_ampm_at(j + 1)
+                    e_ampm, ampm_end = _check_ampm_at(tokens, j + 1)
                     if e_ampm:
                         last = ampm_end
                 sh_adj, eh_adj = _resolve_range(sh, s_ampm, eh, e_ampm, sm, em)
                 t_start, t_end = time(sh_adj, sm), time(eh_adj, em)
                 bare = s_ampm is None and e_ampm is None and ":" not in dashed
+                # Leave "3-5 March" for the day-first date pass below.
+                if (
+                    bare
+                    and j + 1 < len(tokens)
+                    and tokens[j + 1].text in month_names
+                    and _token_free(j + 1)
+                ):
+                    continue
                 if bare and not _bare_pair_is_a_time_range(j, t_start, t_end):
                     continue
                 _set_time_range(t_start, t_end, j, last)
@@ -3644,7 +3715,7 @@ def _extract_dates_and_times(
                 "PREFER_DATES_FROM": "future",
                 "STRICT_PARSING": False,
             }
-            readable = _date_search_text(text)
+            readable = _date_search_text(text, tokens)
             results = search_dates(readable, languages=["en"], settings=settings)
             # Two numbers with a colon were for the steps above to read
             # as a clock time. One they left is not a time ("ratio 3:1",
