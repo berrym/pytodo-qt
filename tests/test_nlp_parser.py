@@ -2156,6 +2156,94 @@ class TestEventDate:
 class TestConditions:
     """Conditional expression extraction."""
 
+    @pytest.mark.parametrize(
+        ("keyword", "expression", "name"),
+        [
+            ("when", "i get home", "call mom"),
+            ("if", "it rains", "take the bus"),
+            ("unless", "it rains", "water the garden"),
+        ],
+    )
+    def test_leading_condition(self, keyword: str, expression: str, name: str) -> None:
+        clause = f"{keyword} {expression}"
+        r = parse(f"{clause}, {name}", today=TODAY)
+        assert r.reminder == name
+        assert r.conditions == [{"type": keyword, "expression": expression}]
+        assert [s.text for s in r.spans if s.kind == EntityKind.CONDITION] == [clause]
+
+    @pytest.mark.parametrize("separator", [",", " , "])
+    def test_condition_comma_spacing(self, separator: str) -> None:
+        r = parse(f"If sales reach 1,000{separator}call Bob.", today=TODAY)
+        assert r.reminder == "call Bob."
+        assert r.conditions == [{"type": "if", "expression": "sales reach 1,000"}]
+        assert [s.text for s in r.spans if s.kind == EntityKind.CONDITION] == [
+            "If sales reach 1,000"
+        ]
+
+    @pytest.mark.parametrize("number", ["1,000", "1,000,000"])
+    @pytest.mark.parametrize("separator", [",", ", "])
+    @pytest.mark.parametrize("name", ["2 calls", "1234 calls", "call Bob"])
+    def test_task_after_grouped_number(self, number: str, separator: str, name: str) -> None:
+        clause = f"if sales reach {number}"
+        r = parse(f"{clause}{separator}{name}", today=TODAY)
+        assert r.reminder == name
+        assert r.conditions == [{"type": "if", "expression": f"sales reach {number}"}]
+        assert [s.text for s in r.spans if s.kind == EntityKind.CONDITION] == [clause]
+
+    def test_year_attached_to_day_in_leading_condition(self) -> None:
+        r = parse("if free June 5,2027,call tomorrow", today=TODAY)
+        assert r.reminder == "call"
+        assert r.conditions == [{"type": "if", "expression": "free June 5,2027"}]
+        assert r.due_date == TODAY + timedelta(days=1)
+
+    @pytest.mark.parametrize("keyword", ["when", "if", "unless"])
+    @pytest.mark.parametrize("details", ["", " at 3pm p1"])
+    def test_year_comma_in_leading_condition(self, keyword: str, details: str) -> None:
+        clause = f"{keyword} free June 5, 2027"
+        r = parse(f"{clause}, call tomorrow{details}", today=TODAY)
+        assert r.reminder == "call"
+        assert r.conditions == [{"type": keyword, "expression": "free June 5, 2027"}]
+        assert [s.text for s in r.spans if s.kind == EntityKind.CONDITION] == [clause]
+        assert r.due_date == TODAY + timedelta(days=1)
+        assert r.due_time == (time(15) if details else None)
+        assert r.priority == (1 if details else None)
+
+    @pytest.mark.parametrize("keyword", ["when", "if", "unless"])
+    @pytest.mark.parametrize("day", ["June 5", "June the 5th"])
+    @pytest.mark.parametrize("separator", [",", ", "])
+    def test_leading_condition_date(self, keyword: str, day: str, separator: str) -> None:
+        expression = f"free {day}, 2027"
+        clause = f"{keyword} {expression}"
+        r = parse(f"{clause}{separator}call tomorrow", today=TODAY)
+        assert r.reminder == "call"
+        assert r.conditions == [{"type": keyword, "expression": expression}]
+        assert [s.text for s in r.spans if s.kind == EntityKind.CONDITION] == [clause]
+        assert r.due_date == TODAY + timedelta(days=1)
+
+    def test_if_not_remains_a_fallback(self) -> None:
+        r = parse("if not ready, wait", today=TODAY)
+        assert r.reminder == ""
+        assert r.conditions == [{"type": "fallback", "expression": "ready wait"}]
+
+    def test_leading_condition_with_task_details(self) -> None:
+        r = parse("When Bob calls, buy milk, eggs and bread tomorrow p1", today=TODAY)
+        assert r.reminder == "buy milk, eggs and bread"
+        assert r.conditions == [{"type": "when", "expression": "Bob calls"}]
+        assert r.due_date == TODAY + timedelta(days=1)
+        assert r.priority == 1
+
+    @pytest.mark.parametrize("keyword", ["when", "if", "unless"])
+    def test_condition_alone_keeps_its_name(self, keyword: str) -> None:
+        text = f"{keyword} Bob calls."
+        r = parse(text, today=TODAY)
+        assert r.reminder == text
+        assert r.conditions == [{"type": keyword, "expression": "Bob calls"}]
+
+    def test_trailing_condition_keeps_its_full_expression(self) -> None:
+        r = parse("call mom when I get home, after work", today=TODAY)
+        assert r.reminder == "call mom"
+        assert r.conditions == [{"type": "when", "expression": "I get home after work"}]
+
     def test_if_condition(self) -> None:
         r = parse("book hotel if calendar is open", today=TODAY)
         assert len(r.conditions) >= 1

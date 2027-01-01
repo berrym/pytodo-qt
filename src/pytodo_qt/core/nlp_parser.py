@@ -4164,8 +4164,45 @@ def _split_list_items(text: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def _extract_conditions(tokens: list[_Token], tracker: _SpanTracker) -> list[dict[str, str]]:
-    """Extract conditional expressions from unclaimed tokens.
+def _condition_limit(text: str, start: int) -> int:
+    """Find the first clause comma outside numbers and named dates."""
+    comma = text.find(",", start)
+    while comma != -1:
+        # In "1,000,2 calls" only the first comma groups thousands.
+        group = text[comma + 1 : comma + 4]
+        if (
+            text[comma - 1].isdecimal()
+            and not text[comma - 4 : comma].isdecimal()
+            and len(group) == 3
+            and group.isdecimal()
+            and not text[comma + 4 : comma + 5].isdecimal()
+        ):
+            comma = text.find(",", comma + 1)
+            continue
+
+        # Stop before the next comma so "2027,call" yields a year token.
+        # Let the date reader handle the different ways of saying the day.
+        following = text.find(",", comma + 1)
+        # Separate "5,2027" without moving the day or year in the text.
+        end = following if following != -1 else len(text)
+        words = _tokenize(text[start:comma] + " " + text[comma + 1 : end])
+        for i, word in enumerate(words):
+            if start + word.start >= comma:
+                return comma
+            found = _read_month_day(words, i)
+            if found and found.year is not None and start + words[found.last - 1].end == comma:
+                break
+        else:
+            return comma
+        start = comma + 1
+        comma = following
+    return len(text)
+
+
+def _extract_conditions(
+    text: str, tokens: list[_Token], tracker: _SpanTracker
+) -> tuple[list[dict[str, str]], bool]:
+    """Return the conditions and whether one starts the task.
 
     Runs AFTER all other extraction so claimed spans define expression boundaries.
     """
@@ -4173,6 +4210,7 @@ def _extract_conditions(tokens: list[_Token], tracker: _SpanTracker) -> list[dic
     cond_keywords: dict[str, str] = intents.get("conditional_keywords", {})
     conditions: list[dict[str, str]] = []
 
+    has_leading_condition = False
     # Sort by phrase length (longest first) to match "only if" before "if"
     sorted_phrases = sorted(cond_keywords.keys(), key=len, reverse=True)
     matched_starts: set[int] = set()
@@ -4193,17 +4231,26 @@ def _extract_conditions(tokens: list[_Token], tracker: _SpanTracker) -> list[dic
 
             cond_type = cond_keywords[phrase]
 
-            # Expression: unclaimed tokens after keyword until next reserved span or end
+            # The tokenizer drops trailing commas. Read the separator from
+            # the original text, even when no space follows it.
+            leading = j == 0 and phrase in ("when", "if", "unless")
+            limit = _condition_limit(text, kw_end) if leading else len(text)
             expr_parts: list[str] = []
             expr_end = kw_end
             for k in range(j + wlen, len(tokens)):
-                if not tracker.is_free(tokens[k].start, tokens[k].end):
+                token = tokens[k]
+                if token.start >= limit or not tracker.is_free(token.start, token.end):
                     break
-                expr_parts.append(tokens[k].original)
-                expr_end = tokens[k].end
+                expr_end = min(token.end, limit)
+                # Restore an internal comma dropped by the tokenizer.
+                if leading and token.end < limit and text[token.end] == ",":
+                    expr_end += 1
+                expr_parts.append(text[token.start : expr_end])
 
             expression = " ".join(expr_parts).strip()
             if expression:
+                if leading:
+                    has_leading_condition = True
                 conditions.append({"type": cond_type, "expression": expression})
                 # Reserve keyword + expression so neither leaks into reminder
                 tracker.reserve(
@@ -4216,7 +4263,7 @@ def _extract_conditions(tokens: list[_Token], tracker: _SpanTracker) -> list[dic
                 )
                 matched_starts.add(kw_start)
 
-    return conditions
+    return conditions, has_leading_condition
 
 
 # ---------------------------------------------------------------------------
@@ -4572,7 +4619,7 @@ def parse(
     priority, priority_suggestions = priority_reader.read_set_apart(priority)
 
     # 8. Conditions (after all other extraction so span boundaries are settled)
-    conditions = _extract_conditions(tokens, tracker)
+    conditions, has_leading_condition = _extract_conditions(text, tokens, tracker)
 
     # 9. Subtask extraction (before filler so the delimiter+items tail is
     # claimed as a single SUBTASK span and filler matching never reaches
@@ -4584,7 +4631,14 @@ def parse(
     _extract_fillers(text, tracker)
 
     # Build reminder from unclaimed text
-    reminder = _build_reminder(text, tracker.spans)
+    spans = tracker.spans
+    reminder = _build_reminder(text, spans)
+    if has_leading_condition:
+        # A comma attached to the first word of the name is still present.
+        reminder = reminder.removeprefix(",").lstrip()
+        if not reminder:
+            # The condition itself is the name. Keep other entities out.
+            reminder = _build_reminder(text, spans[1:])
 
     # Append times_annotation if present (e.g. "3 times a day" -> "(3x/day)")
     if times_anno and reminder:
@@ -4592,7 +4646,6 @@ def parse(
     elif times_anno:
         reminder = times_anno
 
-    spans = tracker.spans
     for span in (*spans, *priority_suggestions):
         span.text = text[span.start : span.end]
 
