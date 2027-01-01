@@ -2180,6 +2180,22 @@ class TestConditions:
             "If sales reach 1,000"
         ]
 
+    @pytest.mark.parametrize("number", ["1,000", "1,000,000"])
+    @pytest.mark.parametrize("separator", [",", ", "])
+    @pytest.mark.parametrize("name", ["2 calls", "1234 calls", "call Bob"])
+    def test_task_after_grouped_number(self, number: str, separator: str, name: str) -> None:
+        clause = f"if sales reach {number}"
+        r = parse(f"{clause}{separator}{name}", today=TODAY)
+        assert r.reminder == name
+        assert r.conditions == [{"type": "if", "expression": f"sales reach {number}"}]
+        assert [s.text for s in r.spans if s.kind == EntityKind.CONDITION] == [clause]
+
+    def test_year_attached_to_day_in_leading_condition(self) -> None:
+        r = parse("if free June 5,2027,call tomorrow", today=TODAY)
+        assert r.reminder == "call"
+        assert r.conditions == [{"type": "if", "expression": "free June 5,2027"}]
+        assert r.due_date == TODAY + timedelta(days=1)
+
     @pytest.mark.parametrize("keyword", ["when", "if", "unless"])
     @pytest.mark.parametrize("details", ["", " at 3pm p1"])
     def test_year_comma_in_leading_condition(self, keyword: str, details: str) -> None:

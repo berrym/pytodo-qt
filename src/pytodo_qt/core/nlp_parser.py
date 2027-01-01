@@ -4168,14 +4168,24 @@ def _condition_limit(text: str, start: int) -> int:
     """Find the first clause comma outside numbers and named dates."""
     comma = text.find(",", start)
     while comma != -1:
-        if text[comma - 1].isdecimal() and text[comma + 1 : comma + 2].isdecimal():
+        # In "1,000,2 calls" only the first comma groups thousands.
+        group = text[comma + 1 : comma + 4]
+        if (
+            text[comma - 1].isdecimal()
+            and not text[comma - 4 : comma].isdecimal()
+            and len(group) == 3
+            and group.isdecimal()
+            and not text[comma + 4 : comma + 5].isdecimal()
+        ):
             comma = text.find(",", comma + 1)
             continue
 
         # Stop before the next comma so "2027,call" yields a year token.
         # Let the date reader handle the different ways of saying the day.
         following = text.find(",", comma + 1)
-        words = _tokenize(text[start : following if following != -1 else len(text)])
+        # Separate "5,2027" without moving the day or year in the text.
+        end = following if following != -1 else len(text)
+        words = _tokenize(text[start:comma] + " " + text[comma + 1 : end])
         for i, word in enumerate(words):
             if start + word.start >= comma:
                 return comma
