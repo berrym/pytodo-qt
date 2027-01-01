@@ -4217,6 +4217,13 @@ def _extract_conditions(
                 if token.start >= limit or not tracker.is_free(token.start, token.end):
                     break
                 expr_end = min(token.end, limit)
+                # A later due date can leave "June 5, 2027" in the condition.
+                # Keep its comma and look for the separator after the year.
+                if token.end == limit < len(text):
+                    found = _read_month_day(tokens, k - 1)
+                    if found and found.year is not None and found.last == k + 1:
+                        expr_end += 1
+                        limit = _condition_limit(text, tokens[found.last].end)
                 expr_parts.append(text[token.start : expr_end])
 
             expression = " ".join(expr_parts).strip()
