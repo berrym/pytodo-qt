@@ -122,6 +122,29 @@ class TestSubViewSwitching:
             calendar_widget._set_timeline_sub_view(idx)
             assert calendar_widget._tl_sub_view == idx
 
+    @pytest.mark.parametrize(
+        ("sub_view", "label_count"),
+        [(0, 5), (1, 3), (2, 3), (3, 3)],
+        ids=["tasks", "daily", "productivity", "accuracy"],
+    )
+    def test_timeline_legend_stays_left_on_refresh(self, calendar_widget, sub_view, label_count):
+        from PyQt6.QtCore import QCoreApplication, QEvent
+
+        calendar_widget._set_sub_view(calendar_widget.SUB_TIMELINE)
+        calendar_widget._set_timeline_sub_view(sub_view)
+        chart = calendar_widget._timeline_sub_stack.currentWidget()
+        legend = chart._legend_widget
+        layout = legend.layout()
+
+        for _ in range(8):
+            calendar_widget.refresh()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+            # Only the current labels and one trailing stretch should remain.
+            assert layout.count() == label_count + 1
+            assert all(layout.itemAt(i).widget() is not None for i in range(label_count))
+            assert layout.itemAt(label_count).spacerItem() is not None
+
     def test_timeline_nav_disabled_for_static_views(self, calendar_widget):
         calendar_widget._set_sub_view(calendar_widget.SUB_TIMELINE)
         # Productivity (2) and Accuracy (3) should disable nav
