@@ -81,6 +81,7 @@ class WeeklyChartWidget(QWidget):
         grad.setColorAt(1.0, bar_base.lighter(115))
         bar_brush = QBrush(grad)
         bar_pen = QPen(bar_base.darker(130), 1)
+        bar_pen.setCosmetic(True)
         col_text = QColor(c.get("text", "#e0e0e0"))
         col_border = QColor(c.get("border", "#3c3c3c"))
 

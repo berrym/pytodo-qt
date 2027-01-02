@@ -1388,6 +1388,7 @@ class _TimelineTasksWidget(QWidget):
         self._est_brush = QBrush(est_grad)
         est_border = QColor(c.get("chart_estimate_border", "#555B63"))
         self._est_pen = QPen(est_border, 1)
+        self._est_pen.setCosmetic(True)
 
         # Pomodoro (gradient)
         pom_base = QColor(c.get("chart_pomodoro", "#D55E00"))
@@ -1398,6 +1399,7 @@ class _TimelineTasksWidget(QWidget):
         pom_grad.setColorAt(1.0, pom_base.lighter(115))
         self._pom_brush = QBrush(pom_grad)
         self._pom_pen = QPen(pom_base.darker(130), 1)
+        self._pom_pen.setCosmetic(True)
 
         # Stopwatch (gradient)
         sw_base = QColor(c.get("chart_stopwatch", "#0072B2"))
@@ -1408,6 +1410,7 @@ class _TimelineTasksWidget(QWidget):
         sw_grad.setColorAt(1.0, sw_base.lighter(115))
         self._sw_brush = QBrush(sw_grad)
         self._sw_pen = QPen(sw_base.darker(130), 1)
+        self._sw_pen.setCosmetic(True)
 
         # Overdue
         od_c = QColor(c.get("chart_overdue", "#ff6e76"))
@@ -2158,6 +2161,7 @@ class _TimelineDailyWidget(QWidget):
         pom_grad.setColorAt(1.0, pom_base.lighter(115))
         self._pom_brush = QBrush(pom_grad)
         self._pom_pen = QPen(pom_base.darker(130), 1)
+        self._pom_pen.setCosmetic(True)
 
         # Stopwatch: vertical gradient
         sw_base = QColor(c.get("chart_stopwatch", "#0072B2"))
@@ -2167,10 +2171,12 @@ class _TimelineDailyWidget(QWidget):
         sw_grad.setColorAt(1.0, sw_base.lighter(115))
         self._sw_brush = QBrush(sw_grad)
         self._sw_pen = QPen(sw_base.darker(130), 1)
+        self._sw_pen.setCosmetic(True)
 
         # Trend line
         trend_color = QColor(c.get("highlight", "#0078d4"))
         self._trend_pen = QPen(trend_color, 2)
+        self._trend_pen.setCosmetic(True)
         self._trend_pen.setStyle(Qt.PenStyle.DashLine)
         fill_color = QColor(trend_color)
         fill_color.setAlpha(40)
@@ -2573,6 +2579,7 @@ class _TimelineProductivityWidget(QWidget):
         pom_grad.setColorAt(0.0, pom_base)
         pom_grad.setColorAt(1.0, pom_base.lighter(115))
         self._pom_pen = QPen(pom_base.darker(130), 1)
+        self._pom_pen.setCosmetic(True)
 
         # Stopwatch: horizontal gradient
         sw_base = QColor(c.get("chart_stopwatch", "#0072B2"))
@@ -2581,6 +2588,7 @@ class _TimelineProductivityWidget(QWidget):
         sw_grad.setColorAt(0.0, sw_base)
         sw_grad.setColorAt(1.0, sw_base.lighter(115))
         self._sw_pen = QPen(sw_base.darker(130), 1)
+        self._sw_pen.setCosmetic(True)
 
         # Pre-compute alpha-bucketed brushes (9 levels: alpha 80,100,...,255)
         self._pom_brushes: list[QBrush] = []
@@ -2989,6 +2997,7 @@ class _TimelineAccuracyWidget(QWidget):
         self._col_text = QColor(c.get("text", "#e0e0e0"))
         self._col_border = QColor(c.get("border", "#3c3c3c"))
         self._ref_pen = QPen(self._col_text, 1)
+        self._ref_pen.setCosmetic(True)
         self._ref_pen.setStyle(Qt.PenStyle.DashLine)
 
     def set_analytics(self, analytics) -> None:
